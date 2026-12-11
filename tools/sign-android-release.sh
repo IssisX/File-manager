@@ -64,20 +64,25 @@ stage="APK signing"
 [[ -s "$work/signed.apk" ]] || fail "apksigner did not produce a signed APK"
 echo "PASS: APK signed with existing key"
 
-stage="APK signature verification"
-"$signer" verify --verbose --print-certs "$work/signed.apk" > "$work/cert.txt" 2>&1 \
-    || fail "apksigner rejected signed APK"
-# AOSP supports both numbered signers and SDK-range signer labels.
-# Read only certificate digest lines, never emit raw tool output.
-digest() {
-    awk -v algo="$1" '$0 ~ "^[[:space:]]*Signer (#[0-9]+([[:space:]]+[(][^)]*[)])?|[(][^)]*[)]) certificate " algo " digest:[[:space:]]*" {
-        sub(/^.*digest:[[:space:]]*/, ""); gsub(/[:[:space:]]/, ""); print tolower($0)
-    }' "$work/cert.txt"
-}
-actual="$(digest SHA-256)"
-actual1="$(digest SHA-1)"
-[[ "$actual" =~ ^[a-f0-9]{64}$ ]] || fail "Expected exactly one APK signer SHA-256 digest; missing, multiple or unrecognized output"
-[[ "$actual1" =~ ^[a-f0-9]{40}$ ]] || fail "Expected exactly one APK signer SHA-1 digest; missing, multiple or unrecognized output"
+stage="APK signature and signer verification"
+jar="$(dirname "$signer")/lib/apksigner.jar"
+[[ -s "$jar" ]] || fail "Android build-tools apksigner library is missing"
+command -v javac >/dev/null || fail "JDK javac not found"
+javac -cp "$jar" -d "$work" tools/VerifyApk.java > "$work/verify-compile.log" 2>&1 \
+    || fail "Could not compile Android APK certificate verifier"
+if java -cp "$jar:$work" VerifyApk "$work/signed.apk" "$work/apk.der" > "$work/verify.log" 2>&1; then
+    :
+else
+    rc=$?
+    case "$rc" in
+        2) fail "Android ApkVerifier rejected the signed APK" ;;
+        3) fail "APK does not have exactly one verified signing certificate" ;;
+        *) fail "Android APK certificate verification could not complete (exit $rc)" ;;
+    esac
+fi
+[[ -s "$work/apk.der" ]] || fail "Verified APK certificate was not exported"
+actual="$(sha256sum "$work/apk.der" | awk '{print $1}')"
+actual1="$(sha1sum "$work/apk.der" | awk '{print $1}')"
 [[ "$actual" == "$expected" && "$actual" == "$key256" ]] || fail "APK certificate does not match pinned release identity"
 [[ "$actual1" == "$key1" ]] || fail "APK SHA-1 does not match existing keystore certificate"
 echo "PASS: APK signature and both certificate fingerprints match existing key"

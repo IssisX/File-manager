@@ -1,10 +1,6 @@
 name: Signed Android release
 on:
   workflow_dispatch:
-  # One-time release requested for the signing repair; subsequent pushes skip the job.
-  push:
-    branches: [main]
-    paths: [tools/sign-android-release.sh]
 permissions:
   contents: read
 concurrency:
@@ -12,7 +8,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   release:
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.event.before == '8d043c989b646129cae7be70ec0f610651658a8d'))
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
