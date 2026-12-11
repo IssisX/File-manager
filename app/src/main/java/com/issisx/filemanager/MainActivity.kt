@@ -1,6 +1,7 @@
 package com.issisx.filemanager
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -42,11 +43,12 @@ class MainActivity : Activity() {
             }
             root.addView(bar)
         }
+        row("Storage recovery" to { startActivity(Intent(this,RecoveryActivity::class.java)) })
         row("Folder" to { chooseFolder() }, "Import AI model" to { chooseModel() })
         row("Scan" to { scan(false) }, "Full rescan" to { scan(true) }, "Issues" to { issues() })
         query=EditText(this).apply { hint="Search file contents"; setSingleLine(true) }; root.addView(query)
         semantic=CheckBox(this).apply { text="Use neural semantic retrieval" }; root.addView(semantic)
-        row("Search" to { search() })
+        row("Search" to { search() }, "Compare modes" to { benchmark() })
         cancel=Button(this).apply { text="Cancel operation"; isEnabled=false; setOnClickListener { activeThread?.interrupt() } }
         root.addView(cancel)
         val scroll=ScrollView(this); results=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL }
@@ -105,6 +107,25 @@ class MainActivity : Activity() {
             runOnUiThread { if(!isDestroyed) showHits(current,hits) }
             hits.size.toString()+" ranked candidates in "+elapsed+" ms"+if(neural) " · hybrid" else " · keyword"
         }
+    }
+    private fun benchmark() {
+        val current=scope() ?: return
+        val text=query.text.toString().trim()
+        if(text.isEmpty()) { status.text="Enter a query first"; return }
+        val expected=EditText(this).apply { hint="Exact indexed relative path"; setSingleLine(true) }
+        AlertDialog.Builder(this).setTitle("Known-answer retrieval trial").setMessage("Choose the correct file before running. Measures rank and elapsed time separately for keyword, semantic and hybrid.")
+            .setView(expected).setNegativeButton("Cancel",null).setPositiveButton("Run"){_,_->
+                val path=expected.text.toString()
+                task {
+                    val trials=index.compare(current,text,path)
+                    val report=trials.joinToString("\n") { it.mode+": "+it.millis+" ms · "+(it.rank?.let { rank->"rank "+rank } ?: "not in top 20") }
+                    runOnUiThread { if(!isDestroyed) {
+                        results.removeAllViews()
+                        results.addView(TextView(this).apply { this.text=report; setTextIsSelectable(true) })
+                    } }
+                    "One known-answer trial; not aggregate accuracy"
+                }
+            }.show()
     }
     private fun showHits(current:Uri,hits:List<Retrieval.Hit>) {
         results.removeAllViews()

@@ -170,6 +170,11 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
             else -> one(Content.Extracted("","unsupported"))
         }
     }
+    fun localExcerpt(file:java.io.File):String {
+        require(file.isFile)
+        val mime=android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension.lowercase(Locale.ROOT)) ?: "application/octet-stream"
+        return extract(Entry(file.absolutePath,Uri.fromFile(file),file.name,file.name,mime,file.length(),file.lastModified())).joinToString("\n") { it.second.text }.take(600)
+    }
     data class Stats(val files:Int,val chunks:Int,val embedded:Int,val states:String)
     fun stats(tree:Uri): Stats {
         permitted(tree)
@@ -186,29 +191,44 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
         permitted(tree)
         modelStatus()
         val root=tree.toString(); val db=writableDatabase
+        val started=System.nanoTime()
         val files=entries(tree)
+        val discoveryNs=System.nanoTime()-started
+        var extractNs=0L; var embeddingNs=0L; var embeddingFailures=0
         val existing=mutableSetOf<String>()
         var reused=0; var processed=0
         for ((i,entry) in files.withIndex()) {
             checkActive(); existing.add(entry.id)
             progress("Scanning "+(i+1)+"/"+files.size+": "+entry.path)
             val unchanged = !force && entry.modified>0 && entry.size>=0 && db.rawQuery(
-                "SELECT 1 FROM files WHERE root=? AND id=? AND size=? AND modified=? AND path=? AND mime=? AND model=? AND state NOT IN ('error','partial')",
+                "SELECT 1 FROM files WHERE root=? AND id=? AND size=? AND modified=? AND path=? AND mime=? AND model=? AND state NOT IN ('error','partial','embedding_error')",
                 arrayOf(root,entry.id,entry.size.toString(),entry.modified.toString(),entry.path,entry.mime,identity)).use { it.moveToFirst() }
             if(unchanged) { reused++; continue }
             var state:String; var detail=""
             val chunks=mutableListOf<Triple<String,String,ByteArray?>>()
             try {
-                val parts=extract(entry)
+                val extractionStarted=System.nanoTime()
+                val parts=try { extract(entry) } finally { extractNs+=System.nanoTime()-extractionStarted }
                 state=when {
                     parts.any{it.second.state=="partial"} -> "partial"
                     parts.any{it.second.state=="indexed"} -> "indexed"
                     else -> parts.first().second.state
                 }
+                var embeddingFailed=false
                 for((label,extracted) in parts) for(part in Content.chunks(extracted.text)) {
                     checkActive()
-                    chunks.add(Triple(label+" · char "+part.offset,part.text,encoder?.let { Retrieval.pack(vector(it,part.text)) }))
+                    val begin=System.nanoTime()
+                    val vec=try {
+                        if(embeddingFailed) null else encoder?.let { Retrieval.pack(vector(it,part.text)) }
+                    } catch(e:Exception) {
+                        if(e is InterruptedException || Thread.currentThread().isInterrupted) throw InterruptedException("Cancelled")
+                        embeddingFailed=true
+                        detail="Extraction: "+state+"; embedding: "+(e.message ?: e.javaClass.simpleName).take(350)
+                        null
+                    } finally { embeddingNs+=System.nanoTime()-begin }
+                    chunks.add(Triple(label+" · char "+part.offset,part.text,vec))
                 }
+                if(embeddingFailed) { state="embedding_error"; embeddingFailures++ }
             } catch(e:InterruptedException) { throw e }
             catch(e:SecurityException) { throw e }
             catch(e:Exception) { state="error"; detail=e.message?.take(400) ?: e.javaClass.simpleName; chunks.clear() }
@@ -236,10 +256,14 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
             obsolete.forEach { db.delete("files","root=? AND id=?",arrayOf(root,it)) }
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
-        return "Processed $processed · reused $reused · removed "+obsolete.size+" stale entries"
+        return "Processed $processed · reused $reused · removed "+obsolete.size+" stale entries\n"+
+            "Scan "+(System.nanoTime()-started)/1_000_000+" ms · discovery "+discoveryNs/1_000_000+
+            " ms · extraction "+extractNs/1_000_000+" ms · embedding "+embeddingNs/1_000_000+
+            " ms · embedding failures "+embeddingFailures
     }
-    fun search(tree:Uri,query:String,semantic:Boolean):List<Retrieval.Hit> {
-        permitted(tree); modelStatus()
+    fun search(tree:Uri,query:String,semantic:Boolean,semanticOnly:Boolean=false):List<Retrieval.Hit> {
+        permitted(tree)
+        if(semantic) modelStatus()
         val q=Retrieval.tokens(query)
         val v=if(semantic) vector(encoder ?: error("Import a model first"),query) else null
         // Retain the strongest lexical and semantic evidence per file, bounding heap use.
@@ -260,7 +284,21 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
             }
         }
         permitted(tree)
-        return Retrieval.rank(lexical.values+neural.values)
+        return if(semanticOnly) neural.values.sortedByDescending { it.semantic }.take(20) else Retrieval.rank(lexical.values+neural.values)
+    }
+    data class Trial(val mode:String,val millis:Long,val rank:Int?)
+    fun compare(tree:Uri,query:String,expectedPath:String):List<Trial> {
+        permitted(tree)
+        require(readableDatabase.rawQuery("SELECT 1 FROM files WHERE root=? AND path=?",arrayOf(tree.toString(),expectedPath)).use { it.moveToFirst() }) { "Expected path must exactly match an indexed file" }
+        modelStatus()
+        require(stats(tree).let { it.chunks>0 && it.embedded==it.chunks }) { "Rescan with the current model: all extracted chunks must have vectors" }
+        return listOf("Keyword","Semantic","Hybrid").map { mode ->
+            val start=System.nanoTime()
+            val hits=search(tree,query,mode!="Keyword",mode=="Semantic")
+            val elapsed=(System.nanoTime()-start)/1_000_000
+            val position=hits.indexOfFirst { it.path==expectedPath }
+            Trial(mode,elapsed,if(position<0) null else position+1)
+        }
     }
     fun issues(tree:Uri):String {
         permitted(tree)
