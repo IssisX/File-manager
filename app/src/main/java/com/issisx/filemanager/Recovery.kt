@@ -2,6 +2,10 @@ package com.issisx.filemanager
 
 import java.io.File
 import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.attribute.BasicFileAttributes
+import java.util.Locale
+import java.util.regex.Pattern
 import java.security.MessageDigest
 
 /** Read-only census; measures logical bytes, not allocated blocks. */
@@ -17,37 +21,126 @@ object Recovery {
     }
     data class DuplicateScan(val groups:List<Copies>,val unreadable:Int,val hashedBytes:Long,val elapsedMs:Long)
     private fun active() { if(Thread.currentThread().isInterrupted) throw InterruptedException("Cancelled") }
+    data class Directory(val folders:List<String>,val items:List<Item>,val skipped:Long)
+    data class NameSearch(val items:List<Item>,val matched:Long,val visited:Long,val skipped:Long,val elapsedMs:Long)
+    private fun protected(path:String)=path=="Android/data" || path.startsWith("Android/data/") ||
+        path=="Android/obb" || path.startsWith("Android/obb/")
+    private fun attrs(file:File)=Files.readAttributes(file.toPath(),BasicFileAttributes::class.java,LinkOption.NOFOLLOW_LINKS)
+    private fun item(file:File,path:String,a:BasicFileAttributes)=Item(file,path,a.size(),a.lastModifiedTime().toMillis())
+    /** Only reads direct children; no recursive census is required to browse. */
+    fun list(root:File,path:String):Directory {
+        val base=root.canonicalFile
+        val target=File(base,path)
+        require(!protected(path) && target.canonicalFile==target.absoluteFile &&
+            (target==base || target.path.startsWith(base.path+File.separator))) { "Folder unavailable" }
+        val children=target.listFiles() ?: error("Cannot read folder")
+        val folders=mutableListOf<String>()
+        val files=mutableListOf<Item>()
+        var skipped=0L
+        for(file in children) {
+            active()
+            val relative=if(path.isEmpty())file.name else path+"/"+file.name
+            if(protected(relative)){skipped++;continue}
+            try {
+                val a=attrs(file)
+                if(a.isDirectory)folders.add(relative)
+                else if(a.isRegularFile)files.add(item(file,relative,a))
+                else skipped++
+            } catch(e:java.io.IOException){skipped++} catch(e:SecurityException){skipped++}
+        }
+        return Directory(folders,files,skipped)
+    }
+    private fun walk(root:File, startPath:String="", onDirectory:(String)->Unit={}, onFile:(Item)->Unit,
+        progress:(Long,Long)->Unit={_,_->}):Pair<Long,Long> {
+        val base=root.canonicalFile
+        val initial=File(base,startPath)
+        require(!protected(startPath) && initial.canonicalFile==initial.absoluteFile &&
+            (initial==base || initial.path.startsWith(base.path+File.separator))) { "Folder unavailable" }
+        val pending=ArrayDeque<Pair<File,String>>();pending.add(initial to startPath)
+        var skipped=0L;var visited=0L;var last=System.nanoTime()
+        while(pending.isNotEmpty()) {
+            active()
+            val (directory,path)=pending.removeFirst()
+            val children=directory.listFiles()
+            if(children==null){skipped++;continue}
+            for(file in children) {
+                active()
+                val relative=if(path.isEmpty())file.name else path+"/"+file.name
+                if(protected(relative)){skipped++;continue}
+                try {
+                    val a=attrs(file)
+                    if(a.isDirectory){onDirectory(relative);pending.add(file to relative)}
+                    else if(a.isRegularFile){onFile(item(file,relative,a));visited++}
+                    else skipped++
+                } catch(e:java.io.IOException){skipped++} catch(e:SecurityException){skipped++}
+                val now=System.nanoTime()
+                if(now-last>=250_000_000L){progress(visited,skipped);last=now}
+            }
+        }
+        progress(visited,skipped)
+        return visited to skipped
+    }
     fun scan(root:File,progress:(String)->Unit={}):Snapshot {
         val start=System.nanoTime()
         val canonical=root.canonicalFile
-        require(canonical.isDirectory) { "Storage root unavailable" }
-        val pending=ArrayDeque<File>(); pending.add(canonical)
         val items=mutableListOf<Item>()
         val directories=mutableListOf<String>()
-        var skipped=0L; var visited=0L
-        while(pending.isNotEmpty()) {
-            active()
-            val directory=pending.removeLast()
-            val children=directory.listFiles()
-            if(children==null) { skipped++; continue }
-            for(file in children) {
-                active()
-                try {
-                    if(Files.isSymbolicLink(file.toPath())) { skipped++; continue }
-                    val path=file.relativeTo(canonical).invariantSeparatorsPath
-                    if(path=="Android/data" || path=="Android/obb") { skipped++; continue }
-                    if(file.isDirectory) { directories.add(path);pending.add(file) }
-                    else if(file.isFile) items.add(Item(file,path,file.length(),file.lastModified()))
-                    else skipped++
-                } catch(e:SecurityException) { skipped++ }
-            }
-            visited++
-            if(visited%100L==0L) progress("Discovered "+items.size+" files")
-        }
+        val (_,skipped)=walk(canonical,onDirectory={directories.add(it)},onFile={items.add(it)},
+            progress={count,_->progress("Storage analysis · "+count+" files")})
         return Snapshot(canonical,items,skipped,(System.nanoTime()-start)/1_000_000,directories)
     }
-    fun unchanged(item:Item):Boolean = item.file.isFile && !Files.isSymbolicLink(item.file.toPath()) &&
-        item.file.length()==item.bytes && item.file.lastModified()==item.modified
+    /** Case-insensitive shell-style globs. Slash selects relative-path matching. */
+    class NamePattern(val expression:String) {
+        val wildcard=expression.any{it=='*'||it=='?'}
+        private val term=expression.trim().removePrefix("/")
+        private val usePath=term.contains('/')
+        private val regex:Pattern?=if(wildcard) {
+            val out=StringBuilder("^")
+            var i=0
+            while(i<term.length) {
+                when(term[i]) {
+                    '*' -> {
+                        if(i+1<term.length && term[i+1]=='*') {
+                            while(i+1<term.length && term[i+1]=='*')i++
+                            if(i+1<term.length && term[i+1]=='/') {out.append("(?:.*/)?");i++}
+                            else out.append(".*")
+                        } else out.append("[^/]*")
+                    }
+                    '?' -> out.append("[^/]")
+                    else -> out.append(Pattern.quote(term[i].toString()))
+                }
+                i++
+            }
+            Pattern.compile(out.append('$').toString(),Pattern.CASE_INSENSITIVE or Pattern.UNICODE_CASE or Pattern.DOTALL)
+        } else null
+        fun matches(path:String):Boolean {
+            val value=if(usePath)path else path.substringAfterLast('/')
+            return regex?.matcher(value)?.matches() ?: path.contains(term,ignoreCase=true)
+        }
+    }
+    /** Streams first results and reports exact match count, retaining only a bounded display set. */
+    fun searchNames(root:File,expression:String,limit:Int=5000,startPath:String="",
+        progress:(List<Item>,Long,Long,Long)->Unit={_,_,_,_->}):NameSearch {
+        require(expression.isNotBlank() && expression.length<=512 && limit>0){"Invalid search pattern"}
+        val start=System.nanoTime()
+        val pattern=NamePattern(expression)
+        val items=mutableListOf<Item>()
+        val batch=mutableListOf<Item>()
+        var matched=0L
+        val (visited,skipped)=walk(root,startPath,onFile={f->
+            if(pattern.matches(f.path)){
+                matched++
+                if(items.size<limit){items.add(f);batch.add(f)}
+            }
+        },progress={count,missing->
+            progress(batch.toList(),matched,count,missing);batch.clear()
+        })
+        return NameSearch(items,matched,visited,skipped,(System.nanoTime()-start)/1_000_000)
+    }
+    fun unchanged(item:Item):Boolean = try {
+        val a=attrs(item.file)
+        a.isRegularFile && a.size()==item.bytes && a.lastModifiedTime().toMillis()==item.modified
+    } catch(e:Exception){false}
     private fun digest(item:Item):String {
         require(unchanged(item)) { "File changed since scan" }
         val md=MessageDigest.getInstance("SHA-256")

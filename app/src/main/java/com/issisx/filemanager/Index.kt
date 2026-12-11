@@ -337,6 +337,21 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
         sharedPermission()
         return hits to status
     }
+    /** Search persisted shared content without requiring a fresh whole-device census. */
+    fun sharedSearch(root:File,query:String,limit:Int=80):Pair<List<Retrieval.Hit>,String> {
+        sharedPermission()
+        val base=root.canonicalFile
+        val status=try { modelStatus() } catch(e:Exception) { "Local encoder unavailable; keyword only" }
+        val checked=mutableMapOf<String,Boolean>()
+        val hits=searchRoot("shared:"+base.absolutePath,query,encoder!=null,false,limit) { id,size,modified ->
+            checked.getOrPut(id) {
+                val file=File(base,id)
+                Recovery.unchanged(Recovery.Item(file,id,size,modified))
+            }
+        }
+        sharedPermission()
+        return hits to status
+    }
     private fun searchRoot(root:String,query:String,semantic:Boolean,semanticOnly:Boolean,limit:Int,
         valid:(String,Long,Long)->Boolean):List<Retrieval.Hit> {
         if(semantic) modelStatus()
