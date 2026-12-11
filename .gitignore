@@ -5,3 +5,9 @@ local.properties
 *.iml
 *.tflite
 *.task
+
+*.jks
+*.keystore
+*.p12
+*.pfx
+/release/

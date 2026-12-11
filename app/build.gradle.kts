@@ -9,8 +9,8 @@ android {
         applicationId = "com.issisx.filemanager"
         minSdk = 35
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = providers.environmentVariable("FILE_MANAGER_VERSION_CODE").orNull?.toInt() ?: 1
+        versionName = providers.environmentVariable("FILE_MANAGER_VERSION_NAME").orNull ?: "0.1.0"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
