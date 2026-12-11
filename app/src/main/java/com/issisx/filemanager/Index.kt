@@ -54,7 +54,7 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
                 encoder = model
             } catch (e: Exception) { model.close(); throw e }
         }
-        return if (encoder == null) "No model: keyword-only" else "Neural model: " + identity.take(12)
+        return if (encoder == null) "Local encoder initializes on first index" else "Neural model: " + identity.take(12)
     }
     private fun hash(file: File): String {
         val digest = MessageDigest.getInstance("SHA-256")
@@ -64,16 +64,27 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
         }
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
-    fun importModel(uri: Uri): String {
+    // Provision the pinned public encoder on first indexing, not through a file picker.
+    fun ensureModel():String {
+        if(modelFile.isFile) return modelStatus()
+        val connection=java.net.URL("https://storage.googleapis.com/mediapipe-models/text_embedder/universal_sentence_encoder/float32/1/universal_sentence_encoder.tflite").openConnection() as javax.net.ssl.HttpsURLConnection
+        try {
+            connection.instanceFollowRedirects=false
+            connection.connectTimeout=15000; connection.readTimeout=30000
+            require(connection.responseCode==200) { "Encoder download HTTP "+connection.responseCode }
+            return connection.inputStream.use { installModel(it) }
+        } finally { connection.disconnect() }
+    }
+    private fun installModel(inputStream:java.io.InputStream): String {
         val temp = File(context.filesDir, "encoder-import.tmp")
         try {
-            resolver.openInputStream(uri)!!.use { input ->
+            inputStream.use { input ->
                 temp.outputStream().use { out ->
                     val buffer = ByteArray(65536); var total = 0L
                     while (true) {
                         checkActive()
                         val n = input.read(buffer); if (n < 0) break
-                        total += n; require(total <= 256L*1024*1024) { "Model exceeds 256 MiB" }
+                        total += n; require(total <= 32L*1024*1024) { "Encoder exceeds 32 MiB" }
                         out.write(buffer,0,n)
                     }
                 }
@@ -90,7 +101,7 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
                 check(temp.renameTo(modelFile)) { "Could not install model" }
                 encoder?.close()
                 encoder = candidate; identity = newIdentity
-                return "Model ready; smoke check related %.3f > unrelated %.3f. Rescan for embeddings.".format(Locale.US,related,unrelated)
+                return "Local encoder ready; related %.3f > unrelated %.3f.".format(Locale.US,related,unrelated)
             } catch (e: Exception) { candidate.close(); throw e }
         } finally { temp.delete() }
     }
@@ -178,7 +189,10 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
     data class Stats(val files:Int,val chunks:Int,val embedded:Int,val states:String)
     fun stats(tree:Uri): Stats {
         permitted(tree)
-        val root=tree.toString(); val db=readableDatabase
+        return statsRoot(tree.toString())
+    }
+    private fun statsRoot(root:String):Stats {
+        val db=readableDatabase
         val states=mutableListOf<String>(); var files=0
         db.rawQuery("SELECT state,count(*) FROM files WHERE root=? GROUP BY state",arrayOf(root)).use {
             while(it.moveToNext()) { files+=it.getInt(1); states.add(it.getString(0)+": "+it.getInt(1)) }
@@ -187,23 +201,66 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
             it.moveToFirst(); return Stats(files,it.getInt(0),it.getInt(1),states.joinToString(" · "))
         }
     }
+    private fun prepareEncoder(progress:(String)->Unit):String {
+        return try {
+            progress("Preparing local semantic search")
+            ensureModel()
+        } catch(e:InterruptedException) { throw e }
+        catch(e:Exception) {
+            checkActive()
+            "Local encoder unavailable: "+(e.message ?: e.javaClass.simpleName)+"; keyword indexing only"
+        }
+    }
     fun scan(tree:Uri, force:Boolean, progress:(String)->Unit):String {
         permitted(tree)
-        modelStatus()
-        val root=tree.toString(); val db=writableDatabase
+        val model=prepareEncoder(progress)
         val started=System.nanoTime()
         val files=entries(tree)
-        val discoveryNs=System.nanoTime()-started
+        return scanEntries(tree.toString(),files,force,progress,{permitted(tree)},started,System.nanoTime()-started,Int.MAX_VALUE,false,true)+"\n"+model
+    }
+    private fun sharedRoot(snapshot:Recovery.Snapshot)="shared:"+snapshot.root.absolutePath
+    private fun sharedPermission() {
+        require(android.os.Environment.isExternalStorageManager()) { "All-files permission unavailable" }
+    }
+    fun sharedStats(snapshot:Recovery.Snapshot):Stats {
+        sharedPermission()
+        return statsRoot(sharedRoot(snapshot))
+    }
+    private fun localEntry(item:Recovery.Item):Entry {
+        val file=item.file
+        val ext=file.extension.lowercase(Locale.ROOT)
+        val mime=android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+        return Entry(item.path,Uri.fromFile(file),file.name,item.path,mime,item.bytes,item.modified)
+    }
+    fun scanShared(snapshot:Recovery.Snapshot, progress:(String)->Unit):String {
+        sharedPermission()
+        val model=prepareEncoder(progress)
+        val started=System.nanoTime()
+        val files=snapshot.items.sortedWith(compareByDescending<Recovery.Item> {
+            val ext=it.file.extension.lowercase(Locale.ROOT)
+            ext in setOf("pdf","docx","txt","md","kt","java","py","js","ts","json","xml","csv","jpg","jpeg","png","webp")
+        }.thenByDescending { it.bytes }).map(::localEntry)
+        return scanEntries(sharedRoot(snapshot),files,false,progress,{sharedPermission()},started,System.nanoTime()-started,250,true,false)+"\n"+model
+    }
+    private fun scanEntries(root:String,files:List<Entry>,force:Boolean,progress:(String)->Unit,access:()->Unit,
+        started:Long,discoveryNs:Long,budget:Int,shared:Boolean,reconcile:Boolean):String {
+        val db=writableDatabase
         var extractNs=0L; var embeddingNs=0L; var embeddingFailures=0
         val existing=mutableSetOf<String>()
         var reused=0; var processed=0
+        var limited=false
         for ((i,entry) in files.withIndex()) {
             checkActive(); existing.add(entry.id)
-            progress("Scanning "+(i+1)+"/"+files.size+": "+entry.path)
             val unchanged = !force && entry.modified>0 && entry.size>=0 && db.rawQuery(
-                "SELECT 1 FROM files WHERE root=? AND id=? AND size=? AND modified=? AND path=? AND mime=? AND model=? AND state NOT IN ('error','partial','embedding_error')",
+                "SELECT 1 FROM files WHERE root=? AND id=? AND size=? AND modified=? AND path=? AND mime=? AND model=? AND "+(if(shared) "1=1" else "state NOT IN ('error','partial','embedding_error')"),
                 arrayOf(root,entry.id,entry.size.toString(),entry.modified.toString(),entry.path,entry.mime,identity)).use { it.moveToFirst() }
             if(unchanged) { reused++; continue }
+            if(processed>=budget) { limited=true; break }
+            if(shared) {
+                val f=File(entry.uri.path ?: error("Missing local path"))
+                if(!f.isFile || f.length()!=entry.size || f.lastModified()!=entry.modified) continue
+            }
+            progress("Index "+(processed+1)+"/"+minOf(budget,files.size)+" · "+entry.path)
             var state:String; var detail=""
             val chunks=mutableListOf<Triple<String,String,ByteArray?>>()
             try {
@@ -233,6 +290,10 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
             catch(e:SecurityException) { throw e }
             catch(e:Exception) { state="error"; detail=e.message?.take(400) ?: e.javaClass.simpleName; chunks.clear() }
             checkActive()
+            if(shared) {
+                val f=File(entry.uri.path ?: error("Missing local path"))
+                if(!f.isFile || f.length()!=entry.size || f.lastModified()!=entry.modified) continue
+            }
             db.beginTransaction()
             try {
                 db.delete("files","root=? AND id=?",arrayOf(root,entry.id))
@@ -248,9 +309,9 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
             } finally { db.endTransaction() }
             processed++
         }
-        checkActive(); permitted(tree)
+        checkActive(); access()
         val obsolete=mutableListOf<String>()
-        db.rawQuery("SELECT id FROM files WHERE root=?",arrayOf(root)).use { while(it.moveToNext()) if(it.getString(0) !in existing) obsolete.add(it.getString(0)) }
+        if(reconcile && !limited) db.rawQuery("SELECT id FROM files WHERE root=?",arrayOf(root)).use { while(it.moveToNext()) if(it.getString(0) !in existing) obsolete.add(it.getString(0)) }
         db.beginTransaction()
         try {
             obsolete.forEach { db.delete("files","root=? AND id=?",arrayOf(root,it)) }
@@ -259,19 +320,35 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
         return "Processed $processed · reused $reused · removed "+obsolete.size+" stale entries\n"+
             "Scan "+(System.nanoTime()-started)/1_000_000+" ms · discovery "+discoveryNs/1_000_000+
             " ms · extraction "+extractNs/1_000_000+" ms · embedding "+embeddingNs/1_000_000+
-            " ms · embedding failures "+embeddingFailures
+            " ms · embedding failures "+embeddingFailures+(if(limited) "\nBatch limit reached; index next batch to continue." else "")
     }
     fun search(tree:Uri,query:String,semantic:Boolean,semanticOnly:Boolean=false):List<Retrieval.Hit> {
         permitted(tree)
+        return searchRoot(tree.toString(),query,semantic,semanticOnly,20) { _,_,_->true }.also { permitted(tree) }
+    }
+    fun sharedSearch(snapshot:Recovery.Snapshot,query:String,limit:Int=60):Pair<List<Retrieval.Hit>,String> {
+        sharedPermission()
+        val current=snapshot.items.associateBy { it.path }
+        val status=try { modelStatus() } catch(e:Exception) { "Local encoder unavailable; keyword only" }
+        val hits=searchRoot(sharedRoot(snapshot),query,encoder!=null,false,limit) { id,size,modified ->
+            val item=current[id]
+            item!=null && item.bytes==size && item.modified==modified && Recovery.unchanged(item)
+        }
+        sharedPermission()
+        return hits to status
+    }
+    private fun searchRoot(root:String,query:String,semantic:Boolean,semanticOnly:Boolean,limit:Int,
+        valid:(String,Long,Long)->Boolean):List<Retrieval.Hit> {
         if(semantic) modelStatus()
         val q=Retrieval.tokens(query)
-        val v=if(semantic) vector(encoder ?: error("Import a model first"),query) else null
+        val v=if(semantic) vector(encoder ?: error("Index files to initialize the local encoder"),query) else null
         // Retain the strongest lexical and semantic evidence per file, bounding heap use.
         val lexical=mutableMapOf<String,Retrieval.Hit>()
         val neural=mutableMapOf<String,Retrieval.Hit>()
-        readableDatabase.rawQuery("SELECT f.id,f.name,f.path,f.model,c.part,c.body,c.vector FROM files f LEFT JOIN chunks c ON f.root=c.root AND f.id=c.id WHERE f.root=?",arrayOf(tree.toString())).use {
+        readableDatabase.rawQuery("SELECT f.id,f.name,f.path,f.model,c.part,c.body,c.vector,f.size,f.modified FROM files f LEFT JOIN chunks c ON f.root=c.root AND f.id=c.id WHERE f.root=?",arrayOf(root)).use {
             while(it.moveToNext()) {
                 checkActive()
+                if(!valid(it.getString(0),it.getLong(7),it.getLong(8))) continue
                 val body=it.getString(5) ?: ""
                 val score=maxOf(Retrieval.keyword(q,body),Retrieval.keyword(q,it.getString(2))*0.5)
                 val sim=if(v!=null && it.getString(3)==identity && !it.isNull(6)) Retrieval.cosine(v,Retrieval.unpack(it.getBlob(6))) else null
@@ -283,8 +360,7 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
                 }
             }
         }
-        permitted(tree)
-        return if(semanticOnly) neural.values.sortedByDescending { it.semantic }.take(20) else Retrieval.rank(lexical.values+neural.values)
+        return if(semanticOnly) neural.values.sortedByDescending { it.semantic }.take(limit) else Retrieval.rank(lexical.values+neural.values,limit)
     }
     data class Trial(val mode:String,val millis:Long,val rank:Int?)
     fun compare(tree:Uri,query:String,expectedPath:String):List<Trial> {

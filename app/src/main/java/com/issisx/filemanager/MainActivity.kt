@@ -43,9 +43,8 @@ class MainActivity : Activity() {
             }
             root.addView(bar)
         }
-        row("Storage recovery" to { startActivity(Intent(this,RecoveryActivity::class.java)) })
-        row("Folder" to { chooseFolder() }, "Import AI model" to { chooseModel() })
-        row("Scan" to { scan(false) }, "Full rescan" to { scan(true) }, "Issues" to { issues() })
+        row("Back to files" to { finish() }, "Folder" to { chooseFolder() })
+        row("Index folder" to { scan(false) }, "Full rescan" to { scan(true) }, "Issues" to { issues() })
         query=EditText(this).apply { hint="Search file contents"; setSingleLine(true) }; root.addView(query)
         semantic=CheckBox(this).apply { text="Use neural semantic retrieval" }; root.addView(semantic)
         row("Search" to { search() }, "Compare modes" to { benchmark() })
@@ -58,9 +57,6 @@ class MainActivity : Activity() {
     private fun chooseFolder() {
         startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or Intent.FLAG_GRANT_PREFIX_URI_PERMISSION),1)
     }
-    private fun chooseModel() {
-        startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),2)
-    }
     override fun onActivityResult(request:Int,result:Int,data:Intent?) {
         super.onActivityResult(request,result,data)
         if(result!=RESULT_OK) return
@@ -71,7 +67,6 @@ class MainActivity : Activity() {
                 tree=uri; prefs.edit().putString("tree",uri.toString()).apply()
                 results.removeAllViews(); task { index.modelStatus() }
             } catch(e:Exception) { status.text="Folder grant failed: "+e.message }
-            2 -> task { index.importModel(uri) }
         }
     }
     private fun scope():Uri? {

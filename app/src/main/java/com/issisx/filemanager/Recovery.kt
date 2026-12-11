@@ -7,7 +7,7 @@ import java.security.MessageDigest
 /** Read-only census; measures logical bytes, not allocated blocks. */
 object Recovery {
     data class Item(val file:File,val path:String,val bytes:Long,val modified:Long)
-    data class Snapshot(val root:File,val items:List<Item>,val skipped:Long,val elapsedMs:Long) {
+    data class Snapshot(val root:File,val items:List<Item>,val skipped:Long,val elapsedMs:Long,val directories:List<String> = emptyList()) {
         val bytes get()=items.sumOf{it.bytes}
         fun folderTotals():List<Pair<String,Long>> = items.groupBy { it.path.substringBeforeLast('/', "(root)") }
             .map { (path,files)->path to files.sumOf { it.bytes } }.sortedByDescending { it.second }
@@ -23,6 +23,7 @@ object Recovery {
         require(canonical.isDirectory) { "Storage root unavailable" }
         val pending=ArrayDeque<File>(); pending.add(canonical)
         val items=mutableListOf<Item>()
+        val directories=mutableListOf<String>()
         var skipped=0L; var visited=0L
         while(pending.isNotEmpty()) {
             active()
@@ -35,7 +36,7 @@ object Recovery {
                     if(Files.isSymbolicLink(file.toPath())) { skipped++; continue }
                     val path=file.relativeTo(canonical).invariantSeparatorsPath
                     if(path=="Android/data" || path=="Android/obb") { skipped++; continue }
-                    if(file.isDirectory) pending.add(file)
+                    if(file.isDirectory) { directories.add(path);pending.add(file) }
                     else if(file.isFile) items.add(Item(file,path,file.length(),file.lastModified()))
                     else skipped++
                 } catch(e:SecurityException) { skipped++ }
@@ -43,7 +44,7 @@ object Recovery {
             visited++
             if(visited%100L==0L) progress("Discovered "+items.size+" files")
         }
-        return Snapshot(canonical,items,skipped,(System.nanoTime()-start)/1_000_000)
+        return Snapshot(canonical,items,skipped,(System.nanoTime()-start)/1_000_000,directories)
     }
     fun unchanged(item:Item):Boolean = item.file.isFile && !Files.isSymbolicLink(item.file.toPath()) &&
         item.file.length()==item.bytes && item.file.lastModified()==item.modified
