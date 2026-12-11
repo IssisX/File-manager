@@ -471,7 +471,10 @@ class RecoveryActivity:Activity() {
     private fun render(resetScroll:Boolean=true) {
         CrashReport.operation=page+if(page=="Search")" / "+searchSort.name else ""
         title.text=openedGroup?.name ?: when(page){"Files"->"Files";"Search"->"Search";"Groups"->"Review groups";"Largest"->"Largest files";"Copies"->"Duplicate files";"Cleanup"->"Cleanup recommendations";"Drive"->"Drive transfers";else->"Storage"}
-        searchBar.visibility=if(openedGroup==null&&page in setOf("Home","Files","Search","Groups"))View.VISIBLE else View.GONE
+        // One chrome everywhere: the search bar stays put on every page.
+        // Inside an opened group it hides, because searching would abandon
+        // the group; the hint still names what the box means here.
+        searchBar.visibility=if(openedGroup==null)View.VISIBLE else View.GONE
         query.hint=if(page=="Files"&&folder.isNotEmpty())"Search "+folder.substringAfterLast('/') else if(page=="Groups")"Describe files to organize" else "Search files · *.zip"
         tabs.forEach{(name,b)->val active=if(name=="Files")page in setOf("Files","Search") else page !in setOf("Files","Search"); b.background=round(if(active)raised else surface,0);b.setTextColor(if(active)accent else muted);b.setTypeface(b.typeface,if(active)Typeface.BOLD else Typeface.NORMAL)}
         selectionBar.visibility=if(selected.isEmpty())View.GONE else View.VISIBLE
@@ -535,14 +538,20 @@ class RecoveryActivity:Activity() {
         }
         val s=catalogSummary
         section("Recover storage")
-        recoveryRow("Largest files","Review files by size",""){switch("Largest")}
+        // Payoff inline from data already loaded; blank until it is.
+        recoveryRow("Largest files","Review files by size",
+            if(largestItems.isEmpty())"" else bytes(largestItems.sumOf{it.bytes})+" in largest "+largestItems.size){switch("Largest")}
         recoveryRow("Exact duplicates","Compare contents; keep needed copies",
             duplicates?.let{bytes(it.groups.sumOf{g->g.potentialBytes})+" possible"} ?: ""){
             if(!busy)scanCopies() else status.text="Finish or stop the active task first"
         }
-        recoveryRow("Cleanup","Ranked review opportunities",""){analyzeCleanup()}
-        recoveryRow("AI groups","Claude-assisted organization",""){switch("Groups")}
-        recoveryRow("Drive transfers","Resume uploads and review verified copies",""){showDriveReceipts()}
+        recoveryRow("Cleanup","Ranked review opportunities",
+            if(cleanupGroups.isEmpty())"" else bytes(cleanupGroups.sumOf{g->g.members.sumOf{it.bytes}})+" to review"){analyzeCleanup()}
+        recoveryRow("AI groups","Claude-assisted organization",
+            if(aiGroups.isEmpty())"" else aiGroups.size.toString()+" groups"){switch("Groups")}
+        val readyReceipts=receipts.count{it.verified&&!it.removed}
+        recoveryRow("Drive transfers","Resume uploads and review verified copies",
+            if(readyReceipts==0)"" else readyReceipts.toString()+" verified"){showDriveReceipts()}
         section("Largest folders",if(s==null)"Loading catalog…" else s.count.toString()+" files cataloged · "+bytes(s.bytes)+" logical size")
         homeFolders.take(5).forEach{folderRow(it.path)}
         if(s!=null)content.addView(label(s.pending.toString()+" pending directories · "+s.skipped+" skipped · "+s.provisional+" provisional",11,muted))
