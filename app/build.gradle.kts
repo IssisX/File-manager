@@ -20,6 +20,7 @@ android {
     kotlinOptions { jvmTarget = "17" }
 }
 dependencies {
+    implementation("com.google.android.gms:play-services-auth:22.0.0")
     implementation("androidx.core:core:1.15.0")
     implementation("com.google.mediapipe:tasks-text:0.10.26.1")
     implementation("com.google.mlkit:text-recognition:16.0.1")

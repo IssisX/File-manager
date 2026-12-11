@@ -74,6 +74,19 @@ class CatalogCheck:Instrumentation() {
             val deletion=FileActions.delete(Environment.getExternalStorageDirectory(),changed.items.last())
             reopened.recordChange(deletion)
             checkLine("confirmed deletion updates catalog",!deletion.source.file.exists()&&reopened.search("*.zip",scope,Recovery.SortOrder.SIZE_DESC).matched==0L)
+            val realFiles=Recovery.scan(root).items
+            val groups=Cleanup.rank(realFiles)
+            checkLine("cleanup ranks and accounts for real nonempty files without overlap",groups.zipWithNext().all{(a,b)->a.bytes>=b.bytes}&&groups.flatMap{it.members}.map{it.path}.distinct().size==realFiles.count{it.bytes>0}&&groups.sumOf{it.bytes}==realFiles.sumOf{it.bytes})
+            val actual=Recovery.list(Environment.getExternalStorageDirectory(),scope.folder+"/nested").items.first{it.file.name=="Small.zip"}
+            val sha=DriveOffload.hash(Environment.getExternalStorageDirectory(),actual)
+            // Synthetic metadata unit checks: not a Drive upload or remote proof.
+            val meta=org.json.JSONObject().put("id","test_id").put("size",actual.bytes.toString()).put("sha256Checksum",sha).put("trashed",false).put("ownedByMe",true).put("capabilities",org.json.JSONObject().put("canDownload",true))
+            checkLine("checksum predicate accepts matching size and hash",DriveOffload.matches(meta,"test_id",actual.bytes,sha))
+            checkLine("checksum predicate rejects mismatch",!DriveOffload.matches(meta,"test_id",actual.bytes,"0".repeat(64)))
+            meta.remove("sha256Checksum")
+            checkLine("checksum predicate rejects absent remote checksum",!DriveOffload.matches(meta,"test_id",actual.bytes,sha))
+            meta.put("sha256Checksum",sha).put("trashed",true)
+            checkLine("checksum predicate rejects trashed file",!DriveOffload.matches(meta,"test_id",actual.bytes,sha))
             output.putString("stream",report.toString()+"CATALOG_CHECK_PASS\n")
         }catch(t:Throwable){
             output.putString("stream",report.toString()+"CATALOG_CHECK_FAIL: "+t.stackTraceToString()+"\n")

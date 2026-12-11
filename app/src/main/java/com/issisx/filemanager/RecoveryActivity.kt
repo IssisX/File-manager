@@ -72,6 +72,14 @@ class RecoveryActivity:Activity() {
     private var searchUsesAi=false
     private var taskEngine:String?=null
     private var taskUsesAi=false
+    private lateinit var offloadJournal:OffloadJournal
+    private var driveContinuation:((String)->Unit)?=null
+    private var cleanupGroups=emptyList<Cleanup.Group>()
+    private var cleanupCoverage=""
+    private data class CleanupReview(val reviewed:Set<Triple<String,Long,Long>>,val groups:List<ReviewGroup>)
+    private val cleanupReviews=mutableMapOf<String,CleanupReview>()
+    private fun reviewKey(item:Recovery.Item)=Triple(item.path,item.bytes,item.modified)
+    private var receipts=emptyList<OffloadJournal.Entry>()
     private val tabs=linkedMapOf<String,Button>()
     private var busy=false
     @Volatile private var running:Thread?=null
@@ -101,10 +109,10 @@ class RecoveryActivity:Activity() {
     private val darkInk=Color.rgb(20,28,40)
 
     private data class Match(val item:Recovery.Item,val evidence:String="",val part:String="",val semantic:Boolean=false)
-    private data class ReviewGroup(val name:String,val reason:String,val members:List<Recovery.Item>,val ai:Boolean=false)
+    private data class ReviewGroup(val name:String,val reason:String,val members:List<Recovery.Item>,val ai:Boolean=false,val cleanup:Boolean=false)
     override fun onCreate(savedInstanceState:Bundle?) {
         super.onCreate(savedInstanceState)
-        index=Index(applicationContext); searchIndex=Index(applicationContext); keys=ApiKeyStore(this); files=FileCatalog.get(applicationContext)
+        index=Index(applicationContext); searchIndex=Index(applicationContext); keys=ApiKeyStore(this); files=FileCatalog.get(applicationContext); offloadJournal=OffloadJournal(applicationContext)
         permissionPrompted=savedInstanceState?.getBoolean("permissionPrompted") ?: false
         root=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setBackgroundColor(bg) }
         setContentView(root)
@@ -218,7 +226,7 @@ class RecoveryActivity:Activity() {
         if(!::content.isInitialized)return
         if(!granted()) {
             stopAll()
-            catalogSummary=null;largestItems=emptyList();homeFolders=emptyList();browseFolders=emptyMap();initializedCatalog=false;selected.clear();localHits=emptyList();aiGroups=emptyList();duplicates=null;openedGroup=null;indexStats=null
+            catalogSummary=null;largestItems=emptyList();homeFolders=emptyList();browseFolders=emptyMap();cleanupGroups=emptyList();cleanupReviews.clear();receipts=emptyList();driveContinuation=null;initializedCatalog=false;selected.clear();localHits=emptyList();aiGroups=emptyList();duplicates=null;openedGroup=null;indexStats=null
             listing=null;listingPath=null;loadingPath=null;listingError=null
             status.text="File access required."
             render()
@@ -296,10 +304,10 @@ class RecoveryActivity:Activity() {
         }
     }
     private fun render(resetScroll:Boolean=true) {
-        title.text=when(page){"Files"->"Files";"Search"->"Search";"Groups"->"Review groups";"Largest"->"Largest files";"Copies"->"Duplicate files";else->"Storage"}
+        title.text=when(page){"Files"->"Files";"Search"->"Search";"Groups"->"Review groups";"Largest"->"Largest files";"Copies"->"Duplicate files";"Cleanup"->"Cleanup recommendations";"Drive"->"Drive transfers";else->"Storage"}
         searchBar.visibility=if(page=="Home"||page=="Files"||page=="Search"||page=="Groups")View.VISIBLE else View.GONE
         query.hint=if(page=="Files"&&folder.isNotEmpty())"Search "+folder.substringAfterLast('/') else "Search files · *.zip"
-        tabs.forEach{(name,b)->val active=name==page || (name=="Home" && page in setOf("Largest","Copies")); b.background=round(if(active)raised else surface,0);b.setTextColor(if(active)accent else muted);b.setTypeface(b.typeface,if(active)Typeface.BOLD else Typeface.NORMAL)}
+        tabs.forEach{(name,b)->val active=name==page || (name=="Home" && page in setOf("Largest","Copies","Cleanup","Drive")); b.background=round(if(active)raised else surface,0);b.setTextColor(if(active)accent else muted);b.setTypeface(b.typeface,if(active)Typeface.BOLD else Typeface.NORMAL)}
         selectionBar.visibility=if(selected.isEmpty())View.GONE else View.VISIBLE
         selectionLabel.text=selected.size.toString()+" selected · "+bytes(selected.values.sumOf{it.bytes})
         refreshWork()
@@ -310,6 +318,8 @@ class RecoveryActivity:Activity() {
             "Groups"->groupsPage()
             "Largest"->largestPage()
             "Copies"->copiesPage()
+            "Cleanup"->cleanupPage()
+            "Drive"->drivePage()
             else->home()
         }
         if(resetScroll)scroll.post{scroll.scrollTo(0,0)}
@@ -335,6 +345,7 @@ class RecoveryActivity:Activity() {
         else section("Cataloged files",s.count.toString()+" files · "+bytes(s.bytes)+" logical size · "+s.pending+" directories pending · "+s.skipped+" skipped · "+s.provisional+" provisional")
         homeFolders.take(5).forEach{folderRow(it.path)}
         row("Largest files" to {switch("Largest")},"Exact duplicates" to {scanCopies()})
+        row("Cleanup recommendations" to {analyzeCleanup()},"Drive transfers" to {showDriveReceipts()},primary=true)
         section("Intelligence")
         val ai=card()
         ai.addView(label("Claude Haiku 5.5",17,ink,true))
@@ -493,7 +504,14 @@ class RecoveryActivity:Activity() {
     private fun groupsPage() {
         val g=openedGroup
         if(g!=null) {
-            row("All groups" to {openedGroup=null;render()},"Select all" to {g.members.forEach{selected[it.path]=it};render()})
+            row("All groups" to {openedGroup=null;if(g.cleanup)page="Cleanup";render()},"Select all" to {g.members.forEach{selected[it.path]=it};render()})
+            if(g.cleanup){
+                val review=cleanupReviews[g.name]
+                val examined=review?.reviewed?.size ?: 0
+                section("Claude review: "+examined+" / "+g.members.size+" files")
+                row("Analyze next batch" to {analyzeGroup(g)},"Offload group" to {startOffload(g.members)})
+                review?.groups?.sortedByDescending{it.members.sumOf{f->f.bytes}}?.take(limit)?.forEach{groupCard(it)}
+            }
             section(g.name,g.reason+" · "+g.members.size+" files · "+bytes(g.members.sumOf{it.bytes}))
             g.members.take(limit).forEach{fileRow(it)}
             if(g.members.size>limit)row("Show more" to {limit+=80;render(false)})
@@ -717,14 +735,14 @@ class RecoveryActivity:Activity() {
                 update("Preparing AI evidence "+(i+1)+"/"+items.size)
                 val excerpt=try {index.localExcerpt(item.file)} catch(e:InterruptedException){throw e} catch(e:Exception){""}
                 check(Recovery.unchanged(item)){"A file changed; refresh"}
-                Haiku.Candidate(item.path,excerpt,item.bytes)
+                Haiku.Candidate(item.path,excerpt,item.bytes,item.modified)
             }
             val goal=if(term.isBlank()||folderScope||explicit.isNotEmpty())"Group related files to recover storage" else term
             val plan=Haiku.prepare(goal,modelCandidates)
             ui{approve(plan,items,available.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())}
         }
     }
-    private fun approve(plan:Haiku.Plan,items:List<Recovery.Item>,available:Int) {
+    private fun approve(plan:Haiku.Plan,items:List<Recovery.Item>,available:Int,onGroups:((List<ReviewGroup>)->Unit)?=null) {
         val body=vertical().apply{setPadding(dp(16),dp(8),dp(16),dp(8))}
         body.addView(label(items.size.toString()+" of "+available+" candidates · "+bytes(items.sumOf{it.bytes}),14,ink,true))
         body.addView(label("Sends paths, sizes and extracted excerpts to Anthropic. Your API account is billed for this request. No files will be changed.",13,muted))
@@ -740,8 +758,13 @@ class RecoveryActivity:Activity() {
                     ui{taskEngine="Claude · AI request in progress";taskUsesAi=true;refreshWork()}
                     val response=Haiku.execute(plan,key)
                     check(granted())
-                    val groups=response.groups.map{g->ReviewGroup(g.title,g.reason,g.refs.map{items[it-1]},ai=true)}
-                    ui{aiGroups=groups;openedGroup=null;groupDetail=items.size.toString()+" of "+available+" candidates · AI suggestions, not deletion decisions";page="Groups";limit=80;status.text="Haiku · "+response.elapsedMs+" ms · "+response.usage;render()}
+                    val groups=response.groups.map{g->ReviewGroup(g.title,g.reason,g.refs.map{items[it-1]},ai=true)}.sortedByDescending{g->g.members.sumOf{it.bytes}}
+                    ui{
+                        status.text="Haiku · "+response.elapsedMs+" ms · "+response.usage
+                        if(onGroups!=null)onGroups(groups) else {
+                            aiGroups=groups;openedGroup=null;groupDetail=items.size.toString()+" of "+available+" candidates · ranked by logical bytes · AI suggestions, not deletion decisions";page="Groups";limit=80;render()
+                        }
+                    }
                 }
             }.show()
     }
@@ -780,15 +803,211 @@ class RecoveryActivity:Activity() {
                 render(false)
             }.show()
     }
+    private fun analyzeCleanup(){
+        if(busy||!allowed())return
+        page="Cleanup";openedGroup=null;limit=80;render()
+        runTask("Local · ranking storage opportunities"){
+            val snapshot=files.snapshot()
+            val ranked=Cleanup.rank(snapshot.items)
+            val summary=files.summary()
+            ui{
+                cleanupGroups=ranked
+                // A fresh catalog may replace files. Retain only still-matching evidence.
+                val groupsByName=ranked.associateBy{it.title}
+                cleanupReviews.entries.removeAll{(name,review)->
+                    val current=groupsByName[name]?.members?.mapTo(HashSet(),::reviewKey)
+                    current==null||!current.containsAll(review.reviewed)
+                }
+                cleanupCoverage=snapshot.items.size.toString()+" cataloged files evaluated · "+summary.pending+" directories pending · "+summary.provisional+" provisional · "+summary.skipped+" skipped"
+                if(page=="Cleanup")render(false)
+                status.text="Cleanup analysis complete for current catalog"
+            }
+        }
+    }
+    private fun cleanupPage(){
+        row("Refresh analysis" to {analyzeCleanup()},"Exact duplicates" to {scanCopies()})
+        section("Potential offload opportunities",cleanupCoverage)
+        content.addView(label("Ranked by logical file size. These are review candidates, not proven disposable files or guaranteed free space. Exact duplicates are separate and may overlap.",12,muted))
+        if(duplicates!=null)content.addView(label(bytes(duplicates!!.groups.sumOf{it.potentialBytes})+" duplicate-copy potential (not added to totals)",13,ink,true))
+        if(cleanupGroups.isEmpty())message("No recommendations yet","Analyze the current catalog. Discovery can continue independently.")
+        cleanupGroups.take(limit).forEach{g->groupCard(ReviewGroup(g.title,g.reason,g.members,cleanup=true))}
+        if(cleanupGroups.size>limit)row("Show more" to {limit+=80;render(false)})
+    }
+    private fun analyzeGroup(g:ReviewGroup){
+        if(busy||!granted())return
+        if(!keys.configured()){preferences();return}
+        val previous=cleanupReviews[g.name]
+        runTask("Local · preparing cleanup evidence"){
+            val items=g.members.asSequence().filter{reviewKey(it) !in previous?.reviewed.orEmpty()}.filter(Recovery::unchanged).take(80).toList()
+            require(items.isNotEmpty()){"No unreviewed current candidates; refresh cleanup analysis if files changed"}
+            val candidates=items.mapIndexed{i,item->
+                update("Preparing cleanup evidence "+(i+1)+"/"+items.size)
+                val excerpt=try{index.localExcerpt(item.file)}catch(e:InterruptedException){throw e}catch(e:Exception){""}
+                check(Recovery.unchanged(item)){"File changed; refresh"}
+                Haiku.Candidate(item.path,excerpt,item.bytes,item.modified)
+            }
+            val plan=Haiku.prepare("Analyze cleanup group "+g.name+". Identify related projects, likely archival candidates and files needing review. Distinguish evidence from uncertainty. Never assume backup, non-use or safe deletion.",candidates)
+            ui{approve(plan,items,g.members.size){groups->
+                val prior=cleanupReviews[g.name]
+                cleanupReviews[g.name]=CleanupReview(prior?.reviewed.orEmpty()+items.map(::reviewKey),prior?.groups.orEmpty()+groups)
+                page="Groups";openedGroup=g;limit=80;render(false)
+            }}
+        }
+    }
+    private fun driveAuthorize(next:(String)->Unit){
+        if(busy||driveContinuation!=null||!granted())return
+        driveContinuation=next
+        val request=com.google.android.gms.auth.api.identity.AuthorizationRequest.builder()
+            .setRequestedScopes(listOf(com.google.android.gms.common.api.Scope(DriveOffload.SCOPE))).build()
+        try{
+            com.google.android.gms.auth.api.identity.Identity.getAuthorizationClient(this).authorize(request)
+                .addOnSuccessListener(this){result->
+                    if(result.hasResolution()){
+                        try{startIntentSenderForResult(result.pendingIntent!!.intentSender,971,null,0,0,0)}
+                        catch(e:Exception){driveContinuation=null;status.text="Google authorization could not open"}
+                    }else acceptDrive(result.accessToken)
+                }.addOnFailureListener(this){driveContinuation=null;status.text="Google authorization failed. Check app OAuth registration and account access."}
+        }catch(e:Exception){driveContinuation=null;status.text="Google authorization unavailable"}
+    }
+    private fun acceptDrive(token:String?){
+        val next=driveContinuation;driveContinuation=null
+        if(token.isNullOrBlank()||next==null){status.text="Drive authorization cancelled or unavailable";return}
+        next(token)
+    }
+    override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?){
+        super.onActivityResult(requestCode,resultCode,data)
+        if(requestCode!=971)return
+        if(resultCode!=RESULT_OK){driveContinuation=null;status.text="Drive authorization cancelled";return}
+        try{acceptDrive(com.google.android.gms.auth.api.identity.Identity.getAuthorizationClient(this).getAuthorizationResultFromIntent(data).accessToken)}
+        catch(e:Exception){driveContinuation=null;status.text="Drive authorization unavailable"}
+    }
+    private fun startOffload(items:List<Recovery.Item>){
+        if(busy||!granted()||items.isEmpty())return
+        val unique=items.distinctBy{it.path}
+        AlertDialog.Builder(this).setTitle("Copy to Google Drive")
+            .setMessage(unique.size.toString()+" files · "+bytes(unique.sumOf{it.bytes})+". Files are uploaded to your selected Google account's My Drive. Original paths are recorded in each remote file description. Drive quota and network usage apply. Nothing is deleted until a separate review and fresh verification.")
+            .setNegativeButton("Cancel",null).setPositiveButton("Connect Google Drive"){_,_->driveAuthorize{token->confirmDriveAccount(token,unique)}}.show()
+    }
+    private fun confirmDriveAccount(token:String,items:List<Recovery.Item>){
+        runTask("Google Drive · checking account"){
+            val account=DriveOffload(token,offloadJournal).account()
+            ui{
+                AlertDialog.Builder(this).setTitle("Upload to "+account.email)
+                    .setMessage(items.size.toString()+" files · "+bytes(items.sumOf{it.bytes})+". Upload can be resumed by selecting the same unchanged files again. Originals remain local.")
+                    .setNegativeButton("Cancel",null).setPositiveButton("Upload"){_,_->uploadDrive(token,account,items)}.show()
+            }
+        }
+    }
+    private fun uploadDrive(token:String,account:DriveOffload.Account,items:List<Recovery.Item>){
+        runTask("Google Drive · uploading and verifying"){
+            val client=DriveOffload(token,offloadJournal)
+            var verified=0;var attempted=0;val failures=ArrayList<String>()
+            for((i,item) in items.withIndex()){
+                if(Thread.currentThread().isInterrupted||!granted())break
+                attempted++
+                update("Drive "+(i+1)+"/"+items.size+" · hashing "+item.file.name)
+                try{
+                    client.upload(storageRoot(),item,account){sent,total->update("Drive "+(i+1)+"/"+items.size+" · "+bytes(sent)+" / "+bytes(total))}
+                    verified++
+                }catch(e:InterruptedException){break}
+                catch(e:Exception){
+                    val message=e.message.orEmpty()
+                    failures.add(item.path+" · "+(if(message.startsWith("Drive ")||message.startsWith("Local ")||message.startsWith("File changed"))message.take(220) else "Upload or verification failed; retry safely"))
+                    if(message.contains("HTTP 401")||message.contains("HTTP 403")||message.contains("HTTP 429"))break
+                }
+            }
+            Thread.interrupted()
+            val saved=offloadJournal.receipts(account.id)
+            ui{
+                receipts=saved;page="Drive";limit=80;render()
+                status.text=verified.toString()+" of "+items.size+" verified · originals retained"
+                val details=TextView(this).apply{text=status.text.toString()+"\nNot attempted: "+(items.size-attempted)+"\n"+failures.take(100).joinToString("\n")+(if(failures.size>100)"\nAdditional failures: "+(failures.size-100) else "");setTextIsSelectable(true);setPadding(dp(16),dp(8),dp(16),dp(8))}
+                AlertDialog.Builder(this).setTitle("Drive upload results").setView(ScrollView(this).apply{addView(details)}).setPositiveButton("Done",null).show()
+            }
+        }
+    }
+    private fun showDriveReceipts(){
+        driveAuthorize{token->
+            runTask("Google Drive · loading receipts"){
+                val account=DriveOffload(token,offloadJournal).account()
+                val saved=offloadJournal.receipts(account.id)
+                ui{receipts=saved;page="Drive";limit=80;render();status.text="Saved receipts for "+account.email}
+            }
+        }
+    }
+    private fun drivePage(){
+        row("Refresh transfers" to {showDriveReceipts()},"Review visible removals" to {confirmDriveRemoval(receipts.take(limit).filter{it.verified&&!it.removed})})
+        val ready=receipts.filter{it.verified&&!it.removed}
+        section("Drive transfer history",ready.size.toString()+" verified receipts awaiting removal · "+bytes(ready.sumOf{it.bytes})+" logical bytes")
+        content.addView(label("Receipt means verified at upload time. Remote copy and local content are checked again before any removal.",12,muted))
+        receipts.take(limit).forEach{entry->
+            val c=card();c.addView(label(entry.path,14,ink,true))
+            c.addView(label(bytes(entry.bytes)+" · "+when{entry.removed->"Local original removed";entry.verified->"SHA-256 verified at upload";else->"Upload pending or not verified"},12,muted))
+            if(entry.verified)c.addView(button("Open Drive copy",false){try{startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://drive.google.com/open?id="+Uri.encode(entry.remote))))}catch(e:Exception){status.text="Unable to open Drive copy"}})
+            if(entry.verified&&!entry.removed)c.addView(button("Review removal",false){confirmDriveRemoval(listOf(entry))})
+            if(!entry.verified)c.addView(button("Resume upload",false){startOffload(listOf(Recovery.Item(File(storageRoot().canonicalFile,entry.path),entry.path,entry.bytes,entry.modified)))})
+        }
+        if(receipts.size>limit)row("Show more" to {limit+=80;render(false)})
+    }
+    private fun confirmDriveRemoval(entries:List<OffloadJournal.Entry>){
+        if(busy||entries.isEmpty()||!granted()||entries.any{!it.verified||it.removed})return
+        val body=TextView(this).apply{text="Permanently remove the following local originals only after Google Drive and local SHA-256 checks pass again.\n\n"+entries.joinToString("\n"){it.path+" · "+bytes(it.bytes)};setTextIsSelectable(true);setPadding(dp(16),dp(12),dp(16),dp(12))}
+        AlertDialog.Builder(this).setTitle("Review "+entries.size+" local removals · "+bytes(entries.sumOf{it.bytes}))
+            .setView(ScrollView(this).apply{addView(body)}).setNegativeButton("Cancel",null)
+            .setPositiveButton("Verify & delete local"){_,_->driveAuthorize{token->removeDrive(token,entries)}}.show()
+    }
+    private fun removeDrive(token:String,entries:List<OffloadJournal.Entry>){
+        runTask("Google Drive · reverifying before local removal"){
+            val client=DriveOffload(token,offloadJournal)
+            val account=client.account()
+            require(entries.all{it.account==account.id}){"Different Google account; no originals removed"}
+            val removed=HashSet<String>();val errors=ArrayList<String>();var logical=0L;var attempted=0
+            for(entry in entries){
+                if(Thread.currentThread().isInterrupted||!granted())break
+                attempted++
+                update("Rechecking "+entry.path)
+                try{
+                    val base=storageRoot().canonicalFile
+                    val item=Recovery.Item(File(base,entry.path),entry.path,entry.bytes,entry.modified)
+                    val change=client.removeVerified(base,account,item,entry)
+                    removed.add(entry.path);logical+=entry.bytes
+                    val interrupted=Thread.interrupted()
+                    try{
+                        try{offloadJournal.save(entry.copy(removed=true))}finally{files.recordChange(change)}
+                    }finally{if(interrupted)Thread.currentThread().interrupt()}
+                    android.media.MediaScannerConnection.scanFile(this,arrayOf(item.file.absolutePath),null,null)
+                }catch(e:InterruptedException){break}
+                catch(e:Exception){errors.add(entry.path+" · "+(if(entry.path in removed)"Removed locally; receipt or catalog reconciliation failed" else "Verification failed; original retained"))
+                    if(e.message.orEmpty().contains("HTTP 401")||e.message.orEmpty().contains("HTTP 403")||e.message.orEmpty().contains("HTTP 429"))break
+                }
+            }
+            Thread.interrupted()
+            val saved=offloadJournal.receipts(account.id)
+            ui{
+                searchGeneration++;searchJob?.cancel(true);searching=false
+                removed.forEach{selected.remove(it)}
+                localHits=localHits.filterNot{it.item.path in removed}
+                aiGroups=emptyList();cleanupGroups=emptyList();cleanupReviews.clear();openedGroup=null;duplicates=null
+                receipts=saved
+                invalidateBrowse();refreshCatalogView()
+                if(removed.isNotEmpty()&&!analyzing)scan(errors.isNotEmpty())
+                status.text=removed.size.toString()+" local files removed · "+bytes(logical)+" logical bytes"
+                render(false)
+                val body=TextView(this).apply{text=status.text.toString()+"\nNot attempted: "+(entries.size-attempted)+"\n"+errors.joinToString("\n");setTextIsSelectable(true);setPadding(dp(16),dp(8),dp(16),dp(8))}
+                AlertDialog.Builder(this).setTitle("Verified offload result").setView(ScrollView(this).apply{addView(body)}).setPositiveButton("Done",null).show()
+            }
+        }
+    }
     private fun selectionActions() {
         if(busy||!granted()||selected.isEmpty())return
         val items=selected.values.toList()
         AlertDialog.Builder(this).setTitle(items.size.toString()+" files · "+bytes(items.sumOf{it.bytes}))
-            .setItems(arrayOf("Move to folder…","Share copies / Google Drive","Delete permanently…")){_,i->
+            .setItems(arrayOf("Move to folder…","Verified Google Drive offload…","Share copies","Delete permanently…")){_,i->
                 when(i){
                     0->pickScope(folder,"Move to"){destination->confirmMutation(items,destination)}
-                    1->share(items)
-                    2->confirmMutation(items,null)
+                    1->startOffload(items)
+                    2->share(items)
+                    3->confirmMutation(items,null)
                 }
             }.show()
     }
@@ -848,7 +1067,7 @@ class RecoveryActivity:Activity() {
                 removed.forEach{selected.remove(it)}
                 localHits=localHits.filterNot{it.item.path in removed}
                 aiGroups=aiGroups.map{it.copy(members=it.members.filterNot{f->f.path in removed})}.filter{it.members.isNotEmpty()}
-                openedGroup=null;duplicates=null;invalidateBrowse()
+                openedGroup=null;duplicates=null;cleanupGroups=emptyList();cleanupReviews.clear();invalidateBrowse()
                 status.text=report
                 if(removed.isNotEmpty()&&searchTerm.isNotEmpty())searchDetail="Files changed · refresh results to re-evaluate this search"
                 render(false)
@@ -908,7 +1127,7 @@ class RecoveryActivity:Activity() {
     }
     @Deprecated("Use platform back dispatch")
     override fun onBackPressed() {
-        if(openedGroup!=null){openedGroup=null;render();return}
+        if(openedGroup!=null){val g=openedGroup;openedGroup=null;if(g?.cleanup==true)page="Cleanup";render();return}
         if(page=="Files"&&folder.isNotEmpty()){folder=folder.substringBeforeLast('/',"");limit=80;render();return}
         if(page!="Home"){switch("Home");return}
         super.onBackPressed()
@@ -916,6 +1135,6 @@ class RecoveryActivity:Activity() {
     override fun onDestroy(){
         stopAll();browseWorker.shutdownNow();censusWorker.shutdownNow()
         searchWorker.execute{searchIndex.dispose()};searchWorker.shutdown()
-        worker.execute{index.dispose()};worker.shutdown();super.onDestroy()
+        worker.execute{index.dispose();offloadJournal.close()};worker.shutdown();super.onDestroy()
     }
 }

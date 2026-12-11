@@ -25,9 +25,9 @@ object FileActions {
         require(attrs.isRegularFile){"Not a regular file"}
         return Recovery.Item(file,path,attrs.size(),attrs.lastModifiedTime().toMillis())
     }
-    private fun source(root:File,expected:Recovery.Item):File {
+    fun validatedSource(root:File,expected:Recovery.Item):File {
         active()
-        val file=resolve(root,expected.path)
+        val file=resolve(root.canonicalFile,expected.path)
         require(file==expected.file.absoluteFile){"Source path mismatch"}
         val current=read(file,expected.path)
         require(current.bytes==expected.bytes&&current.modified==expected.modified){"File changed; refresh and review again"}
@@ -35,13 +35,13 @@ object FileActions {
     }
     fun delete(root:File,expected:Recovery.Item):Change {
         val base=root.canonicalFile
-        val file=source(base,expected)
+        val file=validatedSource(base,expected)
         Files.delete(file.toPath())
         return Change(expected,null)
     }
     fun move(root:File,expected:Recovery.Item,directory:String):Change {
         val base=root.canonicalFile
-        val from=source(base,expected)
+        val from=validatedSource(base,expected)
         val targetDir=resolve(base,directory)
         require(targetDir.isDirectory){"Destination folder unavailable"}
         val path=if(directory.isEmpty())from.name else "$directory/"+from.name
