@@ -118,6 +118,13 @@ class RecoveryActivity:Activity() {
     private var duplicates:Recovery.DuplicateScan?=null
     private var indexStats:Index.Stats?=null
     private val selected=linkedMapOf<String,Recovery.Item>()
+    // List/scroll position waiting to be restored once entries are loaded again.
+    private var pendingListFirst=-1
+    private var pendingListOffset=0
+    private var pendingScrollY=0
+    private var uiReady=false
+    private var draftQuery=""
+    private var resumeScan=false
     private val bg=Color.rgb(17,19,23)
     private val surface=Color.rgb(23,26,31)
     private val raised=Color.rgb(32,37,44)
@@ -220,7 +227,86 @@ class RecoveryActivity:Activity() {
         }
         root.addView(nav)
         root.requestApplyInsets()
-        render()
+        uiReady=true
+        restoreState(savedInstanceState)
+        // render(false): a reset would discard the restored scroll position
+        // before the folder listing or results have loaded.
+        render(false)
+        // Reload the restored view's data; never auto-run paid, hashing or
+        // authorized work. The reload resets limit/scroll, so put the saved
+        // values back afterward for the async results to land on.
+        val keepLimit=limit;val keepFirst=pendingListFirst;val keepOffset=pendingListOffset;val keepY=pendingScrollY
+        when {
+            page=="Largest"->refreshCatalogView()
+            savedInstanceState?.getString("page")=="Cleanup"&&granted()->analyzeCleanup()
+            page=="Search"&&searchTerm.isNotBlank()&&granted()->find()
+        }
+        limit=keepLimit;pendingListFirst=keepFirst;pendingListOffset=keepOffset;pendingScrollY=keepY
+        // The box shows the unsubmitted draft again; results are the active search.
+        if(page=="Search"&&draftQuery!=query.text.toString())query.setText(draftQuery)
+    }
+    // Place, folder, search and selection survive process death. Views whose data
+    // cannot be rebuilt without a paid request, a hash scan or Drive authorization
+    // (AI groups, duplicates, Drive) reopen on Storage instead; the selection,
+    // which is the expensive part to rebuild, is kept either way. Restored
+    // selection metadata is revalidated before any mutation, as before.
+    private fun restoreState(state:Bundle?) {
+        if(state==null)return
+        val restoredPage=state.getString("page") ?: "Home"
+        page=if(restoredPage in setOf("Files","Search","Largest"))restoredPage else "Home"
+        folder=state.getString("folder") ?: ""
+        sizeSort=state.getBoolean("sizeSort")
+        limit=state.getInt("limit",80)
+        searchTerm=state.getString("searchTerm") ?: ""
+        searchScope=Recovery.SearchScope(state.getString("scopeFolder") ?: "",state.getBoolean("scopeRecursive",true))
+        resultScope=Recovery.SearchScope(state.getString("resultFolder") ?: searchScope.folder,state.getBoolean("resultRecursive",searchScope.recursive))
+        searchSort=Recovery.SortOrder.entries.firstOrNull{it.name==state.getString("searchSort")} ?: Recovery.SortOrder.RELEVANCE
+        // Draft and active search are separate: restore runs the active search,
+        // then puts the unsubmitted draft back in the box.
+        draftQuery=state.getString("query") ?: ""
+        query.setText(if(page=="Search"&&searchTerm.isNotEmpty())searchTerm else draftQuery)
+        loadSelection()
+        pendingListFirst=state.getInt("listFirst",-1)
+        pendingListOffset=state.getInt("listOffset",0)
+        pendingScrollY=state.getInt("scrollY",0)
+    }
+    private fun captureListScroll() {
+        // Context.fileList() makes ::fileList ambiguous; uiReady gates instead.
+        if(uiReady&&listEntries.isNotEmpty()){
+            pendingListFirst=fileList.firstVisiblePosition
+            pendingListOffset=fileList.getChildAt(0)?.top ?: 0
+        }
+    }
+    // The selection lives in a private file, not the saved-state bundle:
+    // thousands of long paths can exceed Android's bundle transaction limit
+    // and force-close the app. Written on pause/save, read only when the
+    // system recreates the activity, so a fresh launch starts unselected.
+    private fun selectionFile()=File(filesDir,"selection-state.bin")
+    private fun saveSelection() {
+        try {
+            if(selected.isEmpty()){selectionFile().delete();return}
+            val tmp=File(filesDir,"selection-state.tmp")
+            java.io.DataOutputStream(java.io.BufferedOutputStream(java.io.FileOutputStream(tmp))).use{out->
+                out.writeInt(selected.size)
+                selected.values.forEach{item->out.writeUTF(item.path);out.writeLong(item.bytes);out.writeLong(item.modified)}
+            }
+            if(!tmp.renameTo(selectionFile()))tmp.delete()
+        }catch(e:Exception){/* Best-effort; never crash on pause. */}
+    }
+    private fun loadSelection() {
+        try {
+            val f=selectionFile();if(!f.isFile)return
+            java.io.DataInputStream(java.io.BufferedInputStream(java.io.FileInputStream(f))).use{input->
+                repeat(input.readInt()){
+                    val path=input.readUTF();val size=input.readLong();val modified=input.readLong()
+                    selected[path]=Recovery.Item(File(storageRoot(),path),path,size,modified)
+                }
+            }
+        }catch(e:Exception){selected.clear()}
+    }
+    override fun onPause() {
+        saveSelection()
+        super.onPause()
     }
     private fun dp(value:Int)=(value*resources.displayMetrics.density+0.5f).toInt()
     private fun vertical()=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
@@ -271,27 +357,49 @@ class RecoveryActivity:Activity() {
     }
     override fun onSaveInstanceState(outState:Bundle) {
         outState.putBoolean("permissionPrompted",permissionPrompted)
+        outState.putString("page",page)
+        outState.putString("folder",folder)
+        outState.putBoolean("sizeSort",sizeSort)
+        outState.putInt("limit",limit)
+        outState.putString("searchTerm",searchTerm)
+        outState.putString("query",if(uiReady)query.text.toString() else "")
+        outState.putString("scopeFolder",searchScope.folder)
+        outState.putBoolean("scopeRecursive",searchScope.recursive)
+        outState.putString("resultFolder",resultScope.folder)
+        outState.putBoolean("resultRecursive",resultScope.recursive)
+        outState.putString("searchSort",searchSort.name)
+        saveSelection()
+        if(uiReady){
+            outState.putInt("listFirst",fileList.firstVisiblePosition)
+            outState.putInt("listOffset",fileList.getChildAt(0)?.top ?: 0)
+            outState.putInt("scrollY",scroll.scrollY)
+        }
         super.onSaveInstanceState(outState)
     }
     override fun onResume() {
         super.onResume()
         if(!::content.isInitialized)return
         if(!granted()) {
+            // Losing file access pauses work; it does not erase the user's place
+            // or selection. Every file action stays gated on the grant, and
+            // mutation preflight revalidates restored metadata before acting.
+            if(analyzing)resumeScan=true
             stopAll()
-            catalogSummary=null;largestItems=emptyList();homeFolders=emptyList();browseFolders=emptyMap();cleanupGroups=emptyList();cleanupReviews.clear();receipts=emptyList();driveContinuation=null;initializedCatalog=false;selected.clear();localHits=emptyList();contentMatches=emptyList();aiGroups=emptyList();duplicates=null;openedGroup=null;indexStats=null
-            listing=null;listingPath=null;loadingPath=null;listingError=null
+            driveContinuation=null
             status.text="File access required."
-            render()
+            render(false)
             if(!permissionPrompted) {
                 permissionPrompted=true
                 root.post { if(!isFinishing && !granted()) allowed() }
             }
         } else {
-            // Refresh the visible directory after a permission grant or returning from another app.
-            if(page=="Files")invalidateBrowse()
+            // Refresh the visible directory after a permission grant or returning
+            // from another app, keeping the list where the user left it.
+            if(page=="Files"){captureListScroll();invalidateBrowse()}
             if(status.text.toString()=="File access required." || status.text.toString().startsWith("Grant all-files"))status.text=""
-            render()
+            render(false)
             if(!initializedCatalog){initializedCatalog=true;scan(false)}
+            else if(resumeScan){resumeScan=false;scan(false)}
         }
     }
     private fun switch(name:String) {
@@ -376,7 +484,9 @@ class RecoveryActivity:Activity() {
         content=if(showList)listControls else normalContent
         listEntries=emptyList()
         content.removeAllViews()
-        if(openedGroup!=null)groupsPage() else when(page) {
+        // Cached filenames and content snippets stay hidden while access is off.
+        if(!granted()&&page!="Home")message("File access required","Grant all-files access to see your files. Your place and selection are kept.")
+        else if(openedGroup!=null)groupsPage() else when(page) {
             "Files"->browse()
             "Search"->searchPage()
             "Groups"->groupsPage()
@@ -387,7 +497,23 @@ class RecoveryActivity:Activity() {
             else->home()
         }
         fileAdapter.notifyDataSetChanged()
-        if(resetScroll){if(showList)fileList.setSelection(0) else scroll.post{scroll.scrollTo(0,0)}}
+        if(resetScroll){
+            pendingListFirst=-1;pendingScrollY=0
+            if(showList)fileList.setSelection(0) else scroll.post{scroll.scrollTo(0,0)}
+        }else if(showList&&pendingListFirst>=0&&listEntries.isNotEmpty()){
+            // Entries are back (folder reloaded, results arrived): return to
+            // where the user was instead of the top of the list.
+            val first=pendingListFirst;val offset=pendingListOffset;pendingListFirst=-1
+            fileList.post{fileList.setSelectionFromTop(first.coerceAtMost(listEntries.lastIndex),offset)}
+        }else if(!showList&&pendingScrollY>0){
+            // Apply only once content is tall enough (results may still be
+            // loading); otherwise keep it for the render that brings them.
+            val y=pendingScrollY
+            scroll.post{
+                val child=scroll.getChildAt(0)
+                if(child!=null&&child.height>scroll.height){pendingScrollY=0;scroll.scrollTo(0,y)}
+            }
+        }
     }
     private fun home() {
         section("Internal storage")
