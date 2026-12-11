@@ -25,3 +25,10 @@ Install APK, grant permission, scan, compare filesystem totals with Android Sett
 
 ### Scoped search and sorting
 Search from Files targets the open folder, including subfolders by default. Search has a location picker and subfolder toggle; wildcard paths are relative to the selected folder. Both name matching and indexed content are constrained to the scope. Sorting applies to all retained candidates before display pagination (not to matches beyond the 5,000 name-result cap). Select shown selects the currently displayed rows. AI grouping uses the current search order, subject to its existing 80-file request cap.
+
+
+## Storage-first Fold interface (design branch)
+
+The initial screen is Storage: real free and used filesystem bytes, separately labeled scanned logical file totals, and review candidates. Categories are extension-based, mutually exclusive, and open the actual files behind their totals. Large archives are scanned archives of at least 100 MiB. Exact copies show potential logical savings only after hashing. AI groups are suggestions, not deletion or backup proof. Browse/search, permission prompts, optional census and original-file actions keep their existing behavior. At widths of at least 600 dp, file and group lists have a side-by-side detail pane; smaller windows use a single list and tap-to-open details. Open original, selection and copy sharing remain available.
+
+The Fold UI review workflow builds the exact preceding main commit and this branch, installs both on an API 35 emulator, supplies actual repository-derived files in isolated shared storage, captures storage/browse/duplicate screens at representative 360 dp and 700 dp widths, checks actual category membership, and asserts that expanded panes do not overlap and compact browsing has one pane. These are emulator fixture captures, not physical Fold screenshots or user storage measurements. See the workflow's artifact for the captured PNGs and XML.
