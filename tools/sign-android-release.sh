@@ -67,10 +67,11 @@ echo "PASS: APK signed with existing key"
 stage="APK signature verification"
 "$signer" verify --verbose --print-certs "$work/signed.apk" > "$work/cert.txt" 2>&1 \
     || fail "apksigner rejected signed APK"
-# AOSP supports both numbered signers and SDK-range signer labels.
+# Android Build Tools 37 prints records such as "V3.0 Signer: certificate SHA-256".
+# Previous releases use numbered signers or SDK-range labels.
 # Read only certificate digest lines, never emit raw tool output.
 digest() {
-    awk -v algo="$1" '$0 ~ "^[[:space:]]*Signer (#[0-9]+([[:space:]]+[(][^)]*[)])?|[(][^)]*[)]) certificate " algo " digest:[[:space:]]*" {
+    awk -v algo="$1" '$0 ~ "^[[:space:]]*(Signer (#[0-9]+([[:space:]]+[(][^)]*[)])?|[(][^)]*[)])|V[0-9]+([.][0-9]+)? Signer:) certificate " algo " digest:[[:space:]]*" {
         sub(/^.*digest:[[:space:]]*/, ""); gsub(/[:[:space:]]/, ""); print tolower($0)
     }' "$work/cert.txt"
 }
