@@ -43,7 +43,13 @@ class RecoveryActivity:Activity() {
     private var listingError:String?=null
     private var loadingPath:String?=null
     private var searching=false
-    private var analyzing=false
+    @Volatile private var analyzing=false
+    private lateinit var files:FileCatalog
+    private var initializedCatalog=false
+    private var catalogSummary:FileCatalog.Summary?=null
+    private var largestItems=emptyList<Recovery.Item>()
+    private var homeFolders=emptyList<FileCatalog.FolderTotal>()
+    private var browseFolders=emptyMap<String,FileCatalog.FolderTotal>()
     private var permissionPrompted=false
     private lateinit var analysisStatus:TextView
     private var analysisMessage=""
@@ -61,8 +67,6 @@ class RecoveryActivity:Activity() {
     private lateinit var selectionLabel:TextView
     private lateinit var cancel:Button
     private val tabs=linkedMapOf<String,Button>()
-    private var snapshot:Recovery.Snapshot?=null
-    private var catalog:Catalog?=null
     private var busy=false
     @Volatile private var running:Thread?=null
     private var page="Files"
@@ -92,47 +96,9 @@ class RecoveryActivity:Activity() {
 
     private data class Match(val item:Recovery.Item,val evidence:String="",val part:String="")
     private data class ReviewGroup(val name:String,val reason:String,val members:List<Recovery.Item>)
-    private data class Catalog(
-        val byPath:Map<String,Recovery.Item>,
-        val folders:Map<String,List<String>>,
-        val files:Map<String,List<Recovery.Item>>,
-        val totals:Map<String,Long>,
-        val counts:Map<String,Int>
-    ) {
-        companion object {
-            fun build(s:Recovery.Snapshot):Catalog {
-                val folders=mutableMapOf<String,MutableSet<String>>()
-                val files=mutableMapOf<String,MutableList<Recovery.Item>>()
-                val totals=mutableMapOf<String,Long>()
-                val counts=mutableMapOf<String,Int>()
-                for(item in s.items) {
-                    if(Thread.currentThread().isInterrupted) throw InterruptedException()
-                    var parent=item.path.substringBeforeLast('/',"")
-                    files.getOrPut(parent){mutableListOf()}.add(item)
-                    while(true) {
-                        totals[parent]=(totals[parent]?:0)+item.bytes
-                        counts[parent]=(counts[parent]?:0)+1
-                        if(parent.isEmpty()) break
-                        val next=parent.substringBeforeLast('/',"")
-                        folders.getOrPut(next){linkedSetOf()}.add(parent)
-                        parent=next
-                    }
-                }
-                for(dir in s.directories) {
-                    var path=dir
-                    while(path.isNotEmpty()) {
-                        val parent=path.substringBeforeLast('/',"")
-                        folders.getOrPut(parent){linkedSetOf()}.add(path)
-                        path=parent
-                    }
-                }
-                return Catalog(s.items.associateBy{it.path},folders.mapValues{it.value.sorted()},files,totals,counts)
-            }
-        }
-    }
     override fun onCreate(savedInstanceState:Bundle?) {
         super.onCreate(savedInstanceState)
-        index=Index(applicationContext); searchIndex=Index(applicationContext); keys=ApiKeyStore(this)
+        index=Index(applicationContext); searchIndex=Index(applicationContext); keys=ApiKeyStore(this); files=FileCatalog.get(applicationContext)
         permissionPrompted=savedInstanceState?.getBoolean("permissionPrompted") ?: false
         root=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setBackgroundColor(bg) }
         setContentView(root)
@@ -242,7 +208,7 @@ class RecoveryActivity:Activity() {
         if(!::content.isInitialized)return
         if(!granted()) {
             stopAll()
-            snapshot=null;catalog=null;selected.clear();localHits=emptyList();aiGroups=emptyList();duplicates=null;openedGroup=null;indexStats=null
+            catalogSummary=null;largestItems=emptyList();homeFolders=emptyList();browseFolders=emptyMap();initializedCatalog=false;selected.clear();localHits=emptyList();aiGroups=emptyList();duplicates=null;openedGroup=null;indexStats=null
             listing=null;listingPath=null;loadingPath=null;listingError=null
             status.text="File access required."
             render()
@@ -255,10 +221,12 @@ class RecoveryActivity:Activity() {
             if(page=="Files")invalidateBrowse()
             if(status.text.toString()=="File access required." || status.text.toString().startsWith("Grant all-files"))status.text=""
             render()
+            if(!initializedCatalog){initializedCatalog=true;scan(false)}
         }
     }
     private fun switch(name:String) {
         page=name;limit=80;openedGroup=null;render()
+        if(name=="Largest")refreshCatalogView()
     }
     private fun stopAll() {
         browseGeneration++;searchGeneration++;censusGeneration++
@@ -278,8 +246,8 @@ class RecoveryActivity:Activity() {
             }
             analyzing -> {
                 censusGeneration++;censusJob?.cancel(true);analyzing=false
-                analysisMessage="Storage analysis stopped; "+if(snapshot==null)"no complete snapshot" else "previous snapshot retained"
-                if(page=="Home")render(false)
+                analysisMessage="Discovery paused · saved catalog retained"
+                refreshCatalogView()
             }
         }
         refreshWork()
@@ -292,7 +260,7 @@ class RecoveryActivity:Activity() {
     }
     private fun invalidateBrowse() {
         browseGeneration++;browseJob?.cancel(true)
-        listingPath=null;listing=null;loadingPath=null;listingError=null
+        listingPath=null;listing=null;loadingPath=null;listingError=null;browseFolders=emptyMap()
     }
     private fun loadDirectory(path:String) {
         if(loadingPath==path)return
@@ -302,9 +270,10 @@ class RecoveryActivity:Activity() {
         browseJob=browseWorker.submit {
             val result=try { Result.success(Recovery.list(storageRoot(),path)) }
                 catch(e:Exception){Result.failure(e)}
+            val totals=try {files.folderTotals(path).associateBy{it.path}} catch(e:Exception){emptyMap()}
             ui {
                 if(generation==browseGeneration && granted()) {
-                    loadingPath=null;listingPath=path;listing=result.getOrNull()
+                    loadingPath=null;listingPath=path;listing=result.getOrNull();browseFolders=totals
                     listingError=result.exceptionOrNull()?.message
                     if(page=="Files"&&folder==path)render(false)
                 }
@@ -346,15 +315,11 @@ class RecoveryActivity:Activity() {
             c.addView(label("Filesystem usage includes apps and protected data.",11,muted))
         } catch(e:Exception){c.addView(label("Storage totals unavailable",16,muted))}
         row((if(analyzing)"Analyzing…" else "Analyze storage") to {scan()},"Browse files" to {switch("Files")},primary=true)
-        val s=snapshot
-        if(s==null) {
-            message("Storage analysis","Optional full-device inventory for largest files and duplicates. Browse and search are available immediately; no content is uploaded.")
-        } else {
-            section("Accessible files",s.items.size.toString()+" files · "+bytes(s.bytes)+" logical size · "+s.skipped+" skipped paths")
-            val folders=catalog?.folders?.get("").orEmpty().sortedByDescending{catalog?.totals?.get(it)?:0}
-            folders.take(5).forEach { path -> folderRow(path) }
-            row("Largest files" to {switch("Largest")},"Exact duplicates" to {scanCopies()})
-        }
+        val s=catalogSummary
+        if(s==null)message("File catalog","Loading saved discoveries. Browse and search are available immediately.")
+        else section("Cataloged files",s.count.toString()+" files · "+bytes(s.bytes)+" logical size · "+s.pending+" directories pending · "+s.skipped+" skipped · "+s.provisional+" provisional")
+        homeFolders.take(5).forEach{folderRow(it.path)}
+        row("Largest files" to {switch("Largest")},"Exact duplicates" to {scanCopies()})
         section("Intelligence")
         val ai=card()
         ai.addView(label("Claude Haiku 5.5",17,ink,true))
@@ -373,8 +338,9 @@ class RecoveryActivity:Activity() {
         r.addView(fileIcon(R.drawable.ic_folder_outline),LinearLayout.LayoutParams(dp(28),dp(24)).apply{marginEnd=dp(8)})
         val details=vertical()
         details.addView(label(path.substringAfterLast('/'),14,ink).apply{maxLines=1;ellipsize=TextUtils.TruncateAt.END})
-        val count=catalog?.counts?.get(path)
-        if(count!=null)details.addView(label(count.toString()+" files · "+bytes(catalog?.totals?.get(path)?:0),11,muted))
+        val total=if(page=="Home")homeFolders.firstOrNull{it.path==path} else browseFolders[path]
+        if(total!=null)details.addView(label(total.count.toString()+" cataloged · "+bytes(total.bytes),11,muted))
+
         r.addView(details,LinearLayout.LayoutParams(0,-2,1f));r.addView(label("›",18,muted))
         c.addView(r)
         c.setOnClickListener{folder=path;page="Files";limit=80;render()}
@@ -438,7 +404,7 @@ class RecoveryActivity:Activity() {
             message("Folder unavailable",listingError ?: "Cannot read this location.")
             return
         }
-        val directories=data.folders.let{paths->if(sizeSort&&catalog!=null)paths.sortedByDescending{catalog?.totals?.get(it)?:0} else paths.sortedBy{it.lowercase(Locale.ROOT)}}
+        val directories=data.folders.let{paths->if(sizeSort)paths.sortedWith(compareByDescending<String>{browseFolders[it]?.bytes?:-1}.thenBy{it.lowercase(Locale.ROOT)}) else paths.sortedBy{it.lowercase(Locale.ROOT)}}
         val files=data.items.let{if(sizeSort)it.sortedByDescending{f->f.bytes} else it.sortedBy{f->f.file.name.lowercase(Locale.ROOT)}}
         section(directories.size.toString()+" folders · "+files.size+" files"+if(data.skipped>0)" · "+data.skipped+" unavailable" else "")
         directories.take(limit).forEach{folderRow(it)}
@@ -447,11 +413,12 @@ class RecoveryActivity:Activity() {
         if(directories.isEmpty()&&files.isEmpty())message("Empty folder","No accessible entries.")
     }
     private fun largestPage() {
-        val s=snapshot ?: return
         row("Overview" to {switch("Home")},"Organize largest" to {group()})
-        section("Largest accessible files","Logical file sizes, not guaranteed recoverable space.")
-        s.items.sortedByDescending{it.bytes}.take(limit).forEach{fileRow(it)}
-        if(s.items.size>limit)row("Show more" to {limit+=80;render(false)})
+        val s=catalogSummary
+        section("Largest cataloged files",if(s==null)"Loading saved entries…" else s.count.toString()+" cataloged · "+s.pending+" directories pending · provisional until verified")
+        largestItems.take(limit).forEach{fileRow(it)}
+        if(largestItems.size>limit)row("Show more" to {limit+=80;refreshCatalogView()})
+        if(largestItems.isEmpty())message("Discovering files","Largest files appear as discoveries are committed. No full scan is required.")
     }
     private fun scopeLabel(scope:Recovery.SearchScope)=
         (if(scope.folder.isEmpty())"Internal storage" else "/"+scope.folder)+if(scope.recursive)" · subfolders" else " · this level only"
@@ -488,7 +455,7 @@ class RecoveryActivity:Activity() {
         val options=Recovery.SortOrder.entries.toTypedArray()
         AlertDialog.Builder(this).setTitle("Sort results")
             .setSingleChoiceItems(options.map{it.label}.toTypedArray(),options.indexOf(searchSort)){dialog,i->
-                searchSort=options[i];dialog.dismiss();render()
+                searchSort=options[i];dialog.dismiss();if(searchTerm.isNotEmpty())find() else render()
             }.setNegativeButton("Cancel",null).show()
     }
     private fun searchPage() {
@@ -501,10 +468,10 @@ class RecoveryActivity:Activity() {
         row("Sort: "+searchSort.label to {chooseSort()},"Select shown" to {
             orderedHits().take(limit).forEach{selected[it.item.path]=it.item};render(false)
         })
-        row("AI group results" to {group()},"Live search" to {find(true)},primary=true)
+        row("AI group results" to {group()},"Refresh location" to {find(true)},primary=true)
         if(searchTerm.isEmpty()) {message("Search by name or content","Wildcards: *.zip, report-??.pdf, Download/**/*.apk. * matches any number of characters; ? matches one. ** crosses folders. Plain text also searches indexed contents.");return}
         section("Results for "+searchTerm,scopeLabel(resultScope)+"\n"+searchDetail)
-        if(localHits.isEmpty())message(if(searching)"Searching…" else "No matching files",if(searching)"Results appear as they are found." else "Try another pattern, or index more content for meaning-based search.")
+        if(localHits.isEmpty())message(if(searching)"Searching…" else "No catalog matches",if(searching)"Results appear as discoveries are committed." else "Catalog coverage may be incomplete. Try another pattern or refresh the location.")
         orderedHits().take(limit).forEach{fileRow(it.item,it.evidence,it.part)}
         if(localHits.size>limit)row("Show more" to {limit+=80;render(false)})
     }
@@ -539,55 +506,88 @@ class RecoveryActivity:Activity() {
         }
         if(result.groups.size>limit)row("Show more" to {limit+=80;render(false)})
     }
-    private fun current():Recovery.Snapshot? {
-        if(!granted()){status.text="Storage access unavailable";return null}
-        return snapshot.also{if(it==null)status.text="Scan storage first"}
+    private fun refreshCatalogView() {
+        if(!granted())return
+        val count=maxOf(160,limit+80)
+        browseWorker.submit {
+            try {
+                val summary=files.summary()
+                val largest=files.largest(count)
+                val folders=files.folderTotals("")
+                ui {
+                    if(granted()){
+                        catalogSummary=summary;largestItems=largest;homeFolders=folders
+                        if(page=="Home"||page=="Largest")render(false)
+                    }
+                }
+            }catch(e:Exception){update("Catalog read failed: "+e.message)}
+        }
     }
-    private fun scan() {
-        if(analyzing||!allowed())return
+    private fun scan(refresh:Boolean=true) {
+        if(!allowed())return
+        if(analyzing)return
         analyzing=true
         val generation=++censusGeneration
-        analysisMessage="Analyzing shared storage · browsing and search remain available"
+        analysisMessage="Loading saved catalog · browse and search remain available"
         refreshWork()
-        if(page=="Home")render(false)
         censusJob=censusWorker.submit {
-            try {
-                val result=Recovery.scan(storageRoot()){line->ui{
-                    if(generation==censusGeneration){analysisMessage=line;refreshWork()}
-                }}
-                val derived=Catalog.build(result)
-                check(granted()){"Storage access revoked"}
+            fun publish(){
+                val summary=files.summary()
+                val largest=files.largest(160)
+                val folders=files.folderTotals("")
                 ui {
-                    if(generation==censusGeneration && granted()) {
-                        snapshot=result;catalog=derived;duplicates=null
-                        analysisMessage=result.items.size.toString()+" files · "+bytes(result.bytes)+" · "+result.elapsedMs+" ms · "+result.skipped+" skipped"
-                        analyzing=false;refreshWork()
-                        if(page=="Home"||page=="Files")render(false)
+                    if(generation==censusGeneration&&granted()){
+                        catalogSummary=summary;homeFolders=folders
+                        if(limit<=160)largestItems=largest
+                        analysisMessage=summary.count.toString()+" cataloged · "+summary.pending+" directories pending · "+summary.skipped+" skipped · "+summary.provisional+" provisional"
+                        refreshWork()
+                        if(page=="Home"||page=="Largest")render(false)
+                    }
+                }
+            }
+            try {
+                publish()
+                if(refresh)files.requestRefresh()
+                if(files.summary().pending>0)files.populate({line->ui{
+                    if(generation==censusGeneration){analysisMessage=line;refreshWork()}
+                }},{publish()})
+                val final=files.summary()
+                ui {
+                    if(generation==censusGeneration&&granted()){
+                        catalogSummary=final;analyzing=false
+                        analysisMessage=final.count.toString()+" cataloged · "+final.skipped+" skipped · "+final.provisional+" provisional"
+                        refreshWork()
+                        if(page=="Home"||page=="Largest")render(false)
+                        if(page=="Largest"&&limit>160)refreshCatalogView()
                     }
                 }
             }catch(e:Exception){ui{
                 if(generation==censusGeneration){
-                    analyzing=false;analysisMessage="Storage analysis failed: "+(e.message ?: e.javaClass.simpleName);refreshWork()
-                    if(page=="Home")render(false)
+                    analyzing=false;analysisMessage="Discovery stopped: "+(e.message ?: e.javaClass.simpleName);refreshWork()
+                    if(page=="Home"||page=="Largest")render(false)
                 }
             }}
         }
     }
     private fun indexBatch() {
-        val s=current() ?: run { status.text="Analyze storage on Home before content indexing";return }
+        if(!allowed())return
         runTask {
+            val s=files.snapshot()
+            require(s.items.isNotEmpty()){"No cataloged files yet"}
             val report=index.scanShared(s){update(it)}
             val stats=index.sharedStats(s)
             ui{indexStats=stats;status.text=report;render(false)}
         }
     }
     private fun scanCopies() {
-        val s=current() ?: return
+        if(!allowed())return
         page="Copies";limit=80;duplicates=null;render()
         runTask {
+            val s=files.snapshot()
+            require(s.items.isNotEmpty()){"No cataloged files yet"}
             val result=Recovery.duplicates(s){update(it)}
             check(granted())
-            ui{duplicates=result;status.text="Duplicate scan · "+result.elapsedMs+" ms";render()}
+            ui{duplicates=result;status.text="Duplicate scan · "+result.elapsedMs+" ms · catalog candidates only";render()}
         }
     }
     private fun find(forceLive:Boolean=false) {
@@ -599,79 +599,56 @@ class RecoveryActivity:Activity() {
         val generation=++searchGeneration
         if(page=="Files")searchScope=Recovery.SearchScope(folder,true)
         val scope=searchScope
+        val sort=searchSort
         resultScope=scope
-        val cached=if(forceLive)null else snapshot
         val pattern=Recovery.NamePattern(term)
-        page="Search";searchTerm=term;localHits=emptyList();searchDetail="Searching…";limit=80;searching=true;render()
+        page="Search";searchTerm=term;localHits=emptyList();searchDetail="Searching saved catalog…";limit=80;searching=true;render()
         searchJob=searchWorker.submit {
             try {
                 val started=System.nanoTime()
-                val accumulated=linkedMapOf<String,Match>()
-                val nameDetail:String
-                if(cached!=null) {
-                    var count=0L;var stale=0
-                    for(item in cached.items) {
-                        if(Thread.currentThread().isInterrupted)throw InterruptedException()
-                        if(scope.includes(item.path)&&pattern.matches(scope.relative(item.path))) {
-                            count++
-                            if(accumulated.size<5000){
-                                if(Recovery.unchanged(item))accumulated[item.path]=Match(item) else stale++
-                            }
-                        }
-                    }
-                    nameDetail=count.toString()+" snapshot name matches"+(if(stale>0)" · "+stale+" changed" else "")+" · Live search includes new files"
-                } else {
-                    val result=Recovery.searchNames(storageRoot(),term,startPath=scope.folder,recursive=scope.recursive){batch,count,visited,skipped->
-                        if(Thread.currentThread().isInterrupted)throw InterruptedException()
-                        batch.forEach{accumulated[it.path]=Match(it)}
-                        val visible=accumulated.values.toList()
-                        ui {
-                            if(generation==searchGeneration && granted()){
-                                val previous=localHits.size
-                                localHits=visible
-                                searchDetail=count.toString()+" matches · "+visited+" files checked · "+skipped+" skipped · searching"
-                                status.text=searchDetail
-                                if(page=="Search" && visible.size!=previous && (previous<limit||searchSort!=Recovery.SortOrder.RELEVANCE))render(false)
-                            }
-                        }
-                    }
-                    nameDetail=result.matched.toString()+" live name matches · "+result.visited+" checked · "+result.skipped+" skipped"
-                }
-                val names=accumulated.values.toList()
-                ui {
-                    if(generation==searchGeneration&&granted()){
-                        localHits=names;searchDetail=nameDetail+(if(pattern.wildcard)"" else " · checking indexed content")
-                        if(page=="Search")render(false)
-                    }
-                }
+                val semantic=linkedMapOf<String,Match>()
                 var contentDetail=""
-                if(!pattern.wildcard) {
-                    try {
-                        val indexed=searchIndex.sharedSearch(storageRoot(),term,80,scope)
-                        val ranked=linkedMapOf<String,Match>()
-                        val base=storageRoot().canonicalFile
-                        for(hit in indexed.first) {
-                            if(Thread.currentThread().isInterrupted)throw InterruptedException()
-                            val file=File(base,hit.path)
-                            val item=Recovery.Item(file,hit.path,file.length(),file.lastModified())
-                            if(Recovery.unchanged(item))ranked[hit.path]=Match(item,hit.text,hit.part)
+                fun publish(){
+                    val result=files.search(term,scope,sort)
+                    val summary=files.summary()
+                    val ranked=linkedMapOf<String,Match>()
+                    semantic.forEach{(p,m)->ranked[p]=m}
+                    result.items.forEach{ranked.putIfAbsent(it.path,Match(it))}
+                    val matches=ranked.values.toList()
+                    val detail=result.matched.toString()+" catalog name matches"+contentDetail+" · "+summary.pending+" directories pending · "+(System.nanoTime()-started)/1_000_000+" ms"+
+                        if(result.matched>5000)" · showing up to 5,000; refine pattern" else ""
+                    ui{
+                        if(generation==searchGeneration&&granted()){
+                            localHits=matches;searchDetail=detail;status.text=detail
+                            if(page=="Search")render(false)
                         }
-                        accumulated.forEach{(path,match)->ranked.putIfAbsent(path,match)}
-                        accumulated.clear();accumulated.putAll(ranked)
-                        contentDetail=" · "+indexed.first.size+" indexed candidates (partial coverage)"
-                    }catch(e:InterruptedException){throw e}
-                    catch(e:Exception){contentDetail=" · content search unavailable: "+(e.message ?: e.javaClass.simpleName)}
-                }
-                check(granted()){"Storage access revoked"}
-                val matches=accumulated.values.toList()
-                val detail=nameDetail+contentDetail+" · "+(System.nanoTime()-started)/1_000_000+" ms"+if(matches.size>=5000)" · showing first "+matches.size+"; refine pattern" else ""
-                ui {
-                    if(generation==searchGeneration && granted()){
-                        localHits=matches;searchDetail=detail;status.text=detail;searching=false;refreshWork()
-                        if(page=="Search")render(false)
                     }
                 }
-            }catch(e:Exception){ui {
+                publish()
+                if(forceLive)files.requestRefresh(scope) else files.prioritize(scope)
+                if(forceLive||files.summary().pending>0)ui{if(generation==searchGeneration&&!analyzing)scan(false)}
+                if(!pattern.wildcard){
+                    try{
+                        val indexed=searchIndex.sharedSearch(storageRoot(),term,80,scope)
+                        val base=storageRoot().canonicalFile
+                        indexed.first.forEach{hit->
+                            val f=File(base,hit.path);val item=Recovery.Item(f,hit.path,f.length(),f.lastModified())
+                            if(Recovery.unchanged(item))semantic[hit.path]=Match(item,hit.text,hit.part)
+                        }
+                        contentDetail=" · "+semantic.size+" indexed candidates"
+                    }catch(e:InterruptedException){throw e}
+                    catch(e:Exception){contentDetail=" · content retrieval unavailable"}
+                    publish()
+                }
+                // One crawler owns discovery. A query reads committed rows while it runs.
+                while(files.summary().pending>0 && !Thread.currentThread().isInterrupted){
+                    Thread.sleep(1800)
+                    publish()
+                    if(!analyzing)break
+                }
+                publish()
+                ui{if(generation==searchGeneration){searching=false;refreshWork();if(page=="Search")render(false)}}
+            }catch(e:Exception){ui{
                 if(generation==searchGeneration){
                     searching=false;searchDetail="Search incomplete: "+(e.message ?: e.javaClass.simpleName);status.text=searchDetail
                     refreshWork();if(page=="Search")render(false)
@@ -686,22 +663,20 @@ class RecoveryActivity:Activity() {
         val term=query.text.toString().trim()
         val explicit=selected.values.toList()
         val targetFolder=folder
-        val s=snapshot
         val searchResults=if(term==searchTerm)orderedHits().map{it.item} else emptyList()
-        if(explicit.isEmpty()&&!folderScope&&term.isNotEmpty()&&(searching||term!=searchTerm)){
-            if(!searching)find()
-            else status.text="Finish or stop the search before grouping."
+        if(explicit.isEmpty()&&!folderScope&&term.isNotEmpty()&&term!=searchTerm){
+            find()
             return
         }
-        if(explicit.isEmpty()&&!folderScope&&term.isEmpty()&&s==null){status.text="Analyze storage on Home or select files to organize";return}
         runTask {
+            val scoped=if(explicit.isEmpty()&&folderScope)files.search("*",Recovery.SearchScope(targetFolder,true),Recovery.SortOrder.SIZE_DESC,80) else null
             val candidates=when {
                 explicit.isNotEmpty()->explicit
-                folderScope->if(s!=null)s.items.filter{targetFolder.isEmpty()||it.path.startsWith(targetFolder+"/")}.sortedByDescending{it.bytes}
-                    else Recovery.list(storageRoot(),targetFolder).items.sortedByDescending{it.bytes}
+                scoped!=null->scoped.items
                 term.isNotEmpty()->searchResults
-                else->s!!.items.sortedByDescending{it.bytes}
+                else->files.largest(80)
             }
+            val available=when {scoped!=null->scoped.matched;explicit.isEmpty()&&term.isBlank()->files.summary().count;else->candidates.size.toLong()}
             val items=candidates.filter(Recovery::unchanged).distinctBy{it.path}.take(80)
             require(items.isNotEmpty()){"No candidates; select files or refine the search"}
             val modelCandidates=items.mapIndexed{i,item->
@@ -713,7 +688,7 @@ class RecoveryActivity:Activity() {
             }
             val goal=if(term.isBlank()||folderScope||explicit.isNotEmpty())"Group related files to recover storage" else term
             val plan=Haiku.prepare(goal,modelCandidates)
-            ui{approve(plan,items,candidates.size)}
+            ui{approve(plan,items,available.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())}
         }
     }
     private fun approve(plan:Haiku.Plan,items:List<Recovery.Item>,available:Int) {
@@ -751,7 +726,7 @@ class RecoveryActivity:Activity() {
         dialog.show()
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
             try {
-                if(input.text.isNotBlank())keys.save(input.text.toString().trim())
+                if(input.text.isNotBlank()){val key=input.text.toString().trim();keys.save(key);check(keys.read()==key){"Saved key could not be read"}}
                 else require(keys.configured()){"Enter an API key"}
                 input.text.clear();dialog.dismiss();status.text="API key saved · not yet tested against Anthropic";render()
             }catch(e:Exception){input.error=e.message ?: "Could not save key"}
