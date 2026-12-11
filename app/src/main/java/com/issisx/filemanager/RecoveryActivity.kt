@@ -122,6 +122,7 @@ class RecoveryActivity:Activity() {
     private var pendingListFirst=-1
     private var pendingListOffset=0
     private var pendingScrollY=0
+    private var uiReady=false
     private val bg=Color.rgb(17,19,23)
     private val surface=Color.rgb(23,26,31)
     private val raised=Color.rgb(32,37,44)
@@ -224,6 +225,7 @@ class RecoveryActivity:Activity() {
         }
         root.addView(nav)
         root.requestApplyInsets()
+        uiReady=true
         restoreState(savedInstanceState)
         // render(false): a reset would discard the restored scroll position
         // before the folder listing or results have loaded.
@@ -263,7 +265,8 @@ class RecoveryActivity:Activity() {
         pendingScrollY=state.getInt("scrollY",0)
     }
     private fun captureListScroll() {
-        if(::fileList.isInitialized&&listEntries.isNotEmpty()){
+        // Context.fileList() makes ::fileList ambiguous; uiReady gates instead.
+        if(uiReady&&listEntries.isNotEmpty()){
             pendingListFirst=fileList.firstVisiblePosition
             pendingListOffset=fileList.getChildAt(0)?.top ?: 0
         }
@@ -322,7 +325,7 @@ class RecoveryActivity:Activity() {
         outState.putBoolean("sizeSort",sizeSort)
         outState.putInt("limit",limit)
         outState.putString("searchTerm",searchTerm)
-        outState.putString("query",if(::query.isInitialized)query.text.toString() else "")
+        outState.putString("query",if(uiReady)query.text.toString() else "")
         outState.putString("scopeFolder",searchScope.folder)
         outState.putBoolean("scopeRecursive",searchScope.recursive)
         outState.putString("resultFolder",resultScope.folder)
@@ -333,11 +336,11 @@ class RecoveryActivity:Activity() {
         outState.putStringArray("selPaths",items.map{it.path}.toTypedArray())
         outState.putLongArray("selBytes",items.map{it.bytes}.toLongArray())
         outState.putLongArray("selModified",items.map{it.modified}.toLongArray())
-        if(::fileList.isInitialized){
+        if(uiReady){
             outState.putInt("listFirst",fileList.firstVisiblePosition)
             outState.putInt("listOffset",fileList.getChildAt(0)?.top ?: 0)
+            outState.putInt("scrollY",scroll.scrollY)
         }
-        if(::scroll.isInitialized)outState.putInt("scrollY",scroll.scrollY)
         super.onSaveInstanceState(outState)
     }
     override fun onResume() {
