@@ -1,0 +1,77 @@
+package com.issisx.filemanager
+
+import android.app.Activity
+import android.app.Instrumentation
+import android.os.Bundle
+import android.os.Environment
+import java.io.File
+import java.util.UUID
+
+/** Explicit, disposable-emulator-only catalog integration check. Uses actual Android SQLite and files. */
+class CatalogCheck:Instrumentation() {
+    override fun onCreate(arguments:Bundle?) {super.onCreate(arguments);start()}
+    override fun onStart() {
+        val output=Bundle()
+        val report=StringBuilder()
+        var db:FileCatalog?=null
+        var fixture:File?=null
+        var dbName:String?=null
+        fun checkLine(name:String,condition:Boolean) {
+            check(condition){name}
+            report.append("PASS: ").append(name).append('\n')
+        }
+        try {
+            check(android.os.Build.FINGERPRINT.contains("generic") ||
+                android.os.Build.FINGERPRINT.contains("sdk_gphone") ||
+                android.os.Build.HARDWARE in setOf("ranchu","goldfish")){"Run only on a disposable emulator"}
+            check(Environment.isExternalStorageManager()){"Grant test app all-files access"}
+            val token="catalog-check-"+UUID.randomUUID()
+            val scope=Recovery.SearchScope("Download/"+token,false)
+            val root=File(Environment.getExternalStorageDirectory(),scope.folder)
+            check(root.mkdirs())
+            fixture=root
+            val name="$token.db"
+            dbName=name
+            val original=File(root,"Report.ZIP").apply{writeBytes(byteArrayOf(1,2,3,4))}
+            val second=File(root,"Small.zip").apply{writeBytes(byteArrayOf(1))}
+            File(root,"ignore.txt").writeText("real catalog verification")
+            File(root,"nested").mkdir()
+            File(root,"nested/hidden.zip").writeBytes(byteArrayOf(9))
+            val store=FileCatalog(targetContext,name)
+            db=store
+            fun reconcile(s:FileCatalog) {
+                s.requestRefresh(scope)
+                try {s.populate({},{
+                    if(s.pending(scope)==0L)throw InterruptedException("scope finished")
+                })}catch(e:InterruptedException){check(s.pending(scope)==0L)}
+            }
+            reconcile(store)
+            checkLine("scope complete while global discovery is pending",store.pending(scope)==0L && store.summary().pending>0)
+            val first=store.search("*.zip",scope,Recovery.SortOrder.SIZE_DESC)
+            checkLine("case-insensitive wildcard, scope, size order",first.matched==2L && first.items.map{it.file.name}==listOf("Report.ZIP","Small.zip"))
+            val start=System.nanoTime()
+            repeat(20){check(store.search("*.zip",scope,Recovery.SortOrder.SIZE_DESC).matched==2L)}
+            report.append("20 cached queries elapsed ms: ").append((System.nanoTime()-start)/1_000_000).append('\n')
+            val before=store.revision()
+            store.close()
+            val reopened=FileCatalog(targetContext,name)
+            db=reopened
+            checkLine("catalog reopens without recrawl",reopened.search("*.zip",scope,Recovery.SortOrder.SIZE_DESC).matched==2L && reopened.revision()==before)
+            check(original.delete())
+            second.appendBytes(byteArrayOf(2,3,4,5))
+            File(root,"New.zip").writeBytes(byteArrayOf(7,8))
+            reconcile(reopened)
+            val changed=reopened.search("*.zip",scope,Recovery.SortOrder.SIZE_DESC)
+            checkLine("refresh removes missing entries and updates changed files",changed.items.map{it.file.name to it.bytes}==listOf("Small.zip" to 5L,"New.zip" to 2L))
+            checkLine("queued work remains durable",reopened.summary().pending>0 && reopened.revision()>before)
+            output.putString("stream",report.toString()+"CATALOG_CHECK_PASS\n")
+        }catch(t:Throwable){
+            output.putString("stream",report.toString()+"CATALOG_CHECK_FAIL: "+t.stackTraceToString()+"\n")
+        }finally{
+            db?.close()
+            dbName?.let{targetContext.deleteDatabase(it)}
+            fixture?.deleteRecursively()
+        }
+        finish(if(output.getString("stream")?.contains("CATALOG_CHECK_PASS")==true)Activity.RESULT_OK else Activity.RESULT_CANCELED,output)
+    }
+}

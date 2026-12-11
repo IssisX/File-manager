@@ -21,7 +21,7 @@ object Recovery {
     }
     data class DuplicateScan(val groups:List<Copies>,val unreadable:Int,val hashedBytes:Long,val elapsedMs:Long)
     private fun active() { if(Thread.currentThread().isInterrupted) throw InterruptedException("Cancelled") }
-    data class Directory(val folders:List<String>,val items:List<Item>,val skipped:Long)
+    data class Directory(val folders:List<String>,val items:List<Item>,val skipped:Long,val uncertain:Set<String> = emptySet())
     data class NameSearch(val items:List<Item>,val matched:Long,val visited:Long,val skipped:Long,val elapsedMs:Long)
     private fun protected(path:String)=path=="Android/data" || path.startsWith("Android/data/") ||
         path=="Android/obb" || path.startsWith("Android/obb/")
@@ -37,6 +37,7 @@ object Recovery {
         val folders=mutableListOf<String>()
         val files=mutableListOf<Item>()
         var skipped=0L
+        val uncertain=mutableSetOf<String>()
         for(file in children) {
             active()
             val relative=if(path.isEmpty())file.name else path+"/"+file.name
@@ -46,9 +47,9 @@ object Recovery {
                 if(a.isDirectory)folders.add(relative)
                 else if(a.isRegularFile)files.add(item(file,relative,a))
                 else skipped++
-            } catch(e:java.io.IOException){skipped++} catch(e:SecurityException){skipped++}
+            } catch(e:java.io.IOException){skipped++;uncertain.add(relative)} catch(e:SecurityException){skipped++;uncertain.add(relative)}
         }
-        return Directory(folders,files,skipped)
+        return Directory(folders,files,skipped,uncertain)
     }
     private fun walk(root:File, startPath:String="", recursive:Boolean=true, onDirectory:(String)->Unit={}, onFile:(Item)->Unit,
         progress:(Long,Long)->Unit={_,_->}):Pair<Long,Long> {

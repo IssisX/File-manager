@@ -9,7 +9,7 @@ import android.provider.MediaStore
 import java.io.File
 
 /** Durable shared-storage metadata. MediaStore supplies provisional entries; direct directory reads own reconciliation. */
-class FileCatalog(context:Context):SQLiteOpenHelper(context.applicationContext,"file_catalog.db",null,1) {
+class FileCatalog(context:Context,private val databaseName:String="file_catalog.db"):SQLiteOpenHelper(context.applicationContext,databaseName,null,2) {
     private val app=context.applicationContext
     private val base by lazy { Environment.getExternalStorageDirectory().canonicalFile }
     init { setWriteAheadLoggingEnabled(true) }
@@ -17,7 +17,7 @@ class FileCatalog(context:Context):SQLiteOpenHelper(context.applicationContext,"
         db.execSQL("CREATE TABLE files(path TEXT PRIMARY KEY,parent TEXT NOT NULL,name TEXT NOT NULL,ext TEXT NOT NULL,bytes INTEGER NOT NULL,modified INTEGER NOT NULL,verified INTEGER NOT NULL)")
         db.execSQL("CREATE INDEX file_parent ON files(parent)")
         db.execSQL("CREATE INDEX file_size ON files(bytes DESC,path)")
-        db.execSQL("CREATE TABLE dirs(path TEXT PRIMARY KEY,parent TEXT NOT NULL DEFAULT '',pending INTEGER NOT NULL,priority INTEGER NOT NULL DEFAULT 0,skipped INTEGER NOT NULL DEFAULT 0)")
+        db.execSQL("CREATE TABLE dirs(path TEXT PRIMARY KEY,parent TEXT NOT NULL DEFAULT '',pending INTEGER NOT NULL,priority INTEGER NOT NULL DEFAULT 0,skipped INTEGER NOT NULL DEFAULT 0,revision INTEGER NOT NULL DEFAULT 0)")
         db.execSQL("CREATE INDEX dir_parent ON dirs(parent)")
         db.execSQL("CREATE INDEX file_name ON files(name,path)")
         db.execSQL("CREATE INDEX file_ext ON files(ext)")
@@ -25,7 +25,10 @@ class FileCatalog(context:Context):SQLiteOpenHelper(context.applicationContext,"
         db.execSQL("CREATE TABLE state(key TEXT PRIMARY KEY,value INTEGER NOT NULL)")
         db.execSQL("INSERT INTO dirs(path,pending) VALUES('',1)")
     }
-    override fun onUpgrade(db:SQLiteDatabase,old:Int,new:Int) { error("Unsupported catalog migration") }
+    override fun onUpgrade(db:SQLiteDatabase,old:Int,new:Int) {
+        if(old==1 && new==2)db.execSQL("ALTER TABLE dirs ADD COLUMN revision INTEGER NOT NULL DEFAULT 0")
+        else error("Unsupported catalog migration $old to $new")
+    }
     private fun active() {
         if(Thread.currentThread().isInterrupted)throw InterruptedException("Cancelled")
         check(Environment.isExternalStorageManager()){"Storage permission unavailable"}
@@ -33,7 +36,7 @@ class FileCatalog(context:Context):SQLiteOpenHelper(context.applicationContext,"
     private inline fun <T> write(block:(SQLiteDatabase)->T):T {
         val db=writableDatabase
         db.beginTransactionNonExclusive()
-        try { active();val result=block(db);db.setTransactionSuccessful();return result }
+        try { active();val result=block(db);flag(db,"revision",flag(db,"revision")+1);db.setTransactionSuccessful();return result }
         finally {db.endTransaction()}
     }
     private fun scalar(db:SQLiteDatabase,sql:String,args:Array<String> = emptyArray()):Long =
@@ -54,6 +57,15 @@ class FileCatalog(context:Context):SQLiteOpenHelper(context.applicationContext,"
     private fun flag(db:SQLiteDatabase,key:String,value:Long) {
         db.execSQL("INSERT OR REPLACE INTO state(key,value) VALUES(?,?)",arrayOf<Any>(key,value))
     }
+    fun revision():Long {active();return flag(readableDatabase,"revision")}
+    fun pending(scope:Recovery.SearchScope):Long {
+        active()
+        val db=readableDatabase
+        if(scope.folder.isEmpty()&&scope.recursive)return scalar(db,"SELECT count(*) FROM dirs WHERE pending=1")
+        val p=scope.folder
+        return if(!scope.recursive)scalar(db,"SELECT count(*) FROM dirs WHERE pending=1 AND path=?",arrayOf(p))
+        else scalar(db,"SELECT count(*) FROM dirs WHERE pending=1 AND (path=? OR (path>=? AND path<?))",arrayOf(p,p+"/",p+"0"))
+    }
     data class Summary(val count:Long,val bytes:Long,val pending:Long,val skipped:Long,val provisional:Long,val completedAt:Long)
     fun summary():Summary {
         active()
@@ -63,29 +75,34 @@ class FileCatalog(context:Context):SQLiteOpenHelper(context.applicationContext,"
             it.moveToFirst();Summary(it.getLong(0),it.getLong(1),it.getLong(3),it.getLong(4),it.getLong(2),it.getLong(5))
         }
     }
-    private fun seed(progress:(String)->Unit) {
-        if(flag(readableDatabase,"seeded")!=0L)return
+    private fun seed(progress:(String)->Unit):Boolean {
+        if(flag(readableDatabase,"seeded")!=0L)return true
         val root=base.absolutePath+"/"
         val batch=ArrayList<Recovery.Item>(512)
+        var checkpoint=flag(readableDatabase,"media_checkpoint")
         fun flush() {
-            if(batch.isEmpty())return
             write {db->
                 val parents=HashSet<String>()
+                val observedParents=HashMap<String,Boolean>()
                 batch.forEach {
-                    put(db,it,false)
-                    var p=parent(it.path)
+                    val p0=parent(it.path)
+                    val observed=observedParents.getOrPut(p0){scalar(db,"SELECT count(*) FROM dirs WHERE path=? AND pending=0",arrayOf(p0))>0}
+                    if(!observed)put(db,it,false)
+                    var p=p0
                     while(p.isNotEmpty()&&parents.add(p))p=parent(p)
                 }
                 parents.forEach { p->db.execSQL("INSERT OR IGNORE INTO dirs(path,parent,pending) VALUES(?,?,1)",arrayOf<Any>(p,parent(p))) }
+                flag(db,"media_checkpoint",checkpoint)
             }
             batch.clear()
         }
         var count=0L;var last=0L
         val uri=MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
         try {
-            app.contentResolver.query(uri,arrayOf("_data","_size","date_modified","format"),null,null,null)?.use { c->
+            app.contentResolver.query(uri,arrayOf("_data","_size","date_modified","format","_id"),"_id>?",arrayOf(checkpoint.toString()),"_id ASC")?.use { c->
                 while(c.moveToNext()) {
                     active()
+                    checkpoint=c.getLong(4)
                     val absolute=c.getString(0) ?: continue
                     if(!absolute.startsWith(root)||c.isNull(1)||c.getLong(1)<0||c.getInt(3)==12289)continue
                     val path=absolute.substring(root.length)
@@ -96,6 +113,7 @@ class FileCatalog(context:Context):SQLiteOpenHelper(context.applicationContext,"
                         flush()
                         val now=System.nanoTime()
                         if(now-last>=1_500_000_000L){progress("Android media catalog · "+count+" candidates");last=now}
+                        if(scalar(readableDatabase,"SELECT EXISTS(SELECT 1 FROM dirs WHERE pending=1 AND priority>=2)")!=0L)return false
                     }
                 }
                 flush()
@@ -104,26 +122,29 @@ class FileCatalog(context:Context):SQLiteOpenHelper(context.applicationContext,"
         }catch(e:InterruptedException){throw e}
         catch(e:android.database.sqlite.SQLiteException){throw e}
         catch(e:Exception){active();progress("MediaStore unavailable; continuing direct discovery")}
+        return true
     }
     fun prioritize(scope:Recovery.SearchScope) {
         if(scope.folder.isEmpty())return
         require(safe(scope.folder))
         write {db->
-            db.execSQL("INSERT OR IGNORE INTO dirs(path,parent,pending,priority) VALUES(?,?,1,3)",arrayOf<Any>(scope.folder,parent(scope.folder)))
-            db.execSQL("UPDATE dirs SET priority=3 WHERE path=? AND pending=1",arrayOf<Any>(scope.folder))
-            if(scope.recursive)db.execSQL("UPDATE dirs SET priority=2 WHERE pending=1 AND substr(path,1,?)=?",arrayOf<Any>(scope.folder.length+1,scope.folder+"/"))
+            val priority=if(scope.recursive)3 else 2
+            db.execSQL("INSERT OR IGNORE INTO dirs(path,parent,pending,priority) VALUES(?,?,1,?)",arrayOf<Any>(scope.folder,parent(scope.folder),priority))
+            db.execSQL("UPDATE dirs SET priority=max(priority,?) WHERE path=? AND pending=1",arrayOf<Any>(priority,scope.folder))
+            if(scope.recursive)db.execSQL("UPDATE dirs SET priority=3 WHERE pending=1 AND path>=? AND path<?",arrayOf<Any>(scope.folder+"/",scope.folder+"0"))
         }
     }
     fun requestRefresh(scope:Recovery.SearchScope=Recovery.SearchScope()) {
         write {db->
             if(scope.folder.isEmpty() && scope.recursive) {
-                db.execSQL("UPDATE dirs SET pending=1,priority=0")
-                db.execSQL("UPDATE dirs SET priority=2 WHERE path=''")
+                db.execSQL("UPDATE dirs SET pending=1,priority=0,revision=revision+1")
+                db.execSQL("UPDATE dirs SET priority=1 WHERE path=''")
             }else {
                 require(scope.folder.isEmpty()||safe(scope.folder))
-                if(scope.recursive)db.execSQL("UPDATE dirs SET pending=1,priority=1 WHERE substr(path,1,?)=?",arrayOf<Any>(scope.folder.length+1,scope.folder+"/"))
-                db.execSQL("INSERT OR IGNORE INTO dirs(path,parent,pending,priority) VALUES(?,?,1,2)",arrayOf<Any>(scope.folder,parent(scope.folder)))
-                db.execSQL("UPDATE dirs SET pending=1,priority=2 WHERE path=?",arrayOf<Any>(scope.folder))
+                val priority=if(scope.recursive)3 else 2
+                if(scope.recursive)db.execSQL("UPDATE dirs SET pending=1,priority=3,revision=revision+1 WHERE path>=? AND path<?",arrayOf<Any>(scope.folder+"/",scope.folder+"0"))
+                db.execSQL("INSERT OR IGNORE INTO dirs(path,parent,pending,priority) VALUES(?,?,1,?)",arrayOf<Any>(scope.folder,parent(scope.folder),priority))
+                db.execSQL("UPDATE dirs SET pending=1,priority=max(priority,?),revision=revision+1 WHERE path=?",arrayOf<Any>(priority,scope.folder))
             }
         }
     }
@@ -132,21 +153,22 @@ class FileCatalog(context:Context):SQLiteOpenHelper(context.applicationContext,"
         db.delete("dirs","path=? OR substr(path,1,?)=?",arrayOf(path,(path.length+1).toString(),path+"/"))
     }
     /** Publish an observed directory atomically; failed or incomplete listings never imply deletion. */
-    fun observe(path:String,listing:Recovery.Directory,enqueueChildren:Boolean=true) {
+    private fun observe(path:String,listing:Recovery.Directory,requestRevision:Long,priority:Int) {
         write {db->
+            if(scalar(db,"SELECT COALESCE((SELECT revision FROM dirs WHERE path=?),-1)",arrayOf(path))!=requestRevision)return@write
             val names=listing.items.mapTo(HashSet()){it.path}
             val dirs=listing.folders.toHashSet()
             listing.items.forEach{put(db,it,true)}
             listing.folders.forEach{child->
-                db.execSQL("INSERT OR IGNORE INTO dirs(path,parent,pending) VALUES(?,?,?)",arrayOf<Any>(child,path,if(enqueueChildren)1 else 0))
+                db.execSQL("INSERT OR IGNORE INTO dirs(path,parent,pending,priority) VALUES(?,?,1,?)",arrayOf<Any>(child,path,if(priority>=3)priority else 0))
             }
-            if(listing.skipped==0L) {
+            run {
                 val missing=ArrayList<String>()
-                db.rawQuery("SELECT path FROM files WHERE parent=?",arrayOf(path)).use {c->while(c.moveToNext())if(c.getString(0) !in names)missing.add(c.getString(0))}
+                db.rawQuery("SELECT path FROM files WHERE parent=?",arrayOf(path)).use {c->while(c.moveToNext())if(c.getString(0) !in names && c.getString(0) !in listing.uncertain)missing.add(c.getString(0))}
                 missing.forEach{db.delete("files","path=?",arrayOf(it))}
                 val children=ArrayList<String>()
                 db.rawQuery("SELECT path FROM dirs WHERE parent=? AND path!=?",arrayOf(path,path)).use {c->
-                    while(c.moveToNext()){val child=c.getString(0);if(child !in dirs)children.add(child)}
+                    while(c.moveToNext()){val child=c.getString(0);if(child !in dirs && child !in listing.uncertain)children.add(child)}
                 }
                 children.forEach{removeSubtree(db,it)}
             }
@@ -156,21 +178,30 @@ class FileCatalog(context:Context):SQLiteOpenHelper(context.applicationContext,"
     }
     @Synchronized fun populate(progress:(String)->Unit,onCommit:()->Unit) {
         active()
-        seed{progress(it);onCommit()}
+        // A pending user-selected folder must not wait for MediaStore enumeration.
+        var seeded=false
         var last=0L
         while(true) {
             active()
-            val path=readableDatabase.rawQuery("SELECT path FROM dirs WHERE pending=1 ORDER BY priority DESC,path LIMIT 1",null).use{if(it.moveToFirst())it.getString(0) else null} ?: break
+            val next=readableDatabase.rawQuery("SELECT path,revision,priority FROM dirs WHERE pending=1 ORDER BY priority DESC,path LIMIT 1",null).use{
+                if(it.moveToFirst())Triple(it.getString(0),it.getLong(1),it.getInt(2)) else null
+            }
+            if(!seeded&&(next==null||next.third<2)){
+                seeded=seed{progress(it);onCommit()}
+                continue
+            }
+            if(next==null)break
+            val (path,requestRevision,priority)=next
             val listing=try {Recovery.list(base,path)}
             catch(e:InterruptedException){throw e}
             catch(e:Exception){
                 active()
-                write{it.execSQL("UPDATE dirs SET pending=0,priority=0,skipped=1 WHERE path=?",arrayOf<Any>(path))}
+                write{it.execSQL("UPDATE dirs SET pending=0,priority=0,skipped=1 WHERE path=? AND revision=?",arrayOf<Any>(path,requestRevision))}
                 null
             }
-            if(listing!=null)observe(path,listing)
+            if(listing!=null)observe(path,listing,requestRevision,priority)
             val now=System.nanoTime()
-            if(now-last>=1_500_000_000L){onCommit();last=now}
+            if(priority>=2 || now-last>=1_500_000_000L){onCommit();last=now}
         }
         write{flag(it,"completed",System.currentTimeMillis())}
         onCommit()

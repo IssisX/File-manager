@@ -531,7 +531,11 @@ class RecoveryActivity:Activity() {
         analysisMessage="Loading saved catalog · browse and search remain available"
         refreshWork()
         censusJob=censusWorker.submit {
-            fun publish(){
+            var lastPublish=0L
+            fun publish(force:Boolean=false){
+                val now=System.nanoTime()
+                if(!force && now-lastPublish<1_500_000_000L)return
+                lastPublish=now
                 val summary=files.summary()
                 val largest=files.largest(160)
                 val folders=files.folderTotals("")
@@ -546,11 +550,12 @@ class RecoveryActivity:Activity() {
                 }
             }
             try {
-                publish()
+                publish(true)
                 if(refresh)files.requestRefresh()
                 if(files.summary().pending>0)files.populate({line->ui{
                     if(generation==censusGeneration){analysisMessage=line;refreshWork()}
                 }},{publish()})
+                publish(true)
                 val final=files.summary()
                 ui {
                     if(generation==censusGeneration&&granted()){
@@ -559,6 +564,7 @@ class RecoveryActivity:Activity() {
                         refreshWork()
                         if(page=="Home"||page=="Largest")render(false)
                         if(page=="Largest"&&limit>160)refreshCatalogView()
+                        if(final.pending>0)scan(false)
                     }
                 }
             }catch(e:Exception){ui{
@@ -605,17 +611,18 @@ class RecoveryActivity:Activity() {
         page="Search";searchTerm=term;localHits=emptyList();searchDetail="Searching saved catalog…";limit=80;searching=true;render()
         searchJob=searchWorker.submit {
             try {
-                val started=System.nanoTime()
                 val semantic=linkedMapOf<String,Match>()
                 var contentDetail=""
                 fun publish(){
+                    val queryStart=System.nanoTime()
                     val result=files.search(term,scope,sort)
-                    val summary=files.summary()
+                    val queryMs=(System.nanoTime()-queryStart)/1_000_000
+                    val pending=files.pending(scope)
                     val ranked=linkedMapOf<String,Match>()
                     semantic.forEach{(p,m)->ranked[p]=m}
                     result.items.forEach{ranked.putIfAbsent(it.path,Match(it))}
                     val matches=ranked.values.toList()
-                    val detail=result.matched.toString()+" catalog name matches"+contentDetail+" · "+summary.pending+" directories pending · "+(System.nanoTime()-started)/1_000_000+" ms"+
+                    val detail=result.matched.toString()+" catalog name matches"+contentDetail+" · "+pending+" directories pending in scope · "+queryMs+" ms catalog query"+
                         if(result.matched>5000)" · showing up to 5,000; refine pattern" else ""
                     ui{
                         if(generation==searchGeneration&&granted()){
@@ -625,8 +632,8 @@ class RecoveryActivity:Activity() {
                     }
                 }
                 publish()
-                if(forceLive)files.requestRefresh(scope) else files.prioritize(scope)
-                if(forceLive||files.summary().pending>0)ui{if(generation==searchGeneration&&!analyzing)scan(false)}
+                if(forceLive)files.requestRefresh(scope) else if(files.pending(scope)>0 || scope.folder.isNotEmpty())files.prioritize(scope)
+                if(forceLive||files.pending(scope)>0)ui{if(generation==searchGeneration&&!analyzing)scan(false)}
                 if(!pattern.wildcard){
                     try{
                         val indexed=searchIndex.sharedSearch(storageRoot(),term,80,scope)
@@ -640,11 +647,13 @@ class RecoveryActivity:Activity() {
                     catch(e:Exception){contentDetail=" · content retrieval unavailable"}
                     publish()
                 }
-                // One crawler owns discovery. A query reads committed rows while it runs.
-                while(files.summary().pending>0 && !Thread.currentThread().isInterrupted){
-                    Thread.sleep(1800)
-                    publish()
-                    if(!analyzing)break
+                // Scope completion is independent of unrelated discovery. Re-read only after actual commits.
+                var revision=files.revision()
+                while(files.pending(scope)>0 && !Thread.currentThread().isInterrupted){
+                    Thread.sleep(750)
+                    val next=files.revision()
+                    if(next!=revision){publish();revision=next}
+                    if(!analyzing && files.pending(scope)>0)break
                 }
                 publish()
                 ui{if(generation==searchGeneration){searching=false;refreshWork();if(page=="Search")render(false)}}
