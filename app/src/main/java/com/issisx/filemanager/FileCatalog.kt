@@ -253,6 +253,20 @@ class FileCatalog(context:Context,private val databaseName:String="file_catalog.
             buildList{while(cursor.moveToNext())add(FolderTotal(prefix+cursor.getString(0),cursor.getLong(1),cursor.getLong(2)))}
         }
     }
+    /** Record successful user operations and invalidate in-flight observations of affected parents. */
+    fun recordChange(change:FileActions.Change) {
+        write {db->
+            val old=change.source
+            // A replacement created at the same path is resolved by the next direct listing.
+            db.delete("files","path=? AND bytes=? AND modified=?",arrayOf(old.path,old.bytes.toString(),old.modified.toString()))
+            change.destination?.let{put(db,it,true)}
+            val parents=listOfNotNull(parent(old.path),change.destination?.let{parent(it.path)}).distinct()
+            parents.forEach{p->
+                db.execSQL("INSERT OR IGNORE INTO dirs(path,parent,pending,priority) VALUES(?,?,1,2)",arrayOf<Any>(p,parent(p)))
+                db.execSQL("UPDATE dirs SET pending=1,priority=max(priority,2),revision=revision+1 WHERE path=?",arrayOf<Any>(p))
+            }
+        }
+    }
     fun largest(limit:Int):List<Recovery.Item> {
         active()
         return readableDatabase.rawQuery("SELECT path,bytes,modified FROM files ORDER BY bytes DESC,path LIMIT ?",arrayOf(limit.toString())).use { c->

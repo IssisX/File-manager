@@ -64,6 +64,16 @@ class CatalogCheck:Instrumentation() {
             val changed=reopened.search("*.zip",scope,Recovery.SortOrder.SIZE_DESC)
             checkLine("refresh removes missing entries and updates changed files",changed.items.map{it.file.name to it.bytes}==listOf("Small.zip" to 5L,"New.zip" to 2L))
             checkLine("queued work remains durable",reopened.summary().pending>0 && reopened.revision()>before)
+            val candidate=changed.items.first{it.file.name=="Small.zip"}
+            val target=File(root,"nested/Small.zip").apply{writeText("collision")}
+            checkLine("move collision preserves both files",runCatching{FileActions.move(Environment.getExternalStorageDirectory(),candidate,scope.folder+"/nested")}.isFailure&&candidate.file.length()==5L&&target.readText()=="collision")
+            check(target.delete())
+            val moved=FileActions.move(Environment.getExternalStorageDirectory(),candidate,scope.folder+"/nested")
+            reopened.recordChange(moved)
+            checkLine("move updates real paths and catalog",!candidate.file.exists()&&moved.destination!!.file.length()==5L&&reopened.search("*.zip",scope,Recovery.SortOrder.SIZE_DESC).matched==1L)
+            val deletion=FileActions.delete(Environment.getExternalStorageDirectory(),changed.items.last())
+            reopened.recordChange(deletion)
+            checkLine("confirmed deletion updates catalog",!deletion.source.file.exists()&&reopened.search("*.zip",scope,Recovery.SortOrder.SIZE_DESC).matched==0L)
             output.putString("stream",report.toString()+"CATALOG_CHECK_PASS\n")
         }catch(t:Throwable){
             output.putString("stream",report.toString()+"CATALOG_CHECK_FAIL: "+t.stackTraceToString()+"\n")

@@ -66,11 +66,17 @@ class RecoveryActivity:Activity() {
     private lateinit var selectionBar:LinearLayout
     private lateinit var selectionLabel:TextView
     private lateinit var cancel:Button
+    private lateinit var engineStatus:TextView
+    private lateinit var engineIcon:ImageView
+    private var searchEngine="Local · file names"
+    private var searchUsesAi=false
+    private var taskEngine:String?=null
+    private var taskUsesAi=false
     private val tabs=linkedMapOf<String,Button>()
     private var busy=false
     @Volatile private var running:Thread?=null
-    private var page="Files"
-    private var folder=""
+    @Volatile private var page="Files"
+    @Volatile private var folder=""
     private var sizeSort=false
     private var limit=80
     private var localHits=emptyList<Match>()
@@ -94,8 +100,8 @@ class RecoveryActivity:Activity() {
     private val accent=Color.rgb(151,181,220)
     private val darkInk=Color.rgb(20,28,40)
 
-    private data class Match(val item:Recovery.Item,val evidence:String="",val part:String="")
-    private data class ReviewGroup(val name:String,val reason:String,val members:List<Recovery.Item>)
+    private data class Match(val item:Recovery.Item,val evidence:String="",val part:String="",val semantic:Boolean=false)
+    private data class ReviewGroup(val name:String,val reason:String,val members:List<Recovery.Item>,val ai:Boolean=false)
     override fun onCreate(savedInstanceState:Bundle?) {
         super.onCreate(savedInstanceState)
         index=Index(applicationContext); searchIndex=Index(applicationContext); keys=ApiKeyStore(this); files=FileCatalog.get(applicationContext)
@@ -133,6 +139,10 @@ class RecoveryActivity:Activity() {
         statusRow.addView(cancel);root.addView(statusRow)
         analysisStatus=label("",11,muted).apply{setPadding(dp(14),0,dp(14),dp(4));visibility=View.GONE}
         root.addView(analysisStatus)
+        val engineRow=horizontal().apply{gravity=Gravity.CENTER_VERTICAL;setPadding(dp(14),0,dp(14),dp(4))}
+        engineIcon=ImageView(this).apply{setImageResource(R.drawable.ic_ai_outline);visibility=View.GONE;contentDescription="AI"}
+        engineRow.addView(engineIcon,LinearLayout.LayoutParams(dp(16),dp(16)).apply{marginEnd=dp(5)})
+        engineStatus=label("",11,muted);engineRow.addView(engineStatus);root.addView(engineRow)
         scroll=ScrollView(this).apply { isFillViewport=true; clipToPadding=false }
         content=vertical().apply { setPadding(dp(12),0,dp(12),dp(8)) }
         scroll.addView(content);root.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
@@ -140,7 +150,7 @@ class RecoveryActivity:Activity() {
         selectionLabel=label("",13,ink,true)
         selectionBar.addView(selectionLabel,LinearLayout.LayoutParams(0,-2,1f))
         selectionBar.addView(button("Clear",false){ selected.clear(); render() })
-        selectionBar.addView(button("Share",true){ share(selected.values.toList()) })
+        selectionBar.addView(button("Actions",true){ selectionActions() })
         root.addView(selectionBar)
         val nav=horizontal().apply { setPadding(dp(4),0,dp(4),0); setBackgroundColor(surface) }
         for(name in listOf("Home","Files","Search","Groups")) {
@@ -257,6 +267,11 @@ class RecoveryActivity:Activity() {
         cancel.text=when{busy->"Stop task";searching->"Stop search";else->"Stop scan"}
         analysisStatus.text=analysisMessage
         analysisStatus.visibility=if(analysisMessage.isBlank())View.GONE else View.VISIBLE
+        if(::engineStatus.isInitialized){
+            val text=taskEngine ?: when(page){"Search"->searchEngine;"Groups"->if(openedGroup?.ai ?: aiGroups.isNotEmpty())"Claude · AI suggestions" else "Local · review";else->"Local · files & storage"}
+            val ai=if(taskEngine!=null)taskUsesAi else (page=="Search"&&searchUsesAi)||(page=="Groups"&&(openedGroup?.ai ?: aiGroups.isNotEmpty()))
+            engineStatus.text=text;engineIcon.visibility=if(ai)View.VISIBLE else View.GONE
+        }
     }
     private fun invalidateBrowse() {
         browseGeneration++;browseJob?.cancel(true)
@@ -340,6 +355,7 @@ class RecoveryActivity:Activity() {
         details.addView(label(path.substringAfterLast('/'),14,ink).apply{maxLines=1;ellipsize=TextUtils.TruncateAt.END})
         val total=if(page=="Home")homeFolders.firstOrNull{it.path==path} else browseFolders[path]
         if(total!=null)details.addView(label(total.count.toString()+" cataloged · "+bytes(total.bytes),11,muted))
+        else details.addView(label("Size not yet cataloged",11,muted))
 
         r.addView(details,LinearLayout.LayoutParams(0,-2,1f));r.addView(label("›",18,muted))
         c.addView(r)
@@ -354,7 +370,7 @@ class RecoveryActivity:Activity() {
         content.addView(outer)
         return body
     }
-    private fun fileRow(item:Recovery.Item,evidence:String="",part:String="",showPath:Boolean=true) {
+    private fun fileRow(item:Recovery.Item,evidence:String="",part:String="",showPath:Boolean=true,semantic:Boolean=false) {
         val c=fileLine()
         val r=horizontal().apply{gravity=Gravity.CENTER_VERTICAL;minimumHeight=dp(48)}
         val checkbox=CheckBox(this).apply {
@@ -378,7 +394,7 @@ class RecoveryActivity:Activity() {
         r.setOnLongClickListener{checkbox.isChecked=!checkbox.isChecked;true}
         c.addView(r)
         if(evidence.isNotBlank()) {
-            c.addView(label(part.ifBlank{"Indexed content"},11,accent).apply{setPadding(dp(6),dp(8),0,0)})
+            c.addView(label((if(semantic)"AI · " else "Text · ")+part.ifBlank{"Indexed content"},11,accent).apply{setPadding(dp(6),dp(8),0,0)})
             c.addView(label(evidence.take(300),12,muted).apply{setPadding(dp(6),dp(2),dp(6),0);maxLines=5;ellipsize=TextUtils.TruncateAt.END})
         }
     }
@@ -429,18 +445,18 @@ class RecoveryActivity:Activity() {
             if(i==paths.size)pickScope(searchScope.folder) else setScope(paths[i])
         }.show()
     }
-    private fun pickScope(path:String) {
+    private fun pickScope(path:String,dialogTitle:String="Search location",onPicked:(String)->Unit={setScope(it)}) {
         browseWorker.submit {
             try {
                 val dirs=Recovery.list(storageRoot(),path).folders.sorted()
                 ui {
                     if(!granted())return@ui
                     val options=listOf("Use this folder")+(if(path.isNotEmpty())listOf("Up one level") else emptyList())+dirs.map{it.substringAfterLast('/')}
-                    AlertDialog.Builder(this).setTitle(if(path.isEmpty())"Internal storage" else "/"+path)
+                    AlertDialog.Builder(this).setTitle(dialogTitle+"\n"+(if(path.isEmpty())"Internal storage" else "/"+path))
                         .setItems(options.toTypedArray()){_,i->
-                            if(i==0)setScope(path)
-                            else if(path.isNotEmpty()&&i==1)pickScope(path.substringBeforeLast('/',""))
-                            else pickScope(dirs[i-(if(path.isEmpty())1 else 2)])
+                            if(i==0)onPicked(path)
+                            else if(path.isNotEmpty()&&i==1)pickScope(path.substringBeforeLast('/',""),dialogTitle,onPicked)
+                            else pickScope(dirs[i-(if(path.isEmpty())1 else 2)],dialogTitle,onPicked)
                         }.show()
                 }
             }catch(e:Exception){update("Folder unavailable: "+e.message)}
@@ -465,14 +481,13 @@ class RecoveryActivity:Activity() {
                 if(query.text.isNotBlank())find() else render()
             })
         section(scopeLabel(searchScope))
-        row("Sort: "+searchSort.label to {chooseSort()},"Select shown" to {
-            orderedHits().take(limit).forEach{selected[it.item.path]=it.item};render(false)
-        })
+        row("Sort ▾" to {chooseSort()},"Select ▾" to {selectResults()})
+        section("Order: "+searchSort.label)
         row("AI group results" to {group()},"Refresh location" to {find(true)},primary=true)
         if(searchTerm.isEmpty()) {message("Search by name or content","Wildcards: *.zip, report-??.pdf, Download/**/*.apk. * matches any number of characters; ? matches one. ** crosses folders. Plain text also searches indexed contents.");return}
         section("Results for "+searchTerm,scopeLabel(resultScope)+"\n"+searchDetail)
         if(localHits.isEmpty())message(if(searching)"Searching…" else "No catalog matches",if(searching)"Results appear as discoveries are committed." else "Catalog coverage may be incomplete. Try another pattern or refresh the location.")
-        orderedHits().take(limit).forEach{fileRow(it.item,it.evidence,it.part)}
+        orderedHits().take(limit).forEach{fileRow(it.item,it.evidence,it.part,semantic=it.semantic)}
         if(localHits.size>limit)row("Show more" to {limit+=80;render(false)})
     }
     private fun groupsPage() {
@@ -492,6 +507,7 @@ class RecoveryActivity:Activity() {
     private fun groupCard(g:ReviewGroup) {
         val c=card()
         c.addView(label(g.name,17,ink,true))
+        if(g.ai)c.addView(label("✧ Claude · suggested group",11,muted))
         c.addView(label(g.members.size.toString()+" files · "+bytes(g.members.sumOf{it.bytes}),13,accent,true))
         c.addView(label(g.reason,13,muted).apply{setPadding(0,dp(5),0,dp(6))})
         c.addView(button("Review files",false){if(!busy){openedGroup=g;page="Groups";limit=80;render()}})
@@ -539,6 +555,8 @@ class RecoveryActivity:Activity() {
                 val summary=files.summary()
                 val largest=files.largest(160)
                 val folders=files.folderTotals("")
+                val visibleFolder=if(page=="Files")folder else null
+                val visibleTotals=visibleFolder?.let{p->if(p.isEmpty())folders.associateBy{it.path} else files.folderTotals(p).associateBy{it.path}}
                 ui {
                     if(generation==censusGeneration&&granted()){
                         catalogSummary=summary;homeFolders=folders
@@ -546,6 +564,9 @@ class RecoveryActivity:Activity() {
                         analysisMessage=summary.count.toString()+" cataloged · "+summary.pending+" directories pending · "+summary.skipped+" skipped · "+summary.provisional+" provisional"
                         refreshWork()
                         if(page=="Home"||page=="Largest")render(false)
+                        else if(page=="Files"&&visibleFolder==folder&&listingPath==folder&&visibleTotals!=null&&visibleTotals!=browseFolders){
+                            browseFolders=visibleTotals;render(false)
+                        }
                     }
                 }
             }
@@ -577,10 +598,10 @@ class RecoveryActivity:Activity() {
     }
     private fun indexBatch() {
         if(!allowed())return
-        runTask {
+        runTask("Local · content indexing") {
             val s=files.snapshot()
             require(s.items.isNotEmpty()){"No cataloged files yet"}
-            val report=index.scanShared(s){update(it)}
+            val report=index.scanShared(s,{ui{taskEngine="Local AI · embedding content";taskUsesAi=true;refreshWork()}}){update(it)}
             val stats=index.sharedStats(s)
             ui{indexStats=stats;status.text=report;render(false)}
         }
@@ -608,6 +629,7 @@ class RecoveryActivity:Activity() {
         val sort=searchSort
         resultScope=scope
         val pattern=Recovery.NamePattern(term)
+        searchEngine="Local · file names";searchUsesAi=false
         page="Search";searchTerm=term;localHits=emptyList();searchDetail="Searching saved catalog…";limit=80;searching=true;render()
         searchJob=searchWorker.submit {
             try {
@@ -640,9 +662,11 @@ class RecoveryActivity:Activity() {
                         val base=storageRoot().canonicalFile
                         indexed.first.forEach{hit->
                             val f=File(base,hit.path);val item=Recovery.Item(f,hit.path,f.length(),f.lastModified())
-                            if(Recovery.unchanged(item))semantic[hit.path]=Match(item,hit.text,hit.part)
+                            if(Recovery.unchanged(item))semantic[hit.path]=Match(item,hit.text,hit.part,(hit.semantic ?: 0.0)>0.0)
                         }
+                        val neural=indexed.second.startsWith("Neural model:")
                         contentDetail=" · "+semantic.size+" indexed candidates"
+                        ui{if(generation==searchGeneration){searchUsesAi=neural;searchEngine=if(neural) {if(semantic.values.any{it.semantic})"Local AI · semantic + text search" else "Local AI · query encoded; no semantic matches"} else "Local · text + file names";refreshWork()}}
                     }catch(e:InterruptedException){throw e}
                     catch(e:Exception){contentDetail=" · content retrieval unavailable"}
                     publish()
@@ -677,7 +701,7 @@ class RecoveryActivity:Activity() {
             find()
             return
         }
-        runTask {
+        runTask("Local · preparing file evidence") {
             val scoped=if(explicit.isEmpty()&&folderScope)files.search("*",Recovery.SearchScope(targetFolder,true),Recovery.SortOrder.SIZE_DESC,80) else null
             val candidates=when {
                 explicit.isNotEmpty()->explicit
@@ -710,12 +734,13 @@ class RecoveryActivity:Activity() {
         val sc=ScrollView(this).apply{addView(body)}
         AlertDialog.Builder(this).setTitle("Organize with Haiku").setView(sc).setNegativeButton("Cancel",null)
             .setPositiveButton("Run AI"){_,_->
-                runTask {
+                runTask("Claude · preparing request") {
                     check(granted()&&items.all(Recovery::unchanged)){"Files changed; rescan"}
                     val key=keys.read() ?: error("Set up your API key")
+                    ui{taskEngine="Claude · AI request in progress";taskUsesAi=true;refreshWork()}
                     val response=Haiku.execute(plan,key)
                     check(granted())
-                    val groups=response.groups.map{g->ReviewGroup(g.title,g.reason,g.refs.map{items[it-1]})}
+                    val groups=response.groups.map{g->ReviewGroup(g.title,g.reason,g.refs.map{items[it-1]},ai=true)}
                     ui{aiGroups=groups;openedGroup=null;groupDetail=items.size.toString()+" of "+available+" candidates · AI suggestions, not deletion decisions";page="Groups";limit=80;status.text="Haiku · "+response.elapsedMs+" ms · "+response.usage;render()}
                 }
             }.show()
@@ -739,6 +764,107 @@ class RecoveryActivity:Activity() {
                 else require(keys.configured()){"Enter an API key"}
                 input.text.clear();dialog.dismiss();status.text="API key saved · not yet tested against Anthropic";render()
             }catch(e:Exception){input.error=e.message ?: "Could not save key"}
+        }
+    }
+    private fun selectResults() {
+        if(localHits.isEmpty())return
+        val shown=orderedHits().take(limit)
+        val all=localHits.toList()
+        AlertDialog.Builder(this).setTitle("Select search results")
+            .setItems(arrayOf("Select visible ("+shown.size+")","Select loaded ("+all.size+")","Clear selection")){_,i->
+                when(i){
+                    0->shown.forEach{selected[it.item.path]=it.item}
+                    1->all.forEach{selected[it.item.path]=it.item}
+                    else->selected.clear()
+                }
+                render(false)
+            }.show()
+    }
+    private fun selectionActions() {
+        if(busy||!granted()||selected.isEmpty())return
+        val items=selected.values.toList()
+        AlertDialog.Builder(this).setTitle(items.size.toString()+" files · "+bytes(items.sumOf{it.bytes}))
+            .setItems(arrayOf("Move to folder…","Share copies / Google Drive","Delete permanently…")){_,i->
+                when(i){
+                    0->pickScope(folder,"Move to"){destination->confirmMutation(items,destination)}
+                    1->share(items)
+                    2->confirmMutation(items,null)
+                }
+            }.show()
+    }
+    private fun confirmMutation(items:List<Recovery.Item>,destination:String?) {
+        if(busy||!granted()||items.isEmpty())return
+        val deleting=destination==null
+        val body=vertical().apply{setPadding(dp(16),dp(8),dp(16),dp(8))}
+        body.addView(label(items.size.toString()+" files · "+bytes(items.sumOf{it.bytes})+" logical size",15,ink,true))
+        body.addView(label(if(deleting)"Permanent deletion cannot be undone. Only the selected files will be removed. Check that you have any needed backups." else "Move to "+(if(destination!!.isEmpty())"Internal storage" else "/"+destination)+". Existing files will never intentionally be replaced. Moving within this device does not free storage.",13,muted))
+        val paths=items.joinToString("\n"){it.path+" · "+bytes(it.bytes)}
+        body.addView(label(paths,12,ink).apply{setTextIsSelectable(true);setPadding(0,dp(8),0,dp(8))})
+        val sc=ScrollView(this).apply{addView(body)}
+        val dialog=AlertDialog.Builder(this).setTitle(if(deleting)"Review permanent deletion" else "Review move")
+            .setView(sc).setNegativeButton("Cancel",null).setPositiveButton(if(deleting)"Delete files" else "Move files",null).create()
+        dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
+            dialog.dismiss()
+            if(deleting)AlertDialog.Builder(this).setTitle("Permanently delete "+items.size+" files?")
+                .setMessage("This cannot be undone. The app cannot verify whether these files are backed up.")
+                .setNegativeButton("Cancel",null).setPositiveButton("Delete permanently"){_,_->mutate(items,null)}.show()
+            else mutate(items,destination)
+        }
+    }
+    private fun mutate(items:List<Recovery.Item>,destination:String?) {
+        if(busy||!granted())return
+        searchGeneration++;searchJob?.cancel(true);searching=false
+        runTask(if(destination==null)"Local · deleting selected files" else "Local · moving selected files") {
+            val done=ArrayList<FileActions.Change>()
+            val errors=ArrayList<String>()
+            val catalogErrors=ArrayList<String>()
+            var stopped=false
+            for((i,item) in items.withIndex()){
+                if(Thread.currentThread().isInterrupted||!granted()){stopped=true;break}
+                update((if(destination==null)"Deleting " else "Moving ")+(i+1)+"/"+items.size)
+                val change=try {
+                    if(destination==null)FileActions.delete(storageRoot(),item) else FileActions.move(storageRoot(),item,destination)
+                }catch(e:InterruptedException){stopped=true;break}
+                catch(e:Exception){errors.add(item.path+" · "+(e.message ?: e.javaClass.simpleName));continue}
+                done.add(change)
+                // A cancellation after a successful filesystem mutation must not suppress reconciliation.
+                val interrupted=Thread.interrupted()
+                try{files.recordChange(change)}catch(e:Exception){catalogErrors.add(item.path+" · "+(e.message ?: e.javaClass.simpleName))}
+                finally{if(interrupted)Thread.currentThread().interrupt()}
+                try {
+                    android.media.MediaScannerConnection.scanFile(this,
+                        listOfNotNull(item.file.absolutePath,change.destination?.file?.absolutePath).toTypedArray(),null,null)
+                }catch(e:Exception){/* Direct catalog reconciliation remains authoritative. */}
+            }
+            val removed=done.mapTo(HashSet()){it.source.path}
+            val logical=done.sumOf{it.source.bytes}
+            val report=(if(destination==null)"Deleted " else "Moved ")+done.size+" of "+items.size+" files · "+bytes(logical)+" logical bytes"+
+                if(stopped)" · stopped" else ""
+            ui{
+                if(done.isNotEmpty()){
+                    searchGeneration++;searchJob?.cancel(true);searching=false
+                }
+                removed.forEach{selected.remove(it)}
+                localHits=localHits.filterNot{it.item.path in removed}
+                aiGroups=aiGroups.map{it.copy(members=it.members.filterNot{f->f.path in removed})}.filter{it.members.isNotEmpty()}
+                openedGroup=null;duplicates=null;invalidateBrowse()
+                status.text=report
+                if(removed.isNotEmpty()&&searchTerm.isNotEmpty())searchDetail="Files changed · refresh results to re-evaluate this search"
+                render(false)
+                refreshCatalogView()
+                if(done.isNotEmpty()&&!analyzing)scan(catalogErrors.isNotEmpty())
+                val details=buildString{
+                    append(report)
+                    if(destination==null)append("\nActual free-space change is determined by the filesystem.")
+                    if(errors.isNotEmpty())append("\n\nFailed ("+errors.size+"):\n"+errors.joinToString("\n"))
+                    if(catalogErrors.isNotEmpty())append("\n\nCatalog refresh required ("+catalogErrors.size+"):\n"+catalogErrors.joinToString("\n"))
+                    val remaining=items.size-done.size-errors.size
+                    if(remaining>0)append("\n\nNot attempted: "+remaining)
+                }
+                val view=TextView(this).apply{text=details;setTextIsSelectable(true);setPadding(dp(16),dp(8),dp(16),dp(8))}
+                AlertDialog.Builder(this).setTitle("File operation result").setView(ScrollView(this).apply{addView(view)}).setPositiveButton("Done",null).show()
+            }
         }
     }
     private fun open(item:Recovery.Item) {
@@ -770,14 +896,14 @@ class RecoveryActivity:Activity() {
     }
     private fun ui(action:()->Unit){runOnUiThread{if(!isDestroyed&&!isFinishing)action()}}
     private fun update(message:String){ui{status.text=message}}
-    private fun runTask(action:()->Unit) {
+    private fun runTask(engine:String="Local · file operation",action:()->Unit) {
         if(busy)return
-        busy=true;refreshWork();status.text="Working…"
+        busy=true;taskEngine=engine;taskUsesAi=false;refreshWork();status.text="Working…"
         worker.execute{
             running=Thread.currentThread()
             try{action()}catch(e:InterruptedException){update("Stopped; committed index entries are retained")}
             catch(e:Exception){update("Error: "+(e.message ?: e.javaClass.simpleName))}
-            finally{running=null;Thread.interrupted();ui{busy=false;refreshWork()}}
+            finally{running=null;Thread.interrupted();ui{busy=false;taskEngine=null;taskUsesAi=false;refreshWork()}}
         }
     }
     @Deprecated("Use platform back dispatch")

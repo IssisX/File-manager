@@ -232,7 +232,7 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
         val mime=android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
         return Entry(item.path,Uri.fromFile(file),file.name,item.path,mime,item.bytes,item.modified)
     }
-    fun scanShared(snapshot:Recovery.Snapshot, progress:(String)->Unit):String {
+    fun scanShared(snapshot:Recovery.Snapshot,onEmbedding:()->Unit={},progress:(String)->Unit):String {
         sharedPermission()
         val model=prepareEncoder(progress)
         val started=System.nanoTime()
@@ -240,15 +240,16 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
             val ext=it.file.extension.lowercase(Locale.ROOT)
             ext in setOf("pdf","docx","txt","md","kt","java","py","js","ts","json","xml","csv","jpg","jpeg","png","webp")
         }.thenByDescending { it.bytes }).map(::localEntry)
-        return scanEntries(sharedRoot(snapshot),files,false,progress,{sharedPermission()},started,System.nanoTime()-started,250,true,false)+"\n"+model
+        return scanEntries(sharedRoot(snapshot),files,false,progress,{sharedPermission()},started,System.nanoTime()-started,250,true,false,onEmbedding)+"\n"+model
     }
     private fun scanEntries(root:String,files:List<Entry>,force:Boolean,progress:(String)->Unit,access:()->Unit,
-        started:Long,discoveryNs:Long,budget:Int,shared:Boolean,reconcile:Boolean):String {
+        started:Long,discoveryNs:Long,budget:Int,shared:Boolean,reconcile:Boolean,onEmbedding:()->Unit={}):String {
         val db=writableDatabase
         var extractNs=0L; var embeddingNs=0L; var embeddingFailures=0
         val existing=mutableSetOf<String>()
         var reused=0; var processed=0
         var limited=false
+        var reportedEmbedding=false
         for ((i,entry) in files.withIndex()) {
             checkActive(); existing.add(entry.id)
             val unchanged = !force && entry.modified>0 && entry.size>=0 && db.rawQuery(
@@ -283,6 +284,7 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
                         detail="Extraction: "+state+"; embedding: "+(e.message ?: e.javaClass.simpleName).take(350)
                         null
                     } finally { embeddingNs+=System.nanoTime()-begin }
+                    if(vec!=null&&!reportedEmbedding){reportedEmbedding=true;onEmbedding()}
                     chunks.add(Triple(label+" · char "+part.offset,part.text,vec))
                 }
                 if(embeddingFailed) { state="embedding_error"; embeddingFailures++ }
