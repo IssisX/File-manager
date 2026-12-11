@@ -25,13 +25,16 @@ object FileActions {
         require(attrs.isRegularFile){"Not a regular file"}
         return Recovery.Item(file,path,attrs.size(),attrs.lastModifiedTime().toMillis())
     }
-    fun validatedSource(root:File,expected:Recovery.Item):File {
+    fun currentSource(root:File,expected:Recovery.Item):Recovery.Item {
         active()
         val file=resolve(root.canonicalFile,expected.path)
         require(file==expected.file.absoluteFile){"Source path mismatch"}
-        val current=read(file,expected.path)
+        return read(file,expected.path)
+    }
+    fun validatedSource(root:File,expected:Recovery.Item):File {
+        val current=currentSource(root,expected)
         require(current.bytes==expected.bytes&&current.modified==expected.modified){"File changed; refresh and review again"}
-        return file
+        return current.file
     }
     fun delete(root:File,expected:Recovery.Item):Change {
         val base=root.canonicalFile

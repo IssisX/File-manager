@@ -206,6 +206,10 @@ class FileCatalog(context:Context,private val databaseName:String="file_catalog.
         write{flag(it,"completed",System.currentTimeMillis())}
         onCommit()
     }
+    fun isProvisional(item:Recovery.Item):Boolean {
+        active()
+        return scalar(readableDatabase,"SELECT count(*) FROM files WHERE path=? AND bytes=? AND modified=? AND verified=0",arrayOf(item.path,item.bytes.toString(),item.modified.toString()))>0
+    }
     data class Results(val items:List<Recovery.Item>,val matched:Long)
     fun search(expression:String,scope:Recovery.SearchScope,order:Recovery.SortOrder,limit:Int=5000):Results {
         active()
@@ -258,7 +262,7 @@ class FileCatalog(context:Context,private val databaseName:String="file_catalog.
         write {db->
             val old=change.source
             // A replacement created at the same path is resolved by the next direct listing.
-            db.delete("files","path=? AND bytes=? AND modified=?",arrayOf(old.path,old.bytes.toString(),old.modified.toString()))
+            db.delete("files","path=? AND bytes=? AND (modified=? OR (verified=0 AND modified=?))",arrayOf(old.path,old.bytes.toString(),old.modified.toString(),(old.modified/1000L*1000L).toString()))
             change.destination?.let{put(db,it,true)}
             val parents=listOfNotNull(parent(old.path),change.destination?.let{parent(it.path)}).distinct()
             parents.forEach{p->
