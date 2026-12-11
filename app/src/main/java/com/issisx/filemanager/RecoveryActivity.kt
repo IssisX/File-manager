@@ -70,6 +70,9 @@ class RecoveryActivity:Activity() {
     private var sizeSort=false
     private var limit=80
     private var localHits=emptyList<Match>()
+    private var searchScope=Recovery.SearchScope()
+    private var resultScope=Recovery.SearchScope()
+    private var searchSort=Recovery.SortOrder.RELEVANCE
     private var searchTerm=""
     private var searchDetail=""
     private var aiGroups=emptyList<ReviewGroup>()
@@ -311,6 +314,7 @@ class RecoveryActivity:Activity() {
     private fun render(resetScroll:Boolean=true) {
         title.text=when(page){"Files"->"Files";"Search"->"Search";"Groups"->"Review groups";"Largest"->"Largest files";"Copies"->"Duplicate files";else->"Storage"}
         searchBar.visibility=if(page=="Home"||page=="Files"||page=="Search"||page=="Groups")View.VISIBLE else View.GONE
+        query.hint=if(page=="Files"&&folder.isNotEmpty())"Search "+folder.substringAfterLast('/') else "Search files · *.zip"
         tabs.forEach{(name,b)->val active=name==page || (name=="Home" && page in setOf("Largest","Copies")); b.background=round(if(active)raised else surface,0);b.setTextColor(if(active)accent else muted);b.setTypeface(b.typeface,if(active)Typeface.BOLD else Typeface.NORMAL)}
         selectionBar.visibility=if(selected.isEmpty())View.GONE else View.VISIBLE
         selectionLabel.text=selected.size.toString()+" selected · "+bytes(selected.values.sumOf{it.bytes})
@@ -424,6 +428,7 @@ class RecoveryActivity:Activity() {
         bar.addView(button("Refresh",false){invalidateBrowse();render(false)})
         content.addView(bar)
         row((if(sizeSort)"Sort: size" else "Sort: name") to {sizeSort=!sizeSort;render()},"Organize folder" to {group(folderScope=true)})
+        row("Search this folder" to {searchScope=Recovery.SearchScope(folder,true);page="Search";render();query.requestFocus();(getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(query,InputMethodManager.SHOW_IMPLICIT)})
         if(listingPath!=folder) {
             content.addView(label("Opening folder…",13,muted))
             loadDirectory(folder);return
@@ -448,12 +453,59 @@ class RecoveryActivity:Activity() {
         s.items.sortedByDescending{it.bytes}.take(limit).forEach{fileRow(it)}
         if(s.items.size>limit)row("Show more" to {limit+=80;render(false)})
     }
+    private fun scopeLabel(scope:Recovery.SearchScope)=
+        (if(scope.folder.isEmpty())"Internal storage" else "/"+scope.folder)+if(scope.recursive)" · subfolders" else " · this level only"
+    private fun chooseScope() {
+        val paths=listOf("",folder,searchScope.folder).distinct()
+        val options=paths.map{if(it.isEmpty())"Internal storage" else "/"+it}+"Choose folder…"
+        AlertDialog.Builder(this).setTitle("Search location").setItems(options.toTypedArray()){_,i->
+            if(i==paths.size)pickScope(searchScope.folder) else setScope(paths[i])
+        }.show()
+    }
+    private fun pickScope(path:String) {
+        browseWorker.submit {
+            try {
+                val dirs=Recovery.list(storageRoot(),path).folders.sorted()
+                ui {
+                    if(!granted())return@ui
+                    val options=listOf("Use this folder")+(if(path.isNotEmpty())listOf("Up one level") else emptyList())+dirs.map{it.substringAfterLast('/')}
+                    AlertDialog.Builder(this).setTitle(if(path.isEmpty())"Internal storage" else "/"+path)
+                        .setItems(options.toTypedArray()){_,i->
+                            if(i==0)setScope(path)
+                            else if(path.isNotEmpty()&&i==1)pickScope(path.substringBeforeLast('/',""))
+                            else pickScope(dirs[i-(if(path.isEmpty())1 else 2)])
+                        }.show()
+                }
+            }catch(e:Exception){update("Folder unavailable: "+e.message)}
+        }
+    }
+    private fun setScope(path:String) {
+        searchScope=Recovery.SearchScope(path,searchScope.recursive)
+        if(query.text.isNotBlank())find() else render()
+    }
+    private fun orderedHits()=searchSort.sorted(localHits){it.item}
+    private fun chooseSort() {
+        val options=Recovery.SortOrder.entries.toTypedArray()
+        AlertDialog.Builder(this).setTitle("Sort results")
+            .setSingleChoiceItems(options.map{it.label}.toTypedArray(),options.indexOf(searchSort)){dialog,i->
+                searchSort=options[i];dialog.dismiss();render()
+            }.setNegativeButton("Cancel",null).show()
+    }
     private fun searchPage() {
+        row("Location: "+(if(searchScope.folder.isEmpty())"Storage" else searchScope.folder.substringAfterLast('/')) to {chooseScope()},
+            (if(searchScope.recursive)"Subfolders: on" else "Subfolders: off") to {
+                searchScope=searchScope.copy(recursive=!searchScope.recursive)
+                if(query.text.isNotBlank())find() else render()
+            })
+        section(scopeLabel(searchScope))
+        row("Sort: "+searchSort.label to {chooseSort()},"Select shown" to {
+            orderedHits().take(limit).forEach{selected[it.item.path]=it.item};render(false)
+        })
         row("AI group results" to {group()},"Live search" to {find(true)},primary=true)
         if(searchTerm.isEmpty()) {message("Search by name or content","Wildcards: *.zip, report-??.pdf, Download/**/*.apk. * matches any number of characters; ? matches one. ** crosses folders. Plain text also searches indexed contents.");return}
-        section("Results for "+searchTerm,searchDetail)
+        section("Results for "+searchTerm,scopeLabel(resultScope)+"\n"+searchDetail)
         if(localHits.isEmpty())message(if(searching)"Searching…" else "No matching files",if(searching)"Results appear as they are found." else "Try another pattern, or index more content for meaning-based search.")
-        localHits.take(limit).forEach{fileRow(it.item,it.evidence,it.part)}
+        orderedHits().take(limit).forEach{fileRow(it.item,it.evidence,it.part)}
         if(localHits.size>limit)row("Show more" to {limit+=80;render(false)})
     }
     private fun groupsPage() {
@@ -545,6 +597,9 @@ class RecoveryActivity:Activity() {
         (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(query.windowToken,0)
         searchJob?.cancel(true)
         val generation=++searchGeneration
+        if(page=="Files")searchScope=Recovery.SearchScope(folder,true)
+        val scope=searchScope
+        resultScope=scope
         val cached=if(forceLive)null else snapshot
         val pattern=Recovery.NamePattern(term)
         page="Search";searchTerm=term;localHits=emptyList();searchDetail="Searching…";limit=80;searching=true;render()
@@ -557,7 +612,7 @@ class RecoveryActivity:Activity() {
                     var count=0L;var stale=0
                     for(item in cached.items) {
                         if(Thread.currentThread().isInterrupted)throw InterruptedException()
-                        if(pattern.matches(item.path)) {
+                        if(scope.includes(item.path)&&pattern.matches(scope.relative(item.path))) {
                             count++
                             if(accumulated.size<5000){
                                 if(Recovery.unchanged(item))accumulated[item.path]=Match(item) else stale++
@@ -566,7 +621,7 @@ class RecoveryActivity:Activity() {
                     }
                     nameDetail=count.toString()+" snapshot name matches"+(if(stale>0)" · "+stale+" changed" else "")+" · Live search includes new files"
                 } else {
-                    val result=Recovery.searchNames(storageRoot(),term){batch,count,visited,skipped->
+                    val result=Recovery.searchNames(storageRoot(),term,startPath=scope.folder,recursive=scope.recursive){batch,count,visited,skipped->
                         if(Thread.currentThread().isInterrupted)throw InterruptedException()
                         batch.forEach{accumulated[it.path]=Match(it)}
                         val visible=accumulated.values.toList()
@@ -576,7 +631,7 @@ class RecoveryActivity:Activity() {
                                 localHits=visible
                                 searchDetail=count.toString()+" matches · "+visited+" files checked · "+skipped+" skipped · searching"
                                 status.text=searchDetail
-                                if(page=="Search" && (previous==0||previous<limit&&visible.size>previous))render(false)
+                                if(page=="Search" && visible.size!=previous && (previous<limit||searchSort!=Recovery.SortOrder.RELEVANCE))render(false)
                             }
                         }
                     }
@@ -592,7 +647,7 @@ class RecoveryActivity:Activity() {
                 var contentDetail=""
                 if(!pattern.wildcard) {
                     try {
-                        val indexed=searchIndex.sharedSearch(storageRoot(),term,80)
+                        val indexed=searchIndex.sharedSearch(storageRoot(),term,80,scope)
                         val ranked=linkedMapOf<String,Match>()
                         val base=storageRoot().canonicalFile
                         for(hit in indexed.first) {
@@ -632,7 +687,7 @@ class RecoveryActivity:Activity() {
         val explicit=selected.values.toList()
         val targetFolder=folder
         val s=snapshot
-        val searchResults=if(term==searchTerm)localHits.map{it.item} else emptyList()
+        val searchResults=if(term==searchTerm)orderedHits().map{it.item} else emptyList()
         if(explicit.isEmpty()&&!folderScope&&term.isNotEmpty()&&(searching||term!=searchTerm)){
             if(!searching)find()
             else status.text="Finish or stop the search before grouping."

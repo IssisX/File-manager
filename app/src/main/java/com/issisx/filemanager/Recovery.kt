@@ -50,7 +50,7 @@ object Recovery {
         }
         return Directory(folders,files,skipped)
     }
-    private fun walk(root:File, startPath:String="", onDirectory:(String)->Unit={}, onFile:(Item)->Unit,
+    private fun walk(root:File, startPath:String="", recursive:Boolean=true, onDirectory:(String)->Unit={}, onFile:(Item)->Unit,
         progress:(Long,Long)->Unit={_,_->}):Pair<Long,Long> {
         val base=root.canonicalFile
         val initial=File(base,startPath)
@@ -69,7 +69,7 @@ object Recovery {
                 if(protected(relative)){skipped++;continue}
                 try {
                     val a=attrs(file)
-                    if(a.isDirectory){onDirectory(relative);pending.add(file to relative)}
+                    if(a.isDirectory){onDirectory(relative);if(recursive)pending.add(file to relative)}
                     else if(a.isRegularFile){onFile(item(file,relative,a));visited++}
                     else skipped++
                 } catch(e:java.io.IOException){skipped++} catch(e:SecurityException){skipped++}
@@ -88,6 +88,41 @@ object Recovery {
         val (_,skipped)=walk(canonical,onDirectory={directories.add(it)},onFile={items.add(it)},
             progress={count,_->progress("Storage analysis · "+count+" files")})
         return Snapshot(canonical,items,skipped,(System.nanoTime()-start)/1_000_000,directories)
+    }
+    data class SearchScope(val folder:String="",val recursive:Boolean=true) {
+        fun includes(path:String):Boolean {
+            val relative=if(folder.isEmpty())path else {
+                if(!path.startsWith(folder+"/"))return false
+                path.substring(folder.length+1)
+            }
+            return relative.isNotEmpty() && (recursive || !relative.contains('/'))
+        }
+        fun relative(path:String):String = if(folder.isEmpty())path else path.substring(folder.length+1)
+    }
+    enum class SortOrder(val label:String) {
+        RELEVANCE("Relevance / discovery"),
+        NAME_ASC("Name A–Z"), NAME_DESC("Name Z–A"),
+        SIZE_DESC("Largest first"), SIZE_ASC("Smallest first"),
+        DATE_DESC("Newest first"), DATE_ASC("Oldest first"),
+        TYPE_ASC("File type"), PATH_ASC("Folder path");
+        fun <T> sorted(values:List<T>,item:(T)->Item):List<T> {
+            if(this==RELEVANCE)return values.toList()
+            val name=compareBy<T>{item(it).file.name.lowercase(Locale.ROOT)}
+            val path=compareBy<T>{item(it).path.lowercase(Locale.ROOT)}
+            val tie=name.then(path).thenBy{item(it).path}
+            val order=when(this) {
+                NAME_ASC->tie
+                NAME_DESC->name.reversed().then(path).thenBy{item(it).path}
+                SIZE_DESC->compareByDescending<T>{item(it).bytes}.then(tie)
+                SIZE_ASC->compareBy<T>{item(it).bytes}.then(tie)
+                DATE_DESC->compareByDescending<T>{item(it).modified}.then(tie)
+                DATE_ASC->compareBy<T>{item(it).modified}.then(tie)
+                TYPE_ASC->compareBy<T>{item(it).file.extension.lowercase(Locale.ROOT)}.then(tie)
+                PATH_ASC->path.thenBy{item(it).path}
+                RELEVANCE->tie
+            }
+            return values.sortedWith(order)
+        }
     }
     /** Case-insensitive shell-style globs. Slash selects relative-path matching. */
     class NamePattern(val expression:String) {
@@ -119,7 +154,7 @@ object Recovery {
         }
     }
     /** Streams first results and reports exact match count, retaining only a bounded display set. */
-    fun searchNames(root:File,expression:String,limit:Int=5000,startPath:String="",
+    fun searchNames(root:File,expression:String,limit:Int=5000,startPath:String="",recursive:Boolean=true,
         progress:(List<Item>,Long,Long,Long)->Unit={_,_,_,_->}):NameSearch {
         require(expression.isNotBlank() && expression.length<=512 && limit>0){"Invalid search pattern"}
         val start=System.nanoTime()
@@ -127,8 +162,9 @@ object Recovery {
         val items=mutableListOf<Item>()
         val batch=mutableListOf<Item>()
         var matched=0L
-        val (visited,skipped)=walk(root,startPath,onFile={f->
-            if(pattern.matches(f.path)){
+        val scope=SearchScope(startPath,recursive)
+        val (visited,skipped)=walk(root,startPath,recursive,onFile={f->
+            if(pattern.matches(scope.relative(f.path))){
                 matched++
                 if(items.size<limit){items.add(f);batch.add(f)}
             }

@@ -22,3 +22,6 @@ The shared-storage census is a read-only snapshot. Index entries are stored in S
 ## Device check
 
 Install APK, grant permission, scan, compare filesystem totals with Android Settings, browse folders, open real files, index a batch, and test content-only paraphrases. In diagnostics select known-answer files and compare ranks and elapsed times. Add the API key in the app, approve a small AI request, inspect returned group membership and token usage. Verify share handoff without assuming Drive upload success. Test folded/unfolded UI, cancellation, permission revocation and app restart.
+
+### Scoped search and sorting
+Search from Files targets the open folder, including subfolders by default. Search has a location picker and subfolder toggle; wildcard paths are relative to the selected folder. Both name matching and indexed content are constrained to the scope. Sorting applies to all retained candidates before display pagination (not to matches beyond the 5,000 name-result cap). Select shown selects the currently displayed rows. AI grouping uses the current search order, subject to its existing 80-file request cap.
