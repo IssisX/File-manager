@@ -39,9 +39,13 @@ jobs:
           set -eu
           test -e /dev/kvm
           sudo chmod 666 /dev/kvm
-          sdkmanager "system-images;android-35;google_apis;x86_64"
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?Android SDK root unavailable}}"
+          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager -print | sort -V | tail -n 1)"
+          test -x "$SDKMANAGER" || { echo "Android command-line tools missing under $SDK_ROOT"; exit 1; }
+          export PATH="$(dirname "$SDKMANAGER"):$SDK_ROOT/platform-tools:$SDK_ROOT/emulator:$PATH"
+          sdkmanager --sdk_root="$SDK_ROOT" "platform-tools" "emulator" "system-images;android-35;google_apis;x86_64"
           echo no | avdmanager create avd --force -n fm-review -k "system-images;android-35;google_apis;x86_64"
-          nohup "$ANDROID_HOME/emulator/emulator" -avd fm-review -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -accel on -memory 4096 > review/emulator.log 2>&1 &
+          nohup "$SDK_ROOT/emulator/emulator" -avd fm-review -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -accel on -memory 4096 > review/emulator.log 2>&1 &
           adb wait-for-device
           for i in $(seq 1 120); do
             if [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; then break; fi
