@@ -135,14 +135,17 @@ class RecoveryActivity:Activity() {
     private var uiReady=false
     private var draftQuery=""
     private var resumeScan=false
-    private val bg=Color.rgb(17,19,23)
-    private val surface=Color.rgb(23,26,31)
-    private val raised=Color.rgb(32,37,44)
-    private val line=Color.rgb(43,48,56)
-    private val ink=Color.rgb(229,233,239)
-    private val muted=Color.rgb(157,165,177)
-    private val accent=Color.rgb(151,181,220)
-    private val darkInk=Color.rgb(20,28,40)
+    private val bg=Color.rgb(16,18,22)
+    private val surface=Color.rgb(24,27,32)
+    private val raised=Color.rgb(33,38,45)
+    private val line=Color.rgb(48,54,62)
+    private val ink=Color.rgb(239,241,245)
+    private val muted=Color.rgb(163,172,185)
+    private val accent=Color.rgb(237,189,112)
+    private val darkInk=Color.rgb(32,24,15)
+    private val danger=Color.rgb(246,151,145)
+    private val folderTint=Color.rgb(225,178,106)
+    private val fileTint=Color.rgb(160,188,215)
 
     private data class Match(val item:Recovery.Item,val evidence:String="",val part:String="",val semantic:Boolean=false)
     private data class ReviewGroup(val name:String,val reason:String,val members:List<Recovery.Item>,val ai:Boolean=false,val cleanup:Boolean=false)
@@ -160,10 +163,10 @@ class RecoveryActivity:Activity() {
             v.setPadding(sys.left,sys.top,sys.right,maxOf(sys.bottom,ime.bottom))
             insets
         }
-        val header=horizontal().apply { setPadding(dp(14),0,dp(8),0); gravity=Gravity.CENTER_VERTICAL }
+        val header=horizontal().apply { setPadding(dp(16),dp(4),dp(12),dp(4)); gravity=Gravity.CENTER_VERTICAL;setBackgroundColor(surface) }
         backButton=button("‹",false){onBackPressed()}.apply{contentDescription="Back"}
         header.addView(backButton,LinearLayout.LayoutParams(dp(44),dp(44)))
-        title=label("Storage",18,ink,true).apply{maxLines=1;ellipsize=TextUtils.TruncateAt.END}
+        title=label("Storage",22,ink,true).apply{maxLines=1;ellipsize=TextUtils.TruncateAt.END}
         header.addView(title,LinearLayout.LayoutParams(0,dp(48),1f))
         title.gravity=Gravity.CENTER_VERTICAL
         viewButton=button(if(gridMode)"List" else "Grid",false){toggleFileView()}
@@ -171,17 +174,18 @@ class RecoveryActivity:Activity() {
         header.addView(viewButton,LinearLayout.LayoutParams(dp(64),dp(44)).apply{marginEnd=dp(4)})
         header.addView(button("Settings",false){ preferences() })
         root.addView(header)
-        searchBar=horizontal().apply { setPadding(dp(12),0,dp(12),dp(4)); gravity=Gravity.CENTER_VERTICAL }
+        searchBar=horizontal().apply { setPadding(dp(12),dp(5),dp(12),dp(8)); gravity=Gravity.CENTER_VERTICAL;setBackgroundColor(surface) }
         query=EditText(this).apply {
             hint="Search files  ·  *.zip"
             setHintTextColor(muted); setTextColor(ink); textSize=14f
             setSingleLine(true); imeOptions=EditorInfo.IME_ACTION_SEARCH
-            background=round(surface,5,line); setPadding(dp(10),dp(6),dp(10),dp(6))
+            background=round(raised,12,line); setPadding(dp(14),dp(6),dp(12),dp(6))
             setOnEditorActionListener { _,action,_ -> if(action==EditorInfo.IME_ACTION_SEARCH) { find(); true } else false }
         }
         searchBar.addView(query,LinearLayout.LayoutParams(0,dp(44),1f))
-        searchBar.addView(button("Find",false){ find() },LinearLayout.LayoutParams(-2,dp(44)).apply{marginStart=dp(6)})
+        searchBar.addView(button("Find",true){ find() },LinearLayout.LayoutParams(-2,dp(44)).apply{marginStart=dp(6)})
         root.addView(searchBar)
+        root.addView(View(this).apply{setBackgroundColor(line)},LinearLayout.LayoutParams(-1,dp(1)))
         val statusRow=horizontal().apply { gravity=Gravity.CENTER_VERTICAL; setPadding(dp(16),0,dp(12),dp(4)) }
         status=label("",11,muted)
         status.maxLines=2
@@ -248,14 +252,18 @@ class RecoveryActivity:Activity() {
         selectionLabel=label("",12,ink,true).apply{maxLines=2}
         selectionBar.addView(selectionLabel,LinearLayout.LayoutParams(0,-2,1f))
         selectionBar.addView(button("×",false){selected.clear();render(false)}.apply{contentDescription="Clear selection"},LinearLayout.LayoutParams(dp(44),dp(44)))
-        selectionBar.addView(button("Delete",false){ confirmMutation(selected.values.toList(),null) })
+        selectionBar.addView(button("Delete",false){ confirmMutation(selected.values.toList(),null) }.apply{setTextColor(danger);background=round(surface,9,line)})
         selectionBar.addView(button("More ▾",false){ selectionActions() })
         root.addView(selectionBar)
-        val nav=horizontal().apply { setPadding(dp(4),0,dp(4),0); setBackgroundColor(surface) }
+        root.addView(View(this).apply{setBackgroundColor(line)},LinearLayout.LayoutParams(-1,dp(1)))
+        val nav=horizontal().apply { setPadding(dp(10),dp(5),dp(10),dp(5)); setBackgroundColor(surface) }
         for(name in listOf("Files","Home")) {
             val b=button(if(name=="Home")"Storage" else name,false){ switch(name) }
             tabs[name]=b
-            nav.addView(b,LinearLayout.LayoutParams(0,dp(48),1f))
+            val icon=if(name=="Home")R.drawable.ic_storage_outline else R.drawable.ic_folder_outline
+            b.setCompoundDrawablesWithIntrinsicBounds(icon,0,0,0)
+            b.compoundDrawablePadding=dp(7);b.setPadding(dp(16),0,dp(12),0)
+            nav.addView(b,LinearLayout.LayoutParams(0,dp(48),1f).apply{if(name=="Home")marginStart=dp(8)})
         }
         root.addView(nav)
         root.requestApplyInsets()
@@ -355,9 +363,9 @@ class RecoveryActivity:Activity() {
     private fun button(text:String,primary:Boolean=false,action:()->Unit)=Button(this).apply {
         this.text=text; isAllCaps=false; textSize=13f; minHeight=dp(44); minimumHeight=dp(44)
         minWidth=0; minimumWidth=0; setPadding(dp(10),0,dp(10),0)
-        background=round(if(primary)raised else surface,4,if(primary)accent else line)
+        background=android.graphics.drawable.RippleDrawable(ColorStateList.valueOf(0x20ffffff),round(if(primary)accent else surface,9,if(primary)null else line),null)
         backgroundTintList=null
-        setTextColor(if(primary)accent else ink)
+        setTextColor(if(primary)darkInk else ink)
         setOnClickListener{action()}
     }
     private fun row(vararg actions:Pair<String,()->Unit>,primary:Boolean=false) {
@@ -369,12 +377,12 @@ class RecoveryActivity:Activity() {
         content.addView(bar,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=dp(5)})
     }
     private fun card():LinearLayout {
-        val card=vertical().apply{background=round(surface,5,line);setPadding(dp(12),dp(8),dp(12),dp(8))}
+        val card=vertical().apply{background=round(surface,12,line);setPadding(dp(14),dp(12),dp(14),dp(12))}
         content.addView(card,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=dp(8)})
         return card
     }
     private fun section(name:String,description:String?=null) {
-        content.addView(label(name,13,ink,true).apply{setPadding(dp(2),dp(7),0,dp(5))})
+        content.addView(label(name,14,ink,true).apply{setPadding(dp(3),dp(12),0,dp(6))})
         if(description!=null)content.addView(label(description,12,muted).apply{setPadding(dp(2),0,0,dp(8))})
     }
     private fun message(name:String,description:String) {
@@ -512,7 +520,7 @@ class RecoveryActivity:Activity() {
         // the group; the hint still names what the box means here.
         searchBar.visibility=if(openedGroup==null)View.VISIBLE else View.GONE
         query.hint=if(page=="Files"&&folder.isNotEmpty())"Search "+folder.substringAfterLast('/') else if(page=="Groups")"Describe files to organize" else "Search files · *.zip"
-        tabs.forEach{(name,b)->val active=if(name=="Files")page in setOf("Files","Search") else page !in setOf("Files","Search"); b.background=round(if(active)raised else surface,0);b.setTextColor(if(active)accent else muted);b.setTypeface(b.typeface,if(active)Typeface.BOLD else Typeface.NORMAL)}
+        tabs.forEach{(name,b)->val active=if(name=="Files")page in setOf("Files","Search") else page !in setOf("Files","Search"); b.background=round(if(active)raised else surface,12,if(active)line else null);b.setTextColor(if(active)accent else muted);b.compoundDrawableTintList=ColorStateList.valueOf(if(active)accent else muted);b.setTypeface(b.typeface,if(active)Typeface.BOLD else Typeface.NORMAL)}
         selectionBar.visibility=if(selected.isEmpty())View.GONE else View.VISIBLE
         selectionLabel.text=selected.size.toString()+" selected · "+bytes(selected.values.sumOf{it.bytes})
         refreshWork()
@@ -564,55 +572,87 @@ class RecoveryActivity:Activity() {
         }
     }
     private fun home() {
-        section("Internal storage")
+        val hero=card()
+        hero.background=GradientDrawable(GradientDrawable.Orientation.TL_BR,intArrayOf(raised,surface)).apply{
+            cornerRadius=dp(16).toFloat();setStroke(dp(1),line)
+        }
+        hero.setPadding(dp(18),dp(16),dp(18),dp(16))
+        val heading=horizontal().apply{gravity=Gravity.CENTER_VERTICAL}
+        heading.addView(fileIcon(R.drawable.ic_storage_outline).apply{setColorFilter(accent)},LinearLayout.LayoutParams(dp(20),dp(20)).apply{marginEnd=dp(8)})
+        heading.addView(label("Internal storage",13,muted,true))
+        hero.addView(heading)
         try {
             val fs=StatFs(storageRoot().absolutePath)
             val total=fs.totalBytes;val free=fs.availableBytes;val used=(total-free).coerceAtLeast(0)
-            content.addView(label(bytes(free)+" free",28,ink,true))
-            content.addView(label(bytes(used)+" of "+bytes(total)+" used",13,muted))
+            val fraction=if(total>0)(used.toDouble()/total).coerceIn(0.0,1.0) else 0.0
+            hero.addView(label(bytes(free)+" free",32,ink,true).apply{setPadding(0,dp(9),0,dp(2))})
+            val usage=horizontal()
+            usage.addView(label(bytes(used)+" of "+bytes(total)+" used",12,muted),LinearLayout.LayoutParams(0,-2,1f))
+            usage.addView(label((fraction*100).toInt().toString()+"%",13,accent,true))
+            hero.addView(usage)
             val bar=ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply{
-                max=1000;progress=if(total>0)(used.toDouble()/total*1000).toInt() else 0
+                max=1000;progress=(fraction*1000).toInt()
                 progressTintList=ColorStateList.valueOf(accent);progressBackgroundTintList=ColorStateList.valueOf(line)
             }
-            content.addView(bar,LinearLayout.LayoutParams(-1,dp(8)).apply{topMargin=dp(10);bottomMargin=dp(6)})
-            content.addView(label("Device usage includes apps and protected data.",11,muted))
-        }catch(e:Exception){content.addView(label("Storage totals unavailable",14,muted))}
+            hero.addView(bar,LinearLayout.LayoutParams(-1,dp(10)).apply{topMargin=dp(12);bottomMargin=dp(10)})
+            hero.addView(label("Device usage includes apps and protected data.",11,muted))
+        }catch(e:Exception){hero.addView(label("Storage totals unavailable",14,muted))}
         if(!granted()){
             row("Allow file access" to {allowed()},primary=true)
             return
         }
         val s=catalogSummary
         section("Recover storage")
-        // Payoff inline from data already loaded; blank until it is.
-        recoveryRow("Largest files","Review files by size",
-            if(largestItems.isEmpty())"" else bytes(largestItems.sumOf{it.bytes})+" in largest "+largestItems.size){switch("Largest")}
-        recoveryRow("Exact duplicates","Compare contents; keep needed copies",
+        val recovery=vertical().apply{background=round(surface,14,line);setPadding(dp(10),dp(3),dp(10),dp(3))}
+        content.addView(recovery,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=dp(5)})
+        recoveryRow(recovery,R.drawable.ic_file_outline,"Largest files","Review files by size",
+            if(largestItems.isEmpty())"" else bytes(largestItems.sumOf{it.bytes})+" in "+largestItems.size){switch("Largest")}
+        recoveryRow(recovery,R.drawable.ic_copies_outline,"Exact duplicates","Compare contents; keep needed copies",
             duplicates?.let{bytes(it.groups.sumOf{g->g.potentialBytes})+" possible"} ?: ""){
             if(!busy)scanCopies() else status.text="Finish or stop the active task first"
         }
-        recoveryRow("Cleanup","Ranked review opportunities",
+        recoveryRow(recovery,R.drawable.ic_cleanup_outline,"Cleanup","Ranked review opportunities",
             if(cleanupGroups.isEmpty())"" else bytes(cleanupGroups.sumOf{g->g.members.sumOf{it.bytes}})+" to review"){analyzeCleanup()}
-        recoveryRow("AI groups","Claude-assisted organization",
+        recoveryRow(recovery,R.drawable.ic_ai_outline,"AI groups","Claude-assisted organization",
             if(aiGroups.isEmpty())"" else aiGroups.size.toString()+" groups"){switch("Groups")}
         val readyReceipts=receipts.count{it.verified&&!it.removed}
-        recoveryRow("Drive transfers","Resume uploads and review verified copies",
-            if(readyReceipts==0)"" else readyReceipts.toString()+" verified"){showDriveReceipts()}
+        recoveryRow(recovery,R.drawable.ic_cloud_outline,"Drive transfers","Resume uploads and review verified copies",
+            if(readyReceipts==0)"" else readyReceipts.toString()+" verified",last=true){showDriveReceipts()}
         section("Largest folders",if(s==null)"Loading catalog…" else s.count.toString()+" files cataloged · "+bytes(s.bytes)+" logical size")
-        homeFolders.take(5).forEach{folderRow(it.path)}
-        if(s!=null)content.addView(label(s.pending.toString()+" pending directories · "+s.skipped+" skipped · "+s.provisional+" provisional",11,muted))
+        val foldersCard=vertical().apply{background=round(surface,14,line);setPadding(dp(10),dp(4),dp(10),dp(4))}
+        content.addView(foldersCard)
+        val largest=homeFolders.firstOrNull()?.bytes ?: 0L
+        homeFolders.take(5).forEach{total->
+            folderRow(total.path,foldersCard)
+            if(largest>0){
+                val meter=ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply{
+                    max=1000;progress=(total.bytes.toDouble()/largest*1000).toInt().coerceIn(0,1000)
+                    progressTintList=ColorStateList.valueOf(folderTint);progressBackgroundTintList=ColorStateList.valueOf(raised)
+                    contentDescription="Relative cataloged folder size"
+                }
+                foldersCard.addView(meter,LinearLayout.LayoutParams(-1,dp(4)).apply{marginStart=dp(46);marginEnd=dp(14);bottomMargin=dp(8)})
+            }
+        }
+        if(s!=null)content.addView(label(s.pending.toString()+" pending directories · "+s.skipped+" skipped · "+s.provisional+" provisional",11,muted).apply{setPadding(dp(3),dp(8),0,dp(6))})
         row((if(analyzing)"Discovering files…" else "Refresh storage catalog") to {scan()})
     }
-    private fun recoveryRow(name:String,description:String,value:String,action:()->Unit){
-        val body=fileLine()
-        val r=horizontal().apply{gravity=Gravity.CENTER_VERTICAL;minimumHeight=dp(50);setPadding(dp(4),dp(4),dp(4),dp(4))}
+    private fun recoveryRow(parent:LinearLayout,icon:Int,name:String,description:String,value:String,last:Boolean=false,action:()->Unit){
+        val r=horizontal().apply{gravity=Gravity.CENTER_VERTICAL;minimumHeight=dp(59);setPadding(dp(3),dp(7),dp(3),dp(7))}
+        r.background=android.graphics.drawable.RippleDrawable(ColorStateList.valueOf(0x16ffffff),null,round(Color.WHITE,8))
+        r.addView(iconBadge(icon,accent,36),LinearLayout.LayoutParams(dp(36),dp(36)).apply{marginEnd=dp(10)})
         val details=vertical()
         details.addView(label(name,14,ink,true))
-        details.addView(label(description,11,muted))
+        details.addView(label(description,11,muted).apply{maxLines=2})
         r.addView(details,LinearLayout.LayoutParams(0,-2,1f))
-        if(value.isNotBlank())r.addView(label(value,11,muted),LinearLayout.LayoutParams(-2,-2).apply{marginEnd=dp(6)})
-        r.addView(label("›",18,muted))
-        body.addView(r)
-        body.setOnClickListener{action()}
+        if(value.isNotBlank())r.addView(label(value,11,accent,true).apply{maxLines=2;gravity=Gravity.END},LinearLayout.LayoutParams(dp(80),-2).apply{marginEnd=dp(6)})
+        r.addView(label("›",20,muted))
+        parent.addView(r,LinearLayout.LayoutParams(-1,-2))
+        if(!last)parent.addView(View(this).apply{setBackgroundColor(line)},LinearLayout.LayoutParams(-1,dp(1)).apply{marginStart=dp(49)})
+        r.setOnClickListener{action()}
+    }
+    private fun iconBadge(res:Int,tint:Int,size:Int):ImageView=fileIcon(res).apply{
+        setColorFilter(tint);background=round(raised,9)
+        val inset=dp(if(size>=42)10 else 7);setPadding(inset,inset,inset,inset)
     }
 
     private fun publishFileEntries(){
@@ -656,7 +696,7 @@ class RecoveryActivity:Activity() {
         }
         if(check!=null)top.addView(check,LinearLayout.LayoutParams(dp(40),dp(44)))
         tile.addView(top,LinearLayout.LayoutParams(-1,dp(44)))
-        tile.addView(fileIcon(if(folderEntry)R.drawable.ic_folder_outline else R.drawable.ic_file_outline),LinearLayout.LayoutParams(dp(42),dp(42)))
+        tile.addView(iconBadge(if(folderEntry)R.drawable.ic_folder_outline else R.drawable.ic_file_outline,if(folderEntry)folderTint else fileTint,50),LinearLayout.LayoutParams(dp(50),dp(50)))
         tile.addView(label(path.substringAfterLast('/'),13,ink,true).apply{
             maxLines=2;ellipsize=TextUtils.TruncateAt.END;gravity=Gravity.CENTER
         },LinearLayout.LayoutParams(-1,dp(38)))
@@ -676,14 +716,16 @@ class RecoveryActivity:Activity() {
     private fun folderRow(path:String,parent:LinearLayout=content) {
         val c=fileLine(parent)
         val r=horizontal().apply{gravity=Gravity.CENTER_VERTICAL;minimumHeight=dp(46)}
-        r.addView(fileIcon(R.drawable.ic_folder_outline),LinearLayout.LayoutParams(dp(28),dp(24)).apply{marginEnd=dp(8)})
+        r.addView(iconBadge(R.drawable.ic_folder_outline,folderTint,34),LinearLayout.LayoutParams(dp(34),dp(34)).apply{marginEnd=dp(10)})
         val details=vertical()
         details.addView(label(path.substringAfterLast('/'),14,ink).apply{maxLines=1;ellipsize=TextUtils.TruncateAt.END})
         val total=if(page=="Home")homeFolders.firstOrNull{it.path==path} else browseFolders[path]
-        if(total!=null)details.addView(label(total.count.toString()+" cataloged · "+bytes(total.bytes),11,muted))
+        if(total!=null)details.addView(label(total.count.toString()+" cataloged",11,muted))
         else details.addView(label("Size not yet cataloged",11,muted))
 
-        r.addView(details,LinearLayout.LayoutParams(0,-2,1f));r.addView(label("›",18,muted))
+        r.addView(details,LinearLayout.LayoutParams(0,-2,1f))
+        if(total!=null)r.addView(label(bytes(total.bytes),12,ink,true),LinearLayout.LayoutParams(-2,-2).apply{marginEnd=dp(10)})
+        r.addView(label("›",18,muted))
         c.addView(r)
         c.setOnClickListener{folder=path;page="Files";openedGroup=null;groupParent=null;limit=80;render()}
     }
@@ -699,24 +741,26 @@ class RecoveryActivity:Activity() {
     private fun fileRow(item:Recovery.Item,evidence:String="",part:String="",showPath:Boolean=true,semantic:Boolean=false,parent:LinearLayout=content) {
         val c=fileLine(parent)
         val r=horizontal().apply{gravity=Gravity.CENTER_VERTICAL;minimumHeight=dp(48)}
+        r.background=round(if(selected.containsKey(item.path))raised else bg,8)
         val checkbox=CheckBox(this).apply {
             buttonTintList=ColorStateList.valueOf(accent)
             isChecked=selected.containsKey(item.path)
             contentDescription="Select "+item.file.name
             setOnCheckedChangeListener{_,checked->
                 if(checked)selected[item.path]=item else selected.remove(item.path)
+                r.background=round(if(checked)raised else bg,8)
                 selectionBar.visibility=if(selected.isEmpty())View.GONE else View.VISIBLE
                 selectionLabel.text=selected.size.toString()+" selected · "+bytes(selected.values.sumOf{it.bytes})
             }
         }
         r.addView(checkbox,LinearLayout.LayoutParams(dp(44),dp(48)))
-        r.addView(fileIcon(R.drawable.ic_file_outline),LinearLayout.LayoutParams(dp(24),dp(24)).apply{marginEnd=dp(6)})
+        r.addView(iconBadge(R.drawable.ic_file_outline,fileTint,32),LinearLayout.LayoutParams(dp(32),dp(32)).apply{marginEnd=dp(8)})
         val details=vertical()
         details.addView(label(item.file.name,14,ink).apply{maxLines=2;ellipsize=TextUtils.TruncateAt.END})
         if(showPath)details.addView(label(item.path.substringBeforeLast('/',"Internal storage"),11,muted).apply{maxLines=1;ellipsize=TextUtils.TruncateAt.MIDDLE})
         r.addView(details,LinearLayout.LayoutParams(0,-2,1f))
-        r.addView(label(bytes(item.bytes),11,muted).apply{gravity=Gravity.END},LinearLayout.LayoutParams(-2,-2).apply{marginStart=dp(8)})
-        r.setOnClickListener{open(item)};r.isClickable=true
+        r.addView(label(bytes(item.bytes),12,ink,true).apply{gravity=Gravity.END},LinearLayout.LayoutParams(-2,-2).apply{marginStart=dp(8)})
+        r.setOnClickListener{if(selected.isNotEmpty())checkbox.isChecked=!checkbox.isChecked else open(item)};r.isClickable=true
         r.setOnLongClickListener{checkbox.isChecked=!checkbox.isChecked;true}
         c.addView(r)
         if(evidence.isNotBlank()) {
@@ -933,7 +977,7 @@ class RecoveryActivity:Activity() {
     }
     private fun groupCard(g:ReviewGroup) {
         val c=card()
-        c.addView(label(g.name,17,ink,true))
+        c.addView(label(g.name,16,ink,true))
         if(g.ai)c.addView(label("✧ Claude · suggested group",11,muted))
         c.addView(label(g.members.size.toString()+" files · "+bytes(g.members.sumOf{it.bytes}),13,accent,true))
         c.addView(label(g.reason,13,muted).apply{setPadding(0,dp(5),0,dp(6))})

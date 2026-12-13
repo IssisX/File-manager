@@ -85,10 +85,14 @@ def run(pkg, baseline, mode, width, height, fixture):
     sh("wm","density","480")
     sh("appops","set","--uid",pkg,"MANAGE_EXTERNAL_STORAGE","allow")
     sh("am","start","-W","-n",pkg+"/com.issisx.filemanager.RecoveryActivity")
+    if not baseline:
+        wait(lambda t:find(t,"Internal storage"),"storage hero")
+        capture(mode+"-storage")
     click("Files")
     click("Download")
     click(fixture)
     wait(lambda t:all(find(t,n) is not None for n in NAMES),"folder fixture")
+    if not baseline:capture(mode+"-files")
     if baseline:
         click("Name ▾")
         wait(lambda t:order(t,list(reversed(NAMES))),"baseline folder largest first")
