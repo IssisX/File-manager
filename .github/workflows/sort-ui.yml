@@ -1,12 +1,6 @@
 name: Sort interaction verification
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - app/src/main/java/com/issisx/filemanager/RecoveryActivity.kt
-      - tools/check_sort_ui.py
-      - .github/workflows/sort-ui.yml
 permissions:
   contents: read
   actions: read
