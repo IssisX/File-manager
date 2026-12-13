@@ -1918,12 +1918,17 @@ class RecoveryActivity:Activity() {
     private fun beginDocumentCreateFlow(items:List<Recovery.Item>,extraNotes:List<String>){
         if(DriveTransferService.isRunning()){status.text="A transfer is already running";openDrivePage();return}
         if(items.isEmpty())return
-        pendingTreeItems=emptyList();pendingCopyId=null
-        pendingPickerItems=items
-        pendingPickerUris.clear()
-        pendingPickerIndex=0
-        pendingPickerExtraNotes=extraNotes
-        launchNextDocumentCreate()
+        AlertDialog.Builder(this).setTitle("Choose per-file locations")
+            .setMessage("Choose the destination and tap Save for each file. Save creates and approves that copy; stopping selection skips the remaining files but copies destinations already approved. The provider may not expose the folder path. Originals stay on this device.")
+            .setNegativeButton("Cancel",null)
+            .setPositiveButton("Choose locations"){_,_->
+                pendingTreeItems=emptyList();pendingCopyId=null
+                pendingPickerItems=items
+                pendingPickerUris.clear()
+                pendingPickerIndex=0
+                pendingPickerExtraNotes=extraNotes
+                launchNextDocumentCreate()
+            }.show()
     }
     private fun launchNextDocumentCreate(){
         if(pendingPickerIndex>=pendingPickerItems.size){
@@ -1932,7 +1937,7 @@ class RecoveryActivity:Activity() {
             val notes=pendingPickerExtraNotes
             pendingPickerItems=emptyList();pendingPickerUris.clear();pendingPickerIndex=0
             persistPendingCopy()
-            reviewDocumentDestination(items,DocumentOffload.TargetSpec(perFileUris=uris),notes)
+            startDocumentTransferBatch(items,DocumentOffload.TargetSpec(perFileUris=uris),notes)
             return
         }
         val current=pendingPickerItems[pendingPickerIndex]
@@ -1954,8 +1959,9 @@ class RecoveryActivity:Activity() {
         try{
             startActivityForResult(intent,973)
         }catch(e:Exception){
-            pendingPickerItems=emptyList();pendingPickerUris.clear();persistPendingCopy()
-            status.text="Document picker unavailable: "+(e.message ?: e.javaClass.simpleName)
+            val reason="Document picker unavailable: "+(e.message ?: e.javaClass.simpleName)
+            cancelRemainingDocumentPicks()
+            status.text=reason
         }
     }
     private fun beginDocumentTreeFlow(items:List<Recovery.Item>,extraNotes:List<String>){
@@ -1986,33 +1992,24 @@ class RecoveryActivity:Activity() {
     }
     private fun reviewDocumentDestination(items:List<Recovery.Item>,targets:DocumentOffload.TargetSpec,extraNotes:List<String>){
         if(!mutationReady()||items.isEmpty())return
+        // Tree selection does not create target files. Confirm before creating any.
+        val tree=requireNotNull(targets.treeUri)
         runTask("Local · checking destination"){
-            val tree=targets.treeUri
-            val destination=if(tree!=null){
-                DocumentOffload.providerLabel(tree)+"\nFolder: "+(destinationName(tree)?:"Name not supplied by provider; check your picker selection")
-            }else{
-                val groups=items.groupBy{targets.perFileUris[it.path]?.let(DocumentOffload::providerLabel)?:"Unknown provider"}
-                groups.entries.joinToString("\n"){(provider,group)->provider+" · "+group.size+" file(s)"}+
-                    "\n\n"+items.take(12).joinToString("\n"){item->
-                        val name=targets.perFileUris[item.path]?.let(::destinationName)
-                        item.file.name+" → "+(name?:"Name not supplied by provider")
-                    }+(if(items.size>12)"\n…and "+(items.size-12)+" more" else "")+
-                    "\n\nThis route does not supply a folder path. Choose a folder or open Google Drive to select an explicit location."
-            }
+            val destination=DocumentOffload.providerLabel(tree)+"\nFolder: "+(destinationName(tree)?:"Name not supplied by provider; check your picker selection")
             ui{
                 val body=vertical().apply{setPadding(dp(16),dp(8),dp(16),dp(8))}
                 body.addView(label(items.size.toString()+" files · "+bytes(items.sumOf{it.bytes}),15,ink,true))
-                body.addView(label(destination,13,ink).apply{setPadding(0,dp(8),0,dp(8));setTextIsSelectable=true})
+                body.addView(label(destination,13,ink).apply{setPadding(0,dp(8),0,dp(8));setTextIsSelectable(true)})
                 val mirror=CheckBox(this).apply{text="Keep source subfolders";isChecked=targets.mirrorFolders;setTextColor(ink);buttonTintList=ColorStateList.valueOf(accent)}
-                if(tree!=null)body.addView(mirror)
+                body.addView(mirror)
                 body.addView(label("Copy only. Originals stay; provider readback is not cloud verification.",12,muted))
                 AlertDialog.Builder(this).setTitle("Confirm copy destination")
                     .setView(ScrollView(this).apply{addView(body)})
                     .setNegativeButton("Cancel",null)
                     .setNeutralButton("Change"){_,_->showTransferChoices(items,extraNotes)}
                     .setPositiveButton("Start copy"){_,_->
-                        if(tree!=null)setDriveMirrorPref(mirror.isChecked)
-                        startDocumentTransferBatch(items,targets.copy(mirrorFolders=tree!=null&&mirror.isChecked),extraNotes)
+                        setDriveMirrorPref(mirror.isChecked)
+                        startDocumentTransferBatch(items,targets.copy(mirrorFolders=mirror.isChecked),extraNotes)
                     }.show()
             }
         }
@@ -2051,14 +2048,10 @@ class RecoveryActivity:Activity() {
         val notes=pendingPickerExtraNotes
         pendingPickerItems=emptyList();pendingPickerUris.clear();pendingPickerIndex=0
         persistPendingCopy()
+        // The user approved each selected file by pressing Save. Cancelling
+        // the next picker stops future selections, not previously approved copies.
         if(pickedItems.isNotEmpty()){
-            AlertDialog.Builder(this)
-                .setTitle("Copy ${pickedItems.size} chosen file(s)?")
-                .setMessage("You picked destinations for ${pickedItems.size} file(s) before stopping selection. Local originals will be kept.")
-                .setNegativeButton("Cancel all"){_,_->status.text="Copy cancelled"}
-                .setPositiveButton("Start copy (${pickedItems.size})"){_,_->
-                    reviewDocumentDestination(pickedItems,DocumentOffload.TargetSpec(perFileUris=pickedUris),notes)
-                }.show()
+            startDocumentTransferBatch(pickedItems,DocumentOffload.TargetSpec(perFileUris=pickedUris),notes)
         }else{
             status.text="Destination selection cancelled"
         }
@@ -2413,7 +2406,7 @@ class RecoveryActivity:Activity() {
                     val body=vertical().apply{setPadding(dp(16),dp(10),dp(16),dp(6));setBackgroundColor(surface)}
                     body.addView(label(msg,13,ink))
                     val mirrorBox=CheckBox(this).apply{
-                        text="Organize under Drive folder '${DriveOffload.OFFLOAD_ROOT_FOLDER}' (mirror subfolders)"
+                        text="Mirror subfolders for new uploads"
                         isChecked=driveMirrorPref()
                         setTextColor(ink);buttonTintList=ColorStateList.valueOf(accent)
                         setPadding(0,dp(10),0,dp(4))
@@ -2424,9 +2417,11 @@ class RecoveryActivity:Activity() {
                         setTextColor(ink);buttonTintList=ColorStateList.valueOf(accent)
                         setPadding(0,dp(4),0,dp(4))
                     }
-                    val destination=label(if(mirrorBox.isChecked)"Destination: My Drive / File Manager Offloads / source subfolders" else "Destination: My Drive root",13,ink,true)
-                    mirrorBox.setOnCheckedChangeListener{_,checked->destination.text=if(checked)"Destination: My Drive / File Manager Offloads / source subfolders" else "Destination: My Drive root"}
+                    fun newDestination(mirror:Boolean)=if(mirror)"New uploads: My Drive / File Manager Offloads / source subfolders" else "New uploads: My Drive root"
+                    val destination=label(newDestination(mirrorBox.isChecked),13,ink,true)
+                    mirrorBox.setOnCheckedChangeListener{_,checked->destination.text=newDestination(checked)}
                     body.addView(destination)
+                    body.addView(label("Resumed sessions and reused verified copies keep their existing Drive location. If a session must restart, the new-upload destination applies.",12,muted))
                     body.addView(mirrorBox)
                     body.addView(moveBox)
                     AlertDialog.Builder(this).setTitle("Upload to "+account.email)
