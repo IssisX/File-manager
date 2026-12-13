@@ -431,26 +431,40 @@ class DriveOffload(
             folderCache[propValue] = existingId
             return existingId
         }
+        // Drive accepts generated IDs for folders. Retry the same identity after an ambiguous response.
+        val folderId = newId()
         val body = JSONObject()
+            .put("id", folderId)
             .put("name", name)
             .put("mimeType", FOLDER_MIME)
             .put("appProperties", JSONObject().put("fm_path", propValue))
         if (parentId != null) body.put("parents", JSONArray().put(id(parentId)))
-        val created = ok(
-            requestWithRetry(
-                url = "$API/files?fields=id",
-                method = "POST",
-                headers = mapOf("Content-Type" to "application/json; charset=UTF-8"),
-                body = body.toString().toByteArray(Charsets.UTF_8)
-            )
+        val response = requestWithRetry(
+            url = "$API/files?fields=id",
+            method = "POST",
+            headers = mapOf("Content-Type" to "application/json; charset=UTF-8"),
+            body = body.toString().toByteArray(Charsets.UTF_8),
+            acceptCodes = setOf(409)
         )
-        val createdId = id(created.getString("id"))
+        val createdId = if (response.code == 409) {
+            val existing = ok(requestWithRetry("$API/files/$folderId?fields=id,mimeType,trashed,appProperties,parents"))
+            require(existing.optString("id") == folderId &&
+                existing.optString("mimeType") == FOLDER_MIME &&
+                existing.has("trashed") && !existing.optBoolean("trashed", true) &&
+                existing.optJSONObject("appProperties")?.optString("fm_path") == propValue &&
+                (parentId == null || existing.optJSONArray("parents")?.let { parents ->
+                    (0 until parents.length()).any { parents.optString(it) == parentId }
+                } == true)) { "Drive folder retry identity could not be verified" }
+            folderId
+        } else {
+            id(ok(response).getString("id")).also { require(it == folderId) { "Unexpected Drive folder ID" } }
+        }
         folderCache[propValue] = createdId
         return createdId
     }
 
     private fun resolveDestinationFolder(itemPath: String): String {
-        var currentId = ensureFolder(OFFLOAD_ROOT_FOLDER, "__root__", null)
+        var currentId = ensureFolder(OFFLOAD_ROOT_FOLDER, "", null)
         val parentRel = itemPath.substringBeforeLast('/', "")
         if (parentRel.isEmpty()) return currentId
         var prefix = ""

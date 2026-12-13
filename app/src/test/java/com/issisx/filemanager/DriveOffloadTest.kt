@@ -326,7 +326,7 @@ class DriveOffloadTest {
 
         // Expected folder tree: root("File Manager Offloads"), "DCIM", "DCIM/Camera", "Download" = 4 folders total.
         assertEquals(4, transport.folderCount())
-        val rootFolderId = transport.folderIdByPath("__root__")!!
+        val rootFolderId = transport.folderIdByPath("")!!
         val cameraFolderId = transport.folderIdByPath("DCIM/Camera")!!
         val downloadFolderId = transport.folderIdByPath("Download")!!
 
@@ -340,6 +340,38 @@ class DriveOffloadTest {
         assertEquals(1, secondBatch.verified)
         assertEquals(4, transport.folderCount())
         assertEquals(cameraFolderId, transport.storedParent(journal.findByFile(account.id, photo2)!!.remote))
+    }
+
+    @Test
+    fun mirroredRootCannotCollideWithActualRootNamedDirectory() {
+        val top = createFile("top.txt", "top".toByteArray())
+        val nested = createFile("__root__/nested.txt", "nested".toByteArray())
+        val client = newClient()
+        val account = client.account()
+        assertEquals(2, client.uploadBatch(root, account, listOf(top, nested), mirrorFolders = true).verified)
+        assertEquals(2, transport.folderCount())
+        val rootId = transport.folderIdByPath("")!!
+        val nestedId = transport.folderIdByPath("__root__")!!
+        assertTrue(rootId != nestedId)
+        assertEquals(rootId, transport.storedParent(journal.findByFile(account.id, top)!!.remote))
+        assertEquals(nestedId, transport.storedParent(journal.findByFile(account.id, nested)!!.remote))
+    }
+
+    @Test
+    fun lostFolderCreationResponseRetriesSameIdAndReusesFolder() {
+        val first = createFile("nested/a.txt", "first".toByteArray())
+        val second = createFile("nested/b.txt", "second".toByteArray())
+        val client = newClient()
+        val account = client.account()
+        transport.loseNextFolderCreateResponse.set(true)
+        assertEquals(1, client.uploadBatch(root, account, listOf(first), mirrorFolders = true).verified)
+        assertEquals(1, transport.folderCreateConflicts.get())
+        assertEquals(2, transport.folderCount())
+        assertEquals(1, newClient().uploadBatch(root, account, listOf(second), mirrorFolders = true).verified)
+        assertEquals(2, transport.folderCount())
+        val folderId = transport.folderIdByPath("nested")!!
+        assertEquals(folderId, transport.storedParent(journal.findByFile(account.id, first)!!.remote))
+        assertEquals(folderId, transport.storedParent(journal.findByFile(account.id, second)!!.remote))
     }
 
     @Test
@@ -634,6 +666,8 @@ class DriveOffloadTest {
         val probeRequests = AtomicInteger(0)
         val failNextChunkResponses = ArrayDeque<Int>()
         val forceNextChunk401 = AtomicBoolean(false)
+        val loseNextFolderCreateResponse = AtomicBoolean(false)
+        val folderCreateConflicts = AtomicInteger(0)
         @Volatile var onChunkHook: (() -> Unit)? = null
 
         private data class StoredFile(
@@ -788,15 +822,29 @@ class DriveOffloadTest {
                             }
                         }
                     }
-                    val id = "remote_folder_${idSeq.getAndIncrement()}"
+                    val id = reqJson.optString("id").ifBlank { "remote_folder_${idSeq.getAndIncrement()}" }
+                    if (folders.containsKey(id)) {
+                        folderCreateConflicts.incrementAndGet()
+                        return DriveOffload.Response(409, """{"error":{"code":409,"message":"Duplicate ID"}}""", null, null)
+                    }
                     val name = reqJson.getString("name")
                     val fmPath = props?.optString("fm_path").orEmpty()
                     val parentId = reqJson.optJSONArray("parents")?.optString(0)?.takeIf { it.isNotEmpty() }
                     folders[id] = StoredFolder(id, name, fmPath, parentId)
+                    if (loseNextFolderCreateResponse.compareAndSet(true, false)) throw java.io.IOException("Response lost after folder creation")
                     DriveOffload.Response(200, JSONObject().put("id", id).toString(), null, null)
                 }
                 method == "GET" && path.startsWith("/drive/v3/files/") -> {
                     val id = path.removePrefix("/drive/v3/files/")
+                    val folder = folders[id]
+                    if (folder != null) {
+                        val meta = JSONObject().put("id", folder.id)
+                            .put("mimeType", "application/vnd.google-apps.folder")
+                            .put("trashed", false)
+                            .put("appProperties", JSONObject().put("fm_path", folder.fmPath))
+                            .put("parents", JSONArray().apply { folder.parentId?.let { put(it) } })
+                        return DriveOffload.Response(200, meta.toString(), null, null)
+                    }
                     val stored = files[id]
                     if (stored == null) DriveOffload.Response(404, """{"error":{"code":404,"message":"File not found"}}""", null, null)
                     else DriveOffload.Response(200, metaJson(stored), null, null)
