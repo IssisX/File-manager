@@ -97,6 +97,13 @@ class RecoveryActivity:Activity() {
     private var taskUsesAi=false
     private lateinit var offloadJournal:OffloadJournal
     private var driveContinuation:((String)->Unit)?=null
+    @Volatile private var activeDriveClient:DriveOffload?=null
+    private var driveAccount:DriveOffload.Account?=null
+    private var driveTransferState=DriveTransferService.state
+    private var handledDriveResultSeq=DriveTransferService.state.resultSequence
+    private var notifPermissionAsked=false
+    private var inForeground=false
+    private val driveTransferListener:(DriveTransferService.ProgressState)->Unit={state->onDriveServiceState(state)}
     private var cleanupGroups=emptyList<Cleanup.Group>()
     private var cleanupCoverage=""
     private data class CleanupReview(val reviewed:Set<Triple<String,Long,Long>>,val groups:List<ReviewGroup>)
@@ -148,7 +155,7 @@ class RecoveryActivity:Activity() {
     private val fileTint=Color.rgb(160,188,215)
 
     private data class Match(val item:Recovery.Item,val evidence:String="",val part:String="",val semantic:Boolean=false)
-    private data class ReviewGroup(val name:String,val reason:String,val members:List<Recovery.Item>,val ai:Boolean=false,val cleanup:Boolean=false)
+    private data class ReviewGroup(val name:String,val reason:String,val members:List<Recovery.Item>,val ai:Boolean=false,val cleanup:Boolean=false,val duplicate:Boolean=false)
     override fun onCreate(savedInstanceState:Bundle?) {
         super.onCreate(savedInstanceState)
         CrashReport.install(applicationContext)
@@ -281,19 +288,27 @@ class RecoveryActivity:Activity() {
             savedInstanceState?.getString("page")=="Cleanup"&&granted()->analyzeCleanup()
             page=="Search"&&searchTerm.isNotBlank()&&granted()->find()
         }
+        loadLocalReceipts(reconcile=!DriveTransferService.isRunning())
+        if(intent?.getStringExtra("open_page")=="Drive"){page="Drive";openedGroup=null;render(false)}
+        DriveTransferService.addListener(driveTransferListener)
         limit=keepLimit;pendingListFirst=keepFirst;pendingListOffset=keepOffset;pendingScrollY=keepY
         // The box shows the unsubmitted draft again; results are the active search.
         if(page=="Search"&&draftQuery!=query.text.toString())query.setText(draftQuery)
     }
+    override fun onNewIntent(intent:Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if(intent.getStringExtra("open_page")=="Drive")openDrivePage()
+    }
     // Place, folder, search and selection survive process death. Views whose data
-    // cannot be rebuilt without a paid request, a hash scan or Drive authorization
-    // (AI groups, duplicates, Drive) reopen on Storage instead; the selection,
-    // which is the expensive part to rebuild, is kept either way. Restored
-    // selection metadata is revalidated before any mutation, as before.
+    // cannot be rebuilt without a paid request or a hash scan (AI groups,
+    // duplicates) reopen on Storage instead; Drive transfers reopen from the
+    // local SQLite journal without requiring authorization. Restored selection
+    // metadata is revalidated before any mutation, as before.
     private fun restoreState(state:Bundle?) {
         if(state==null)return
         val restoredPage=state.getString("page") ?: "Home"
-        page=if(restoredPage in setOf("Files","Search","Largest"))restoredPage else "Home"
+        page=if(restoredPage in setOf("Files","Search","Largest","Drive"))restoredPage else "Home"
         folder=state.getString("folder") ?: ""
         sizeSort=state.getBoolean("sizeSort")
         folderSort=Recovery.SortOrder.entries.firstOrNull{it.name==state.getString("folderSort")} ?: if(sizeSort)Recovery.SortOrder.SIZE_DESC else Recovery.SortOrder.NAME_ASC
@@ -346,9 +361,17 @@ class RecoveryActivity:Activity() {
             }
         }catch(e:Exception){selected.clear()}
     }
+    override fun onStart() {
+        super.onStart()
+        inForeground=true
+    }
     override fun onPause() {
         saveSelection()
         super.onPause()
+    }
+    override fun onStop() {
+        inForeground=false
+        super.onStop()
     }
     private fun dp(value:Int)=(value*resources.displayMetrics.density+0.5f).toInt()
     private fun vertical()=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
@@ -441,6 +464,7 @@ class RecoveryActivity:Activity() {
             // from another app, keeping the list where the user left it.
             if(page=="Files"){captureListScroll();invalidateBrowse()}
             if(status.text.toString()=="File access required." || status.text.toString().startsWith("Grant all-files"))status.text=""
+            loadLocalReceipts(reconcile=false)
             render(false)
             if(!initializedCatalog){initializedCatalog=true;scan(false)}
             else if(resumeScan){resumeScan=false;scan(false)}
@@ -449,6 +473,7 @@ class RecoveryActivity:Activity() {
     private fun switch(name:String) {
         page=name;limit=80;openedGroup=null;groupParent=null;sortMenuOpen=false;folderSortMenuOpen=false;render()
         if(name=="Largest")refreshCatalogView()
+        if(name=="Drive")loadLocalReceipts(reconcile=false)
     }
     private fun cancelSearch(){
         searchGeneration++;queryGeneration++;searchJob?.cancel(true);contentSearchJob?.cancel(true)
@@ -457,13 +482,15 @@ class RecoveryActivity:Activity() {
     private fun stopAll() {
         browseGeneration++;censusGeneration++;cancelSearch()
         browseJob?.cancel(true);censusJob?.cancel(true)
+        activeDriveClient?.cancel()
         running?.interrupt()
         searching=false;analyzing=false
         analysisMessage="";refreshWork()
     }
     private fun stopWork() {
         when {
-            busy -> running?.interrupt()
+            DriveTransferService.isRunning() -> DriveTransferService.requestPause()
+            busy -> { activeDriveClient?.cancel(); running?.interrupt() }
             searching||contentSearching -> {
                 cancelSearch()
                 searchDetail="Stopped · "+localHits.size+" retained matches; incomplete search"
@@ -479,15 +506,16 @@ class RecoveryActivity:Activity() {
         refreshWork()
     }
     private fun refreshWork() {
-        cancel.visibility=if(busy||searching||contentSearching||analyzing)View.VISIBLE else View.GONE
-        cancel.text=when{busy->"Stop task";searching||contentSearching->"Stop search";else->"Stop scan"}
+        val driveRunning=DriveTransferService.isRunning()
+        cancel.visibility=if(driveRunning||busy||searching||contentSearching||analyzing)View.VISIBLE else View.GONE
+        cancel.text=when{driveRunning->"Pause Drive";busy->"Stop task";searching||contentSearching->"Stop search";else->"Stop scan"}
         analysisStatus.text=analysisMessage
         analysisStatus.visibility=if(analyzing||page=="Home"&&analysisMessage.isNotBlank())View.VISIBLE else View.GONE
         if(::engineStatus.isInitialized){
-            val text=taskEngine ?: if(openedGroup?.ai==true)"Claude · AI suggestions" else when(page){"Search"->searchEngine;"Groups"->if(openedGroup?.ai ?: aiGroups.isNotEmpty())"Claude · AI suggestions" else "Local · review";else->"Local · files & storage"}
-            val ai=if(taskEngine!=null)taskUsesAi else (page=="Search"&&searchUsesAi)||(openedGroup?.ai==true)||(page=="Groups"&&openedGroup==null&&aiGroups.isNotEmpty())
+            val text=if(driveRunning)"Google Drive · background transfer" else taskEngine ?: if(openedGroup?.ai==true)"Claude · AI suggestions" else when(page){"Search"->searchEngine;"Groups"->if(openedGroup?.ai ?: aiGroups.isNotEmpty())"Claude · AI suggestions" else "Local · review";else->"Local · files & storage"}
+            val ai=if(driveRunning)false else if(taskEngine!=null)taskUsesAi else (page=="Search"&&searchUsesAi)||(openedGroup?.ai==true)||(page=="Groups"&&openedGroup==null&&aiGroups.isNotEmpty())
             engineStatus.text=text;engineIcon.visibility=if(ai)View.VISIBLE else View.GONE
-            engineRow.visibility=if(ai||page=="Search"||taskEngine!=null)View.VISIBLE else View.GONE
+            engineRow.visibility=if(driveRunning||ai||page=="Search"||taskEngine!=null)View.VISIBLE else View.GONE
         }
     }
     private fun invalidateBrowse() {
@@ -615,9 +643,14 @@ class RecoveryActivity:Activity() {
             if(cleanupGroups.isEmpty())"" else bytes(cleanupGroups.sumOf{g->g.members.sumOf{it.bytes}})+" to review"){analyzeCleanup()}
         recoveryRow(recovery,R.drawable.ic_ai_outline,"AI groups","Claude-assisted organization",
             if(aiGroups.isEmpty())"" else aiGroups.size.toString()+" groups"){switch("Groups")}
-        val readyReceipts=receipts.count{it.verified&&!it.removed}
+        val pendingReceipts=receipts.count{it.isPending}
+        val readyReceipts=receipts.count{it.isReadyForRemoval}
+        val driveBadge=if(driveTransferState.running)"Uploading "+driveTransferState.batchPercent+"%" else listOfNotNull(
+            if(pendingReceipts>0)"$pendingReceipts pending" else null,
+            if(readyReceipts>0)"$readyReceipts verified" else null
+        ).joinToString(" · ")
         recoveryRow(recovery,R.drawable.ic_cloud_outline,"Drive transfers","Resume uploads and review verified copies",
-            if(readyReceipts==0)"" else readyReceipts.toString()+" verified",last=true){showDriveReceipts()}
+            driveBadge,last=true){openDrivePage()}
         section("Largest folders",if(s==null)"Loading catalog…" else s.count.toString()+" files cataloged · "+bytes(s.bytes)+" logical size")
         val foldersCard=vertical().apply{background=round(surface,14,line);setPadding(dp(10),dp(4),dp(10),dp(4))}
         content.addView(foldersCard)
@@ -956,7 +989,21 @@ class RecoveryActivity:Activity() {
     private fun groupsPage() {
         val g=openedGroup
         if(g!=null) {
-            row("Select ▾" to {selectListed()},"Offload" to {startOffload(g.members)})
+            if(g.duplicate&&g.members.size>1){
+                val targets=duplicateOffloadTargets(g.members,selected.keys)
+                val offloadLabel=if(g.members.any{selected.containsKey(it.path)})"Offload selected ("+targets.size+")" else "Offload extras ("+targets.size+")"
+                row("Select extras (keep 1)" to {
+                    g.members.forEach{selected.remove(it.path)}
+                    val extras=g.members.drop(1)
+                    extras.forEach{selected[it.path]=it}
+                    status.text="Selected "+extras.size+" redundant copies · keeping "+g.members.first().path
+                    render(false)
+                },offloadLabel to {
+                    startOffload(duplicateOffloadTargets(g.members,selected.keys))
+                },primary=true)
+            }else{
+                row("Select ▾" to {selectListed()},"Offload" to {startOffload(g.members)})
+            }
             if(g.cleanup){
                 val review=cleanupReviews[g.name]
                 val examined=review?.reviewed?.size ?: 0
@@ -989,7 +1036,7 @@ class RecoveryActivity:Activity() {
         if(result==null){message("Exact duplicates","Compare SHA-256 hashes of same-size files at least 1 MiB. No files are removed.");return}
         section("Potential savings "+bytes(result.groups.sumOf{it.potentialBytes}),result.groups.size.toString()+" groups · "+result.unreadable+" failed hashes · "+bytes(result.hashedBytes)+" read. Keep one copy; dependencies and backup are not verified.")
         result.groups.take(limit).forEach{g->
-            groupCard(ReviewGroup(bytes(g.potentialBytes)+" potential savings","Exact content hash at scan time. Review each location before acting.",g.members))
+            groupCard(ReviewGroup(bytes(g.potentialBytes)+" potential savings","Exact content hash at scan time. Review each location before acting.",g.members,duplicate=true))
         }
         if(result.groups.size>limit)row("Show more" to {limit+=80;render(false)})
     }
@@ -1336,148 +1383,501 @@ class RecoveryActivity:Activity() {
             }}
         }
     }
+    private fun driveAuthRequest()=com.google.android.gms.auth.api.identity.AuthorizationRequest.builder()
+        .setRequestedScopes(listOf(com.google.android.gms.common.api.Scope(DriveOffload.SCOPE))).build()
+    private fun describeAuthFailure(error:Exception):String {
+        val api=error as? com.google.android.gms.common.api.ApiException
+        return when(api?.statusCode){
+            com.google.android.gms.common.api.CommonStatusCodes.DEVELOPER_ERROR ->
+                "Google OAuth misconfigured (DEVELOPER_ERROR): verify package name and APK signing SHA-1 in Google Cloud Console."
+            com.google.android.gms.common.api.CommonStatusCodes.NETWORK_ERROR ->
+                "Google authorization failed: network unavailable."
+            com.google.android.gms.common.api.CommonStatusCodes.SIGN_IN_REQUIRED ->
+                "Google sign-in required on this device."
+            com.google.android.gms.common.api.CommonStatusCodes.CANCELED ->
+                "Drive authorization cancelled."
+            com.google.android.gms.common.api.CommonStatusCodes.SERVICE_DISABLED,
+            com.google.android.gms.common.api.CommonStatusCodes.SERVICE_VERSION_UPDATE_REQUIRED ->
+                "Google Play Services unavailable or needs update."
+            else -> "Google authorization failed"+(if(api!=null)" (code "+api.statusCode+")" else "")+". Check OAuth registration and account access."
+        }
+    }
+    private fun refreshDriveTokenSync():String? {
+        return try {
+            val result=com.google.android.gms.tasks.Tasks.await(
+                com.google.android.gms.auth.api.identity.Identity.getAuthorizationClient(this).authorize(driveAuthRequest()),
+                20,java.util.concurrent.TimeUnit.SECONDS
+            )
+            if(result.hasResolution()) null
+            else result.accessToken?.takeIf{it.isNotBlank() && (result.grantedScopes.isEmpty() || DriveOffload.SCOPE in result.grantedScopes)}
+        }catch(_:Exception){null}
+    }
     private fun driveAuthorize(next:(String)->Unit){
-        if(busy||driveContinuation!=null||!granted())return
+        if(!allowed())return
+        if(busy){status.text="Finish or stop the active task first";Toast.makeText(this,"Task active",Toast.LENGTH_SHORT).show();return}
+        if(driveContinuation!=null){status.text="Google authorization already in progress";return}
         driveContinuation=next
-        val request=com.google.android.gms.auth.api.identity.AuthorizationRequest.builder()
-            .setRequestedScopes(listOf(com.google.android.gms.common.api.Scope(DriveOffload.SCOPE))).build()
+        status.text="Connecting to Google Drive…"
         try{
-            com.google.android.gms.auth.api.identity.Identity.getAuthorizationClient(this).authorize(request)
+            com.google.android.gms.auth.api.identity.Identity.getAuthorizationClient(this).authorize(driveAuthRequest())
                 .addOnSuccessListener(this){result->
                     if(result.hasResolution()){
-                        try{startIntentSenderForResult(result.pendingIntent!!.intentSender,971,null,0,0,0)}
-                        catch(e:Exception){driveContinuation=null;status.text="Google authorization could not open"}
-                    }else acceptDrive(result.accessToken)
-                }.addOnFailureListener(this){driveContinuation=null;status.text="Google authorization failed. Check app OAuth registration and account access."}
-        }catch(e:Exception){driveContinuation=null;status.text="Google authorization unavailable"}
+                        val sender=result.pendingIntent?.intentSender
+                        if(sender==null){driveContinuation=null;status.text="Google authorization resolution unavailable"}
+                        else try{startIntentSenderForResult(sender,971,null,0,0,0)}
+                        catch(e:Exception){driveContinuation=null;status.text="Google authorization could not open: "+(e.message ?: e.javaClass.simpleName)}
+                    }else acceptDrive(result.accessToken,result.grantedScopes)
+                }.addOnFailureListener(this){e->driveContinuation=null;status.text=describeAuthFailure(e)}
+        }catch(e:Exception){driveContinuation=null;status.text="Google authorization unavailable: "+(e.message ?: e.javaClass.simpleName)}
     }
-    private fun acceptDrive(token:String?){
+    private fun acceptDrive(token:String?,grantedScopes:List<String> = emptyList()){
         val next=driveContinuation;driveContinuation=null
         if(token.isNullOrBlank()||next==null){status.text="Drive authorization cancelled or unavailable";return}
+        if(grantedScopes.isNotEmpty() && DriveOffload.SCOPE !in grantedScopes){
+            status.text="Drive permission (drive.file) was not granted";return
+        }
         next(token)
     }
     override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?){
         super.onActivityResult(requestCode,resultCode,data)
         if(requestCode!=971)return
         if(resultCode!=RESULT_OK){driveContinuation=null;status.text="Drive authorization cancelled";return}
-        try{acceptDrive(com.google.android.gms.auth.api.identity.Identity.getAuthorizationClient(this).getAuthorizationResultFromIntent(data).accessToken)}
-        catch(e:Exception){driveContinuation=null;status.text="Drive authorization unavailable"}
+        try{
+            val auth=com.google.android.gms.auth.api.identity.Identity.getAuthorizationClient(this).getAuthorizationResultFromIntent(data)
+            acceptDrive(auth.accessToken,auth.grantedScopes)
+        }catch(e:Exception){driveContinuation=null;status.text=describeAuthFailure(e)}
+    }
+    private fun loadLocalReceipts(reconcile:Boolean){
+        browseWorker.submit{
+            try{
+                if(reconcile)offloadJournal.reconcileInterrupted()
+                val saved=offloadJournal.allReceipts()
+                ui{
+                    receipts=saved
+                    if(page=="Home"||page=="Drive")render(false)
+                }
+            }catch(_:Exception){}
+        }
+    }
+    private fun openDrivePage(){
+        page="Drive";openedGroup=null;groupParent=null;limit=80
+        render()
+        loadLocalReceipts(reconcile=false)
+    }
+    private fun preflightForDrive(items:List<Recovery.Item>):Triple<List<Recovery.Item>,List<String>,Int>{
+        val valid=ArrayList<Recovery.Item>()
+        val rejected=ArrayList<String>()
+        var rounded=0
+        for(item in items.distinctBy{it.path}){
+            if(Thread.currentThread().isInterrupted)throw InterruptedException()
+            try{
+                val current=FileActions.currentSource(storageRoot(),item)
+                if(current.bytes==item.bytes&&current.modified==item.modified)valid.add(current)
+                else if(current.bytes==item.bytes&&item.modified>0L&&item.modified%1000L==0L&&current.modified/1000L==item.modified/1000L&&files.isProvisional(item)){
+                    valid.add(current);rounded++
+                }else rejected.add(item.path+" · File changed; refresh and select again")
+            }catch(e:InterruptedException){throw e}
+            catch(e:Exception){rejected.add(item.path+" · "+(e.message ?: e.javaClass.simpleName))}
+        }
+        return Triple(valid,rejected,rounded)
     }
     private fun startOffload(items:List<Recovery.Item>){
-        if(busy||!granted()||items.isEmpty())return
-        val unique=items.distinctBy{it.path}
-        AlertDialog.Builder(this).setTitle("Copy to Google Drive")
-            .setMessage(unique.size.toString()+" files · "+bytes(unique.sumOf{it.bytes})+". Files are uploaded to your selected Google account's My Drive. Original paths are recorded in each remote file description. Drive quota and network usage apply. Nothing is deleted until a separate review and fresh verification.")
-            .setNegativeButton("Cancel",null).setPositiveButton("Connect Google Drive"){_,_->driveAuthorize{token->confirmDriveAccount(token,unique)}}.show()
-    }
-    private fun confirmDriveAccount(token:String,items:List<Recovery.Item>){
-        runTask("Google Drive · checking account"){
-            val account=DriveOffload(token,offloadJournal).account()
+        if(!mutationReady()||items.isEmpty())return
+        runTask("Local · checking files for Drive offload"){
+            val (valid,rejected,rounded)=preflightForDrive(items)
             ui{
-                AlertDialog.Builder(this).setTitle("Upload to "+account.email)
-                    .setMessage(items.size.toString()+" files · "+bytes(items.sumOf{it.bytes})+". Upload can be resumed by selecting the same unchanged files again. Originals remain local.")
-                    .setNegativeButton("Cancel",null).setPositiveButton("Upload"){_,_->uploadDrive(token,account,items)}.show()
+                if(!granted())return@ui
+                val body=vertical().apply{setPadding(dp(16),dp(8),dp(16),dp(8))}
+                body.addView(label(valid.size.toString()+" eligible files · "+bytes(valid.sumOf{it.bytes}),15,ink,true))
+                body.addView(label("Files are copied to your selected Google account's My Drive with original relative paths recorded in descriptions. Transfers are saved so interrupted batches can resume. Originals remain local until a separate verified removal review.",13,muted))
+                if(rounded>0)body.addView(label(rounded.toString()+" provisional timestamps refreshed from storage.",12,muted))
+                if(rejected.isNotEmpty()){
+                    body.addView(label(rejected.size.toString()+" changed or unavailable files excluded:",13,danger,true).apply{setPadding(0,dp(8),0,dp(4))})
+                    body.addView(label(rejected.take(30).joinToString("\n")+(if(rejected.size>30)"\n…and "+(rejected.size-30)+" more" else ""),12,muted))
+                }
+                val builder=AlertDialog.Builder(this).setTitle("Copy to Google Drive").setView(ScrollView(this).apply{addView(body)}).setNegativeButton("Cancel",null)
+                if(valid.isNotEmpty())builder.setPositiveButton("Connect Google Drive"){_,_->driveAuthorize{token->confirmDriveAccount(token,valid)}}
+                else builder.setPositiveButton("OK",null)
+                builder.show()
             }
         }
     }
-    private fun uploadDrive(token:String,account:DriveOffload.Account,items:List<Recovery.Item>){
-        runTask("Google Drive · uploading and verifying"){
-            val client=DriveOffload(token,offloadJournal)
-            var verified=0;var attempted=0;val failures=ArrayList<String>()
-            for((i,item) in items.withIndex()){
-                if(Thread.currentThread().isInterrupted||!granted())break
-                attempted++
-                update("Drive "+(i+1)+"/"+items.size+" · hashing "+item.file.name)
-                try{
-                    client.upload(storageRoot(),item,account){sent,total->update("Drive "+(i+1)+"/"+items.size+" · "+bytes(sent)+" / "+bytes(total))}
-                    verified++
-                }catch(e:InterruptedException){break}
-                catch(e:Exception){
-                    val message=e.message.orEmpty()
-                    failures.add(item.path+" · "+(if(message.startsWith("Drive ")||message.startsWith("Local ")||message.startsWith("File changed"))message.take(220) else "Upload or verification failed; retry safely"))
-                    if(message.contains("HTTP 401")||message.contains("HTTP 403")||message.contains("HTTP 429"))break
-                }
+    private fun driveMirrorPref():Boolean=getSharedPreferences("drive_prefs",MODE_PRIVATE).getBoolean("mirror_folders",true)
+    private fun setDriveMirrorPref(mirror:Boolean){getSharedPreferences("drive_prefs",MODE_PRIVATE).edit().putBoolean("mirror_folders",mirror).apply()}
+    private fun requestNotificationPermissionIfNeeded(){
+        if(notifPermissionAsked)return
+        if(checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED){
+            notifPermissionAsked=true
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS),972)
+        }
+    }
+    private fun onDriveServiceState(next:DriveTransferService.ProgressState){
+        if(isDestroyed||isFinishing)return
+        val prevRunning=driveTransferState.running
+        driveTransferState=next
+        next.lastAccount?.let{driveAccount=it}
+        if(next.running){
+            val detail=if(next.itemTotal>0L){
+                "Drive "+next.currentIndex+"/"+next.totalItems+" · "+next.currentFileName+" · "+bytes(next.itemSent)+"/"+bytes(next.itemTotal)+" (batch "+next.batchPercent+"%)"
+            }else{
+                "Drive "+next.currentIndex+"/"+next.totalItems+" · "+next.stage
             }
-            Thread.interrupted()
-            val saved=offloadJournal.receipts(account.id)
-            ui{
-                receipts=saved;page="Drive";limit=80;render()
-                status.text=verified.toString()+" of "+items.size+" verified · originals retained"
-                val details=TextView(this).apply{text=status.text.toString()+"\nNot attempted: "+(items.size-attempted)+"\n"+failures.take(100).joinToString("\n")+(if(failures.size>100)"\nAdditional failures: "+(failures.size-100) else "");setTextIsSelectable(true);setPadding(dp(16),dp(8),dp(16),dp(8))}
+            status.text=detail
+            refreshWork()
+            if(page=="Drive"||page=="Home")render(false)
+        }else if(prevRunning || next.resultSequence>handledDriveResultSeq){
+            val showDialog=next.resultSequence>handledDriveResultSeq && next.lastResult!=null
+            handledDriveResultSeq=next.resultSequence
+            status.text=next.stage
+            refreshWork()
+            loadLocalReceipts(reconcile=false)
+            if(showDialog){
+                val result=next.lastResult!!
+                val accountEmail=next.accountEmail
+                val remaining=(result.total-result.verified).coerceAtLeast(0)
+                val report=buildString{
+                    append(next.stage).append('\n')
+                    if(accountEmail.isNotBlank())append("Account: ").append(accountEmail).append('\n')
+                    if(remaining>0)append("Remaining in queue: ").append(remaining).append(" (use Resume pending on Drive transfers)\n")
+                    if(result.blocker!=null)append("\nStopped early: ").append(result.blocker).append('\n')
+                    if(next.lastExtraNotes.isNotEmpty()){
+                        append("\nSkipped before upload:\n")
+                        append(next.lastExtraNotes.take(30).joinToString("\n"))
+                        if(next.lastExtraNotes.size>30)append("\nAdditional skipped: ").append(next.lastExtraNotes.size-30)
+                        append('\n')
+                    }
+                    if(result.failures.isNotEmpty()){
+                        append("\nFailed files:\n")
+                        append(result.failures.take(100).joinToString("\n"){it.path+" · "+it.message})
+                        if(result.failures.size>100)append("\nAdditional failures: ").append(result.failures.size-100)
+                    }
+                }
+                val details=TextView(this).apply{text=report;setTextIsSelectable(true);setPadding(dp(16),dp(8),dp(16),dp(8))}
                 AlertDialog.Builder(this).setTitle("Drive upload results").setView(ScrollView(this).apply{addView(details)}).setPositiveButton("Done",null).show()
+            }
+        }
+    }
+    private fun confirmDriveAccount(token:String,items:List<Recovery.Item>){
+        runTask("Google Drive · checking account & quota"){
+            val client=DriveOffload(token,offloadJournal,tokenRefresher={refreshDriveTokenSync()})
+            activeDriveClient=client
+            try{
+                val account=client.account()
+                offloadJournal.saveAccount(account)
+                val existing=offloadJournal.receipts(account.id).associateBy{Triple(it.path,it.bytes,it.modified)}
+                val resumableCount=items.count{val e=existing[Triple(it.path,it.bytes,it.modified)]; e!=null && e.isPending && e.bytesUploaded>0L}
+                val alreadyVerified=items.count{val e=existing[Triple(it.path,it.bytes,it.modified)]; e!=null && e.isReadyForRemoval}
+                val batchBytes=items.sumOf{it.bytes}
+                ui{
+                    driveAccount=account
+                    val msg=buildString{
+                        append(items.size).append(" files · ").append(bytes(batchBytes)).append('\n')
+                        account.quotaAvailable?.let{avail->
+                            append("Drive space available: ").append(bytes(avail))
+                            if(batchBytes>avail)append(" (WARNING: batch exceeds available Drive quota)")
+                            append('\n')
+                        }
+                        if(resumableCount>0)append(resumableCount).append(" file(s) have saved upload progress and will resume.\n")
+                        if(alreadyVerified>0)append(alreadyVerified).append(" file(s) already have verified receipts and will be re-checked.\n")
+                        append("Uploads continue in the background with a progress notification. Originals remain local until separately reviewed and re-verified.")
+                    }
+                    val body=vertical().apply{setPadding(dp(16),dp(8),dp(16),dp(4))}
+                    body.addView(label(msg,13,muted))
+                    val mirrorBox=CheckBox(this).apply{
+                        text="Organize under Drive folder '${DriveOffload.OFFLOAD_ROOT_FOLDER}' (mirror subfolders)"
+                        isChecked=driveMirrorPref()
+                        setTextColor(ink)
+                        buttonTintList=ColorStateList.valueOf(accent)
+                        setPadding(0,dp(10),0,dp(4))
+                    }
+                    body.addView(mirrorBox)
+                    AlertDialog.Builder(this).setTitle("Upload to "+account.email)
+                        .setView(ScrollView(this).apply{addView(body)})
+                        .setNegativeButton("Cancel",null).setPositiveButton("Upload"){_,_->
+                            val mirror=mirrorBox.isChecked
+                            setDriveMirrorPref(mirror)
+                            uploadDrive(token,account,items,mirror)
+                        }.show()
+                }
+            }finally{activeDriveClient=null}
+        }
+    }
+    private fun uploadDrive(token:String,account:DriveOffload.Account,items:List<Recovery.Item>,mirrorFolders:Boolean=driveMirrorPref(),extraNotes:List<String> = emptyList()){
+        if(DriveTransferService.isRunning()){
+            status.text="A Drive transfer is already running"
+            openDrivePage()
+            return
+        }
+        if(!inForeground || isFinishing || isDestroyed){
+            status.text="Return to File Manager and tap Resume to start Google Drive upload"
+            return
+        }
+        requestNotificationPermissionIfNeeded()
+        val started=DriveTransferService.startBatch(
+            this,
+            DriveTransferService.JobRequest(
+                token=token,
+                account=account,
+                root=storageRoot().canonicalFile,
+                items=items,
+                mirrorFolders=mirrorFolders,
+                extraNotes=extraNotes,
+                tokenRefresher={refreshDriveTokenSync()}
+            )
+        )
+        if(!started){
+            status.text=DriveTransferService.lastStartError ?: "A Drive transfer is already running"
+        }
+        openDrivePage()
+    }
+    private fun resumePendingEntries(entries:List<OffloadJournal.Entry>){
+        if(DriveTransferService.isRunning()){status.text="Drive transfer already in progress";openDrivePage();return}
+        val pending=entries.filter{it.isPending}
+        if(pending.isEmpty()){status.text="No pending transfers to resume";return}
+        if(!mutationReady())return
+        driveAuthorize{token->
+            runTask("Google Drive · preparing resume batch"){
+                val client=DriveOffload(token,offloadJournal,tokenRefresher={refreshDriveTokenSync()})
+                activeDriveClient=client
+                try{
+                    val account=client.account()
+                    offloadJournal.saveAccount(account)
+                    val matching=pending.filter{it.account==account.id}
+                    require(matching.isNotEmpty()){"Pending transfers belong to a different Google account; switch account or start a new offload"}
+                    val base=storageRoot().canonicalFile
+                    val items=matching.map{Recovery.Item(File(base,it.path),it.path,it.bytes,it.modified)}
+                    val (valid,rejected,_)=preflightForDrive(items)
+                    for(entry in matching){
+                        val err=rejected.firstOrNull{it.startsWith(entry.path+" · ")}
+                        if(err!=null){
+                            offloadJournal.save(entry.copy(status=OffloadJournal.Status.FAILED,lastError=err.substringAfter(" · "),updatedAt=System.currentTimeMillis()))
+                        }
+                    }
+                    val updated=offloadJournal.allReceipts()
+                    ui{
+                        driveAccount=account;receipts=updated
+                        if(valid.isEmpty()){
+                            render(false)
+                            status.text="No unchanged local files available to resume"
+                            AlertDialog.Builder(this).setTitle("Cannot resume").setMessage(rejected.take(20).joinToString("\n")).setPositiveButton("OK",null).show()
+                        }else{
+                            uploadDrive(token,account,valid,driveMirrorPref(),rejected)
+                        }
+                    }
+                }finally{activeDriveClient=null}
             }
         }
     }
     private fun showDriveReceipts(){
         driveAuthorize{token->
-            runTask("Google Drive · loading receipts"){
-                val account=DriveOffload(token,offloadJournal).account()
-                val saved=offloadJournal.receipts(account.id)
-                ui{receipts=saved;page="Drive";limit=80;render();status.text="Saved receipts for "+account.email}
+            runTask("Google Drive · checking account"){
+                val client=DriveOffload(token,offloadJournal,tokenRefresher={refreshDriveTokenSync()})
+                activeDriveClient=client
+                try{
+                    val account=client.account()
+                    offloadJournal.saveAccount(account)
+                    val saved=offloadJournal.allReceipts()
+                    ui{
+                        driveAccount=account;receipts=saved;page="Drive";limit=80;render()
+                        val avail=account.quotaAvailable?.let{" · "+bytes(it)+" Drive free"} ?: ""
+                        status.text="Connected as "+account.email+avail
+                    }
+                }finally{activeDriveClient=null}
             }
         }
     }
     private fun drivePage(){
-        row("Refresh transfers" to {showDriveReceipts()},"Review visible removals" to {confirmDriveRemoval(receipts.take(limit).filter{it.verified&&!it.removed})})
-        val ready=receipts.filter{it.verified&&!it.removed}
-        section("Drive transfer history",ready.size.toString()+" verified receipts awaiting removal · "+bytes(ready.sumOf{it.bytes})+" logical bytes")
-        content.addView(label("Receipt means verified at upload time. Remote copy and local content are checked again before any removal.",12,muted))
+        val live=driveTransferState
+        if(live.running){
+            val liveCard=card()
+            liveCard.background=round(raised,12,accent)
+            liveCard.addView(label("Uploading to Google Drive · "+live.batchPercent+"%",15,accent,true))
+            val sub=if(live.itemTotal>0L){
+                "File "+live.currentIndex+"/"+live.totalItems+" · "+live.currentFileName+" ("+bytes(live.itemSent)+" / "+bytes(live.itemTotal)+")"
+            }else{
+                "File "+live.currentIndex+"/"+live.totalItems+" · "+live.stage
+            }
+            liveCard.addView(label(sub,12,ink).apply{setPadding(0,dp(4),0,dp(6))})
+            val bar=ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply{
+                max=100;progress=live.batchPercent
+                progressTintList=ColorStateList.valueOf(accent);progressBackgroundTintList=ColorStateList.valueOf(line)
+                contentDescription="Active Drive batch progress"
+            }
+            liveCard.addView(bar,LinearLayout.LayoutParams(-1,dp(8)).apply{bottomMargin=dp(8)})
+            liveCard.addView(button("Pause upload",false){DriveTransferService.requestPause()})
+        }
+        val pending=receipts.filter{it.isPending}
+        val failed=pending.filter{it.status==OffloadJournal.Status.FAILED}
+        val ready=receipts.filter{it.isReadyForRemoval}
+        val removedHistory=receipts.filter{it.removed}
+        val summaryCard=card()
+        summaryCard.addView(label("Transfer summary",15,ink,true))
+        val accountLine=driveAccount?.let{a->"Connected: "+a.email+(a.quotaAvailable?.let{" · "+bytes(it)+" Drive free"} ?: "")}
+            ?: receipts.firstOrNull{it.accountEmail.isNotBlank()}?.let{"Saved account: "+it.accountEmail}
+            ?: "Not connected · saved transfers load locally"
+        summaryCard.addView(label(accountLine,12,muted).apply{setPadding(0,dp(3),0,dp(6))})
+        summaryCard.addView(label(
+            pending.size.toString()+" pending ("+bytes(pending.sumOf{it.bytes})+") · "+
+                failed.size+" failed · "+
+                ready.size+" verified ("+bytes(ready.sumOf{it.bytes})+") · "+
+                removedHistory.size+" removed",
+            12,ink
+        ))
+        summaryCard.addView(label("Uploads run in the background and never delete local originals. Local removal requires explicit approval and fresh Drive + SHA-256 verification.",11,muted).apply{setPadding(0,dp(5),0,0)})
+
+        val topActions=mutableListOf<Pair<String,()->Unit>>()
+        if(!live.running&&pending.isNotEmpty())topActions.add("Resume pending ("+pending.size+")" to {resumePendingEntries(pending)})
+        if(!live.running&&ready.isNotEmpty())topActions.add("Review removals ("+ready.size+")" to {confirmDriveRemoval(ready)})
+        if(topActions.isNotEmpty())row(*topActions.toTypedArray(),primary=true)
+
+        val secondary=mutableListOf<Pair<String,()->Unit>>("Connect / refresh" to {showDriveReceipts()})
+        if(removedHistory.isNotEmpty())secondary.add("Clear history ("+removedHistory.size+")" to {
+            AlertDialog.Builder(this).setTitle("Clear removed history")
+                .setMessage("Remove "+removedHistory.size+" already-deleted history entries from this list? Files on Google Drive are not affected.")
+                .setNegativeButton("Cancel",null).setPositiveButton("Clear"){_,_->
+                    browseWorker.submit{offloadJournal.clearRemoved();loadLocalReceipts(false)}
+                }.show()
+        })
+        row(*secondary.toTypedArray())
+
+        if(receipts.isEmpty()&&!live.running){
+            message("No Drive transfers yet","Select files from Files, Search, Largest, or Cleanup, then open More ▾ → Verified Google Drive offload…")
+            return
+        }
+        section("Transfers ("+receipts.size+")")
         receipts.take(limit).forEach{entry->
-            val c=card();c.addView(label(entry.path,14,ink,true))
-            c.addView(label(bytes(entry.bytes)+" · "+when{entry.removed->"Local original removed";entry.verified->"SHA-256 verified at upload";else->"Upload pending or not verified"},12,muted))
-            if(entry.verified)c.addView(button("Open Drive copy",false){try{startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://drive.google.com/open?id="+Uri.encode(entry.remote))))}catch(e:Exception){status.text="Unable to open Drive copy"}})
-            if(entry.verified&&!entry.removed)c.addView(button("Review removal",false){confirmDriveRemoval(listOf(entry))})
-            if(!entry.verified)c.addView(button("Resume upload",false){startOffload(listOf(Recovery.Item(File(storageRoot().canonicalFile,entry.path),entry.path,entry.bytes,entry.modified)))})
+            val c=card()
+            c.addView(label(entry.path,14,ink,true))
+            val stateColor=when{
+                entry.removed->muted
+                entry.verified->accent
+                entry.status==OffloadJournal.Status.FAILED->danger
+                else->ink
+            }
+            val stateText=when{
+                entry.removed->"Verified on Drive · local original removed"
+                entry.verified->"SHA-256 verified · local original kept"
+                entry.status==OffloadJournal.Status.FAILED->"Failed"+(if(entry.bytesUploaded>0L)" · "+bytes(entry.bytesUploaded)+"/"+bytes(entry.bytes)+" uploaded" else "")
+                entry.status==OffloadJournal.Status.QUEUED->"Queued"+(if(entry.bytesUploaded>0L)" · "+bytes(entry.bytesUploaded)+"/"+bytes(entry.bytes) else "")
+                else->"Paused"+(if(entry.bytesUploaded>0L)" · "+bytes(entry.bytesUploaded)+"/"+bytes(entry.bytes)+" uploaded" else "")
+            }
+            val metaLine=bytes(entry.bytes)+" · "+stateText+(if(entry.accountEmail.isNotBlank())" · "+entry.accountEmail else "")
+            c.addView(label(metaLine,12,stateColor).apply{setPadding(0,dp(3),0,dp(3))})
+            if(entry.isPending && entry.bytes>0L && entry.bytesUploaded>0L){
+                val bar=ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply{
+                    max=1000;progress=((entry.bytesUploaded.toDouble()/entry.bytes)*1000).toInt().coerceIn(0,1000)
+                    progressTintList=ColorStateList.valueOf(accent);progressBackgroundTintList=ColorStateList.valueOf(line)
+                    contentDescription="Upload progress"
+                }
+                c.addView(bar,LinearLayout.LayoutParams(-1,dp(6)).apply{topMargin=dp(3);bottomMargin=dp(4)})
+            }
+            if(entry.lastError.isNotBlank()&&!entry.verified&&!entry.removed){
+                c.addView(label(entry.lastError,11,if(entry.status==OffloadJournal.Status.FAILED)danger else muted).apply{setPadding(0,0,0,dp(4))})
+            }
+            val btnRow=horizontal().apply{setPadding(0,dp(4),0,0)}
+            fun addCardBtn(text:String,primary:Boolean=false,dangerText:Boolean=false,action:()->Unit){
+                val b=button(text,primary){action()}
+                if(dangerText&&!primary)b.setTextColor(danger)
+                btnRow.addView(b,LinearLayout.LayoutParams(0,dp(44),1f).apply{if(btnRow.childCount>0)marginStart=dp(6)})
+            }
+            if(entry.verified){
+                addCardBtn("Open Drive copy"){try{startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://drive.google.com/open?id="+Uri.encode(entry.remote))))}catch(e:Exception){status.text="Unable to open Drive copy"}}
+                if(!entry.removed)addCardBtn("Remove local",dangerText=true){confirmDriveRemoval(listOf(entry))}
+            }else if(!entry.removed){
+                if(!live.running){
+                    addCardBtn("Resume",primary=true){resumePendingEntries(listOf(entry))}
+                    addCardBtn("Remove from queue"){
+                        if(DriveTransferService.isRunning()){
+                            status.text="Pause the active Drive transfer before editing the queue"
+                        }else{
+                            browseWorker.submit{offloadJournal.removePending(entry);loadLocalReceipts(false)}
+                        }
+                    }
+                }else{
+                    c.addView(label("Pause active batch to edit queue",11,muted).apply{setPadding(0,dp(4),0,0)})
+                }
+            }
+            if(btnRow.childCount>0)c.addView(btnRow)
         }
         if(receipts.size>limit)row("Show more" to {limit+=80;render(false)})
     }
     private fun confirmDriveRemoval(entries:List<OffloadJournal.Entry>){
-        if(busy||entries.isEmpty()||!granted()||entries.any{!it.verified||it.removed})return
-        val body=TextView(this).apply{text="Permanently remove the following local originals only after Google Drive and local SHA-256 checks pass again.\n\n"+entries.joinToString("\n"){it.path+" · "+bytes(it.bytes)};setTextIsSelectable(true);setPadding(dp(16),dp(12),dp(16),dp(12))}
-        AlertDialog.Builder(this).setTitle("Review "+entries.size+" local removals · "+bytes(entries.sumOf{it.bytes}))
+        if(!mutationReady())return
+        val eligible=entries.filter{it.isReadyForRemoval}
+        if(eligible.isEmpty()){status.text="No verified copies awaiting local removal";return}
+        val body=TextView(this).apply{
+            text="Permanently delete the following local originals ONLY AFTER fresh Google Drive metadata (ownership, download access, not trashed, size, SHA-256) and local SHA-256 checks pass again.\n\n"+
+                eligible.take(100).joinToString("\n"){it.path+" · "+bytes(it.bytes)}+
+                (if(eligible.size>100)"\n…and "+(eligible.size-100)+" more" else "")
+            setTextIsSelectable(true);setPadding(dp(16),dp(12),dp(16),dp(12))
+        }
+        AlertDialog.Builder(this).setTitle("Review "+eligible.size+" local removals · "+bytes(eligible.sumOf{it.bytes}))
             .setView(ScrollView(this).apply{addView(body)}).setNegativeButton("Cancel",null)
-            .setPositiveButton("Verify & delete local"){_,_->driveAuthorize{token->removeDrive(token,entries)}}.show()
+            .setPositiveButton("Verify & delete local"){_,_->driveAuthorize{token->removeDrive(token,eligible)}}.show()
     }
     private fun removeDrive(token:String,entries:List<OffloadJournal.Entry>){
         runTask("Google Drive · reverifying before local removal"){
-            val client=DriveOffload(token,offloadJournal)
-            val account=client.account()
-            require(entries.all{it.account==account.id}){"Different Google account; no originals removed"}
-            val removed=HashSet<String>();val errors=ArrayList<String>();var logical=0L;var attempted=0
-            for(entry in entries){
-                if(Thread.currentThread().isInterrupted||!granted())break
-                attempted++
-                update("Rechecking "+entry.path)
-                try{
-                    val base=storageRoot().canonicalFile
-                    val item=Recovery.Item(File(base,entry.path),entry.path,entry.bytes,entry.modified)
-                    val change=client.removeVerified(base,account,item,entry)
-                    removed.add(entry.path);logical+=entry.bytes
-                    val interrupted=Thread.interrupted()
+            val client=DriveOffload(token,offloadJournal,tokenRefresher={refreshDriveTokenSync()})
+            activeDriveClient=client
+            try{
+                val account=client.account()
+                offloadJournal.saveAccount(account)
+                val matching=entries.filter{it.account==account.id}
+                require(matching.isNotEmpty()){"Connected as "+account.email+", which does not match these receipts; no originals removed"}
+                val skippedAccount=entries.size-matching.size
+                val removed=HashSet<String>();val errors=ArrayList<String>();var logical=0L;var attempted=0
+                if(skippedAccount>0)errors.add(skippedAccount.toString()+" receipt(s) belong to another Google account and were skipped.")
+                for(entry in matching){
+                    if(Thread.currentThread().isInterrupted||!granted())break
+                    attempted++
+                    update("Rechecking "+attempted+"/"+matching.size+" · "+entry.path)
                     try{
-                        try{offloadJournal.save(entry.copy(removed=true))}finally{files.recordChange(change)}
-                    }finally{if(interrupted)Thread.currentThread().interrupt()}
-                    android.media.MediaScannerConnection.scanFile(this,arrayOf(item.file.absolutePath),null,null)
-                }catch(e:InterruptedException){break}
-                catch(e:Exception){errors.add(entry.path+" · "+(if(entry.path in removed)"Removed locally; receipt or catalog reconciliation failed" else "Verification failed; original retained"))
-                    if(e.message.orEmpty().contains("HTTP 401")||e.message.orEmpty().contains("HTTP 403")||e.message.orEmpty().contains("HTTP 429"))break
+                        val base=storageRoot().canonicalFile
+                        val item=Recovery.Item(File(base,entry.path),entry.path,entry.bytes,entry.modified)
+                        val change=client.removeVerified(base,account,item,entry)
+                        removed.add(entry.path);logical+=entry.bytes
+                        val interrupted=Thread.interrupted()
+                        try{
+                            try{offloadJournal.save(entry.copy(removed=true,status=OffloadJournal.Status.REMOVED,lastError="",updatedAt=System.currentTimeMillis()))}
+                            finally{files.recordChange(change)}
+                        }finally{if(interrupted)Thread.currentThread().interrupt()}
+                        android.media.MediaScannerConnection.scanFile(this,arrayOf(item.file.absolutePath),null,null)
+                    }catch(_:InterruptedException){break}
+                    catch(e:Exception){
+                        val detail=if(entry.path in removed)"Removed locally; receipt or catalog reconciliation failed"
+                        else (e.message ?: "Verification failed; original retained").take(220)
+                        errors.add(entry.path+" · "+detail)
+                        if(e is DriveOffload.DriveException && e.stopsBatch)break
+                    }
                 }
-            }
-            Thread.interrupted()
-            val saved=offloadJournal.receipts(account.id)
-            ui{
-                cancelSearch()
-                removed.forEach{selected.remove(it)}
-                localHits=localHits.filterNot{it.item.path in removed};contentMatches=contentMatches.filterNot{it.item.path in removed}
-                aiGroups=emptyList();cleanupGroups=emptyList();cleanupReviews.clear();openedGroup=null;duplicates=null
-                receipts=saved
-                invalidateBrowse();refreshCatalogView()
-                if(removed.isNotEmpty()&&!analyzing)scan(errors.isNotEmpty())
-                status.text=removed.size.toString()+" local files removed · "+bytes(logical)+" logical bytes"
-                render(false)
-                val body=TextView(this).apply{text=status.text.toString()+"\nNot attempted: "+(entries.size-attempted)+"\n"+errors.joinToString("\n");setTextIsSelectable(true);setPadding(dp(16),dp(8),dp(16),dp(8))}
-                AlertDialog.Builder(this).setTitle("Verified offload result").setView(ScrollView(this).apply{addView(body)}).setPositiveButton("Done",null).show()
-            }
+                Thread.interrupted()
+                val saved=offloadJournal.allReceipts()
+                ui{
+                    driveAccount=account
+                    cancelSearch()
+                    removed.forEach{selected.remove(it)}
+                    localHits=localHits.filterNot{it.item.path in removed};contentMatches=contentMatches.filterNot{it.item.path in removed}
+                    aiGroups=emptyList();cleanupGroups=emptyList();cleanupReviews.clear();openedGroup=null;duplicates=null
+                    receipts=saved
+                    invalidateBrowse();refreshCatalogView()
+                    if(removed.isNotEmpty()&&!analyzing)scan(errors.isNotEmpty())
+                    status.text=removed.size.toString()+" local files removed · "+bytes(logical)+" logical bytes"
+                    render(false)
+                    val report=buildString{
+                        append(status.text).append('\n')
+                        append("Account: ").append(account.email).append('\n')
+                        val notAttempted=matching.size-attempted
+                        if(notAttempted>0)append("Not attempted: ").append(notAttempted).append('\n')
+                        if(errors.isNotEmpty()){
+                            append("\nRetained / warnings:\n")
+                            append(errors.take(100).joinToString("\n"))
+                            if(errors.size>100)append("\nAdditional warnings: ").append(errors.size-100)
+                        }
+                    }
+                    val body=TextView(this).apply{text=report;setTextIsSelectable(true);setPadding(dp(16),dp(8),dp(16),dp(8))}
+                    AlertDialog.Builder(this).setTitle("Verified offload result").setView(ScrollView(this).apply{addView(body)}).setPositiveButton("Done",null).show()
+                }
+            }finally{activeDriveClient=null}
         }
     }
     private fun selectionActions() {
@@ -1642,8 +2042,15 @@ class RecoveryActivity:Activity() {
         super.onBackPressed()
     }
     override fun onDestroy(){
+        DriveTransferService.removeListener(driveTransferListener)
         stopAll();browseWorker.shutdownNow();censusWorker.shutdownNow()
         searchWorker.shutdownNow();contentSearchWorker.execute{searchIndex.dispose()};contentSearchWorker.shutdown()
         worker.execute{index.dispose();offloadJournal.close()};worker.shutdown();super.onDestroy()
+    }
+    companion object {
+        internal fun duplicateOffloadTargets(members:List<Recovery.Item>,selectedPaths:Set<String>):List<Recovery.Item>{
+            val picked=members.filter{it.path in selectedPaths}
+            return if(picked.isNotEmpty()) picked else members.drop(1)
+        }
     }
 }
