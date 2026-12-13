@@ -6,6 +6,7 @@ import time
 import re
 import xml.etree.ElementTree as ET
 import tempfile
+import uuid
 
 OUT = pathlib.Path("sort-evidence")
 OUT.mkdir(exist_ok=True)
@@ -56,14 +57,28 @@ def capture(name):
     except Exception: pass
 
 def seed():
-    sh("mkdir","-p","/sdcard/Download")
-    with tempfile.TemporaryDirectory() as path:
-        for name,size in zip(NAMES,SIZES):
-            f=pathlib.Path(path)/name
-            f.write_bytes(bytes(range(256))*(size//256))
-            adb("push",str(f),"/sdcard/Download/"+name)
+    # Stage in shell-owned /data/local/tmp, then copy through the shell.
+    # Unique fixture avoids FUSE ownership conflicts with preexisting files.
+    folder="SortCheck-"+uuid.uuid4().hex[:8]
+    target="/sdcard/Download/"+folder
+    for attempt in range(12):
+        try:
+            sh("mkdir","-p",target)
+            with tempfile.TemporaryDirectory() as path:
+                for name,size in zip(NAMES,SIZES):
+                    f=pathlib.Path(path)/name
+                    f.write_bytes(bytes(range(256))*(size//256))
+                    stage="/data/local/tmp/"+folder+"-"+name
+                    adb("push",str(f),stage)
+                    sh("cp",stage,target+"/"+name)
+                    sh("rm",stage)
+                    assert int(sh("stat","-c","%s",target+"/"+name).strip())==size
+            return folder
+        except subprocess.SubprocessError:
+            if attempt==11:raise
+            time.sleep(2)
 
-def run(pkg, baseline, mode, width, height):
+def run(pkg, baseline, mode, width, height, fixture):
     sh("am","force-stop",pkg)
     sh("pm","clear",pkg)
     sh("wm","size",f"{width}x{height}")
@@ -72,6 +87,22 @@ def run(pkg, baseline, mode, width, height):
     sh("am","start","-W","-n",pkg+"/com.issisx.filemanager.RecoveryActivity")
     click("Files")
     click("Download")
+    click(fixture)
+    wait(lambda t:all(find(t,n) is not None for n in NAMES),"folder fixture")
+    if baseline:
+        click("Name ▾")
+        wait(lambda t:order(t,list(reversed(NAMES))),"baseline folder largest first")
+        click("Size ▾")
+    else:
+        click("Name A–Z ▾")
+        click("Largest first")
+        wait(lambda t:order(t,list(reversed(NAMES))),"folder largest first")
+        capture(mode+"-folder-largest")
+        click("Largest first ▾")
+        click("Smallest first")
+        wait(lambda t:order(t,NAMES),"folder smallest first")
+        capture(mode+"-folder-smallest")
+        print("PASS:",mode,"folder Name/Size interaction",flush=True)
     field=wait(lambda t:next((n for n in t.iter("node") if n.get("class")=="android.widget.EditText"),None),"search field")
     sh("input","tap",*map(str,coord(field)))
     sh("input","text","'sortcheck*'")
@@ -107,11 +138,11 @@ def run(pkg, baseline, mode, width, height):
     print("PASS:",mode,"open sort, largest first, smallest first",flush=True)
 
 def main():
-    seed()
+    fixture=seed()
     if pathlib.Path("baseline/file-manager.apk").is_file():
         adb("install","-r","baseline/file-manager.apk")
         try:
-            run("com.issisx.filemanager.production",True,"baseline-cover",1080,2400)
+            run("com.issisx.filemanager.production",True,"baseline-cover",1080,2400,fixture)
             (OUT/"baseline-result.txt").write_text("Reported crash not reproduced on emulator.\n")
         except Exception as e:
             (OUT/"baseline-result.txt").write_text("Baseline interaction failed: "+str(e)+"\n")
@@ -121,7 +152,7 @@ def main():
         (OUT/"baseline-result.txt").write_text("Baseline artifact unavailable; candidate test continues.\n")
     adb("install","-r","app/build/outputs/apk/debug/app-debug.apk")
     for mode,w,h in [("candidate-cover",1080,2400),("candidate-inner",2100,2340)]:
-        run("com.issisx.filemanager",False,mode,w,h)
+        run("com.issisx.filemanager",False,mode,w,h,fixture)
     print("SORT_UI_PASS",flush=True)
 
 if __name__=="__main__":

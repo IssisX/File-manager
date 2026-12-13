@@ -78,6 +78,7 @@ class RecoveryActivity:Activity() {
     private fun activeFileView():AbsListView=if(gridMode)fileGrid else fileList
     private lateinit var fileAdapter:BaseAdapter
     private var listEntries=emptyList<ListEntry>()
+    private var publishedEntries=emptyList<ListEntry>()
     private sealed interface ListEntry {
         data class Folder(val path:String):ListEntry
         data class Entry(val match:Match,val showPath:Boolean=true):ListEntry
@@ -108,6 +109,9 @@ class RecoveryActivity:Activity() {
     @Volatile private var page="Home"
     @Volatile private var folder=""
     private var sizeSort=false
+    private var folderSortMenuOpen=false
+    private lateinit var folderOrderLabel:TextView
+    private var folderSort=Recovery.SortOrder.NAME_ASC
     private var limit=80
     private var localHits=emptyList<Match>()
     private var searchScope=Recovery.SearchScope()
@@ -204,8 +208,8 @@ class RecoveryActivity:Activity() {
             itemsCanFocus=true
         }
         fileAdapter=object:BaseAdapter(){
-            override fun getCount()=listEntries.size
-            override fun getItem(position:Int)=listEntries[position]
+            override fun getCount()=publishedEntries.size
+            override fun getItem(position:Int)=publishedEntries[position]
             override fun getItemId(position:Int)=position.toLong()
             override fun getView(position:Int,convertView:View?,parent:android.view.ViewGroup):View{
                 val wrapper=(convertView as? LinearLayout ?: vertical()).apply{removeAllViews()}
@@ -228,8 +232,8 @@ class RecoveryActivity:Activity() {
             visibility=View.GONE
         }
         gridAdapter=object:BaseAdapter(){
-            override fun getCount()=listEntries.size
-            override fun getItem(position:Int)=listEntries[position]
+            override fun getCount()=publishedEntries.size
+            override fun getItem(position:Int)=publishedEntries[position]
             override fun getItemId(position:Int)=position.toLong()
             override fun getView(position:Int,convertView:View?,parent:android.view.ViewGroup):View{
                 val wrapper=(convertView as? LinearLayout ?: vertical()).apply{removeAllViews()}
@@ -284,6 +288,7 @@ class RecoveryActivity:Activity() {
         page=if(restoredPage in setOf("Files","Search","Largest"))restoredPage else "Home"
         folder=state.getString("folder") ?: ""
         sizeSort=state.getBoolean("sizeSort")
+        folderSort=Recovery.SortOrder.entries.firstOrNull{it.name==state.getString("folderSort")} ?: if(sizeSort)Recovery.SortOrder.SIZE_DESC else Recovery.SortOrder.NAME_ASC
         limit=state.getInt("limit",80)
         searchTerm=state.getString("searchTerm") ?: ""
         searchScope=Recovery.SearchScope(state.getString("scopeFolder") ?: "",state.getBoolean("scopeRecursive",true))
@@ -388,7 +393,8 @@ class RecoveryActivity:Activity() {
         outState.putBoolean("permissionPrompted",permissionPrompted)
         outState.putString("page",page)
         outState.putString("folder",folder)
-        outState.putBoolean("sizeSort",sizeSort)
+        outState.putBoolean("sizeSort",folderSort==Recovery.SortOrder.SIZE_DESC)
+        outState.putString("folderSort",folderSort.name)
         outState.putInt("limit",limit)
         outState.putString("searchTerm",searchTerm)
         outState.putString("query",if(uiReady)query.text.toString() else "")
@@ -433,7 +439,7 @@ class RecoveryActivity:Activity() {
         }
     }
     private fun switch(name:String) {
-        page=name;limit=80;openedGroup=null;groupParent=null;sortMenuOpen=false;render()
+        page=name;limit=80;openedGroup=null;groupParent=null;sortMenuOpen=false;folderSortMenuOpen=false;render()
         if(name=="Largest")refreshCatalogView()
     }
     private fun cancelSearch(){
@@ -534,7 +540,7 @@ class RecoveryActivity:Activity() {
             "Drive"->drivePage()
             else->home()
         }
-        fileAdapter.notifyDataSetChanged();gridAdapter.notifyDataSetChanged()
+        publishFileEntries()
         if(resetScroll){
             pendingListFirst=-1;pendingScrollY=0
             if(showList)activeFileView().setSelection(0) else scroll.post{scroll.scrollTo(0,0)}
@@ -609,6 +615,11 @@ class RecoveryActivity:Activity() {
         body.setOnClickListener{action()}
     }
 
+    private fun publishFileEntries(){
+        publishedEntries=listEntries
+        fileAdapter.notifyDataSetChanged()
+        gridAdapter.notifyDataSetChanged()
+    }
     private fun toggleFileView(){
         if(!granted()||listPanel.visibility!=View.VISIBLE)return
         captureListScroll()
@@ -713,18 +724,81 @@ class RecoveryActivity:Activity() {
             c.addView(label(evidence.take(300),12,muted).apply{setPadding(dp(6),dp(2),dp(6),0);maxLines=5;ellipsize=TextUtils.TruncateAt.END})
         }
     }
+    private fun folderEntries(data:Recovery.Directory):List<ListEntry>{
+        val order=folderSort
+        val name=compareBy<String>{it.substringAfterLast('/').lowercase(Locale.ROOT)}.thenBy{it}
+        val folders=when(order){
+            Recovery.SortOrder.SIZE_DESC,Recovery.SortOrder.SIZE_ASC->{
+                val direction=if(order==Recovery.SortOrder.SIZE_DESC)-1 else 1
+                data.folders.sortedWith(compareBy<String>{browseFolders[it]==null}
+                    .thenComparator{left,right->
+                        val l=browseFolders[left]?.bytes;val r=browseFolders[right]?.bytes
+                        if(l!=null&&r!=null)direction*l.compareTo(r) else 0
+                    }.then(name))
+            }
+            Recovery.SortOrder.NAME_DESC->data.folders.sortedWith(name.reversed())
+            else->data.folders.sortedWith(name)
+        }
+        val items=order.sorted(data.items){it}
+        return folders.map{ListEntry.Folder(it)}+items.map{ListEntry.Entry(Match(it),false)}
+    }
     private fun browse() {
         if(!granted()) {
             message("Storage access required","Allow access to browse and search the files on this device.")
             row("Allow file access" to {allowed()},primary=true);return
         }
-        val bar=horizontal().apply{gravity=Gravity.CENTER_VERTICAL}
-        val pathLabel=label(if(folder.isEmpty())"Internal storage" else "/"+folder,12,muted).apply{maxLines=2;ellipsize=TextUtils.TruncateAt.MIDDLE;setPadding(dp(6),0,dp(6),0)}
-        bar.addView(pathLabel,LinearLayout.LayoutParams(0,-2,1f))
+        val bar=horizontal().apply{gravity=Gravity.CENTER_VERTICAL;setPadding(dp(4),dp(4),dp(4),dp(4))}
+        val location=vertical()
+        location.addView(label(if(folder.isEmpty())"Internal storage" else folder.substringAfterLast('/'),17,ink,true).apply{maxLines=1;ellipsize=TextUtils.TruncateAt.END})
+        if(folder.isNotEmpty())location.addView(label("/"+folder,11,muted).apply{maxLines=1;ellipsize=TextUtils.TruncateAt.MIDDLE})
+        bar.addView(location,LinearLayout.LayoutParams(0,-2,1f))
         content.addView(bar)
-        row((if(sizeSort)"Size ▾" else "Name ▾") to {sizeSort=!sizeSort;render()},"Select ▾" to {selectListed()},"More ▾" to {
+        val choices=vertical().apply {
+            background=round(raised,10,line);setPadding(dp(6),dp(6),dp(6),dp(2))
+            visibility=if(folderSortMenuOpen)View.VISIBLE else View.GONE
+        }
+        val actions=horizontal().apply{gravity=Gravity.CENTER_VERTICAL}
+        folderOrderLabel=label(folderSort.label+" ▾",13,accent,true).apply{
+            gravity=Gravity.CENTER;minimumHeight=dp(44);background=round(raised,8,line)
+            contentDescription="Folder sort"
+            setOnClickListener{
+                CrashReport.operation="Files / open folder sort"
+                folderSortMenuOpen=!folderSortMenuOpen
+                choices.visibility=if(folderSortMenuOpen)View.VISIBLE else View.GONE
+            }
+        }
+        actions.addView(folderOrderLabel,LinearLayout.LayoutParams(0,dp(44),1.4f))
+        actions.addView(button("Select",false){selectListed()},LinearLayout.LayoutParams(0,dp(44),1f).apply{marginStart=dp(6)})
+        actions.addView(button("More ▾",false){
             AlertDialog.Builder(this).setTitle("Folder actions").setItems(arrayOf("Organize folder with AI","Refresh folder")){_,i->if(i==0)group(folderScope=true) else {invalidateBrowse();render(false)}}.show()
-        })
+        },LinearLayout.LayoutParams(0,dp(44),1f).apply{marginStart=dp(6)})
+        content.addView(actions,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=dp(6)})
+        val orders=listOf(Recovery.SortOrder.NAME_ASC,Recovery.SortOrder.NAME_DESC,Recovery.SortOrder.SIZE_DESC,Recovery.SortOrder.SIZE_ASC,Recovery.SortOrder.DATE_DESC,Recovery.SortOrder.DATE_ASC,Recovery.SortOrder.TYPE_ASC)
+        val optionButtons=linkedMapOf<Recovery.SortOrder,Button>()
+        orders.chunked(2).forEach{pair->
+            val lineRow=horizontal()
+            pair.forEachIndexed{index,order->
+                val choice=button(order.label,order==folderSort){
+                    CrashReport.operation="Files / sort "+order.name
+                    folderSort=order;folderSortMenuOpen=false;choices.visibility=View.GONE
+                    folderOrderLabel.text=order.label+" ▾"
+                    optionButtons.forEach{(mode,b)->
+                        b.background=round(if(mode==order)raised else surface,8,if(mode==order)accent else line)
+                        b.setTextColor(if(mode==order)accent else ink)
+                    }
+                    // Reorder the already loaded directory; no screen rebuild or new scan.
+                    if(listingPath==folder)listing?.let{data->
+                        listEntries=folderEntries(data);publishFileEntries()
+                        activeFileView().setSelection(0)
+                    }
+                }
+                optionButtons[order]=choice
+                lineRow.addView(choice,LinearLayout.LayoutParams(0,dp(44),1f).apply{if(index>0)marginStart=dp(6)})
+            }
+            if(pair.size==1)lineRow.addView(View(this),LinearLayout.LayoutParams(0,dp(44),1f))
+            choices.addView(lineRow,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=dp(4)})
+        }
+        content.addView(choices)
         if(listingPath!=folder) {
             content.addView(label("Opening folder…",13,muted))
             loadDirectory(folder);return
@@ -734,11 +808,9 @@ class RecoveryActivity:Activity() {
             message("Folder unavailable",listingError ?: "Cannot read this location.")
             return
         }
-        val directories=data.folders.let{paths->if(sizeSort)paths.sortedWith(compareByDescending<String>{browseFolders[it]?.bytes?:-1}.thenBy{it.lowercase(Locale.ROOT)}) else paths.sortedBy{it.lowercase(Locale.ROOT)}}
-        val files=data.items.let{if(sizeSort)it.sortedByDescending{f->f.bytes} else it.sortedBy{f->f.file.name.lowercase(Locale.ROOT)}}
-        section(directories.size.toString()+" folders · "+files.size+" files"+if(data.skipped>0)" · "+data.skipped+" unavailable" else "")
-        listEntries=directories.map{ListEntry.Folder(it)}+files.map{ListEntry.Entry(Match(it),false)}
-        if(directories.isEmpty()&&files.isEmpty())message("Empty folder","No accessible entries.")
+        section(data.folders.size.toString()+" folders · "+data.items.size+" files"+if(data.skipped>0)" · "+data.skipped+" unavailable" else "")
+        listEntries=folderEntries(data)
+        if(data.folders.isEmpty()&&data.items.isEmpty())message("Empty folder","No accessible entries.")
     }
     private fun largestPage() {
         row("Select ▾" to {selectListed()},"Organize largest" to {group()})
@@ -782,8 +854,8 @@ class RecoveryActivity:Activity() {
     private fun visibleHits():List<Match>{
         val active=activeFileView()
         val start=active.firstVisiblePosition.coerceAtLeast(0)
-        val end=(active.lastVisiblePosition+1).coerceAtMost(listEntries.size)
-        return if(start<end)listEntries.subList(start,end).mapNotNull{(it as? ListEntry.Entry)?.match} else emptyList()
+        val end=(active.lastVisiblePosition+1).coerceAtMost(publishedEntries.size)
+        return if(start<end)publishedEntries.subList(start,end).mapNotNull{(it as? ListEntry.Entry)?.match} else emptyList()
     }
     // Inline choices deliberately avoid the modal single-choice dialog used by the failing interaction.
     private fun selectSort(next:Recovery.SortOrder) {
@@ -1131,8 +1203,10 @@ class RecoveryActivity:Activity() {
             }.show()
     }
     private fun preferences() {
-        if(busy)return
         val layout=vertical().apply{setPadding(dp(18),dp(12),dp(18),dp(12))}
+        val pkg=packageManager.getPackageInfo(packageName,0)
+        layout.addView(label("Build "+pkg.versionName+" · "+pkg.longVersionCode,13,ink,true))
+        layout.addView(label(packageName,11,muted))
         layout.addView(label("Claude Haiku 5.5",18,ink,true))
         layout.addView(label(if(keys.configured())"API key saved in Android Keystore-protected storage." else "Enter your Anthropic API key to enable intelligent grouping.",13,muted))
         val input=EditText(this).apply{hint=if(keys.configured())"Replace API key (optional)" else "Anthropic API key";inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD;setSingleLine(true);isSaveEnabled=false}
@@ -1149,6 +1223,7 @@ class RecoveryActivity:Activity() {
         if(keys.configured())layout.addView(button("Remove saved key",false){try{keys.clear();dialog.dismiss();render()}catch(e:Exception){status.text="Unable to clear key"}})
         dialog.show()
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
+            if(busy){input.error="Finish the active task before changing credentials";return@setOnClickListener}
             try {
                 if(input.text.isNotBlank()){val key=input.text.toString().trim();keys.save(key);check(keys.read()==key){"Saved key could not be read"}}
                 else require(keys.configured()){"Enter an API key"}
