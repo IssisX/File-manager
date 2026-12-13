@@ -304,19 +304,19 @@ class RecoveryActivity:Activity() {
         selectionLabel=label("",12,ink,true).apply{maxLines=2}
         selectionBar.addView(selectionLabel,LinearLayout.LayoutParams(0,-2,1f))
         selectionBar.addView(button("×",false){selected.clear();render(false)}.apply{contentDescription="Clear selection"},LinearLayout.LayoutParams(dp(42),dp(44)))
-        selectionBar.addView(button("Drive",true){ startOffload(selected.values.toList()) }.apply{contentDescription="Move or offload selected files to Google Drive"},LinearLayout.LayoutParams(-2,dp(44)).apply{marginStart=dp(4)})
-        selectionBar.addView(button("Delete",false){ confirmMutation(selected.values.toList(),null) }.apply{setTextColor(danger);background=round(surface,9,line)},LinearLayout.LayoutParams(-2,dp(44)).apply{marginStart=dp(4)})
+        selectionBar.addView(button("Transfer",true){ startOffload(selected.values.toList()) }.apply{contentDescription="Transfer selected files"},LinearLayout.LayoutParams(-2,dp(44)).apply{marginStart=dp(4)})
         selectionBar.addView(button("More ▾",false){ selectionActions() },LinearLayout.LayoutParams(-2,dp(44)).apply{marginStart=dp(4)})
         root.addView(selectionBar)
         root.addView(View(this).apply{setBackgroundColor(line)},LinearLayout.LayoutParams(-1,dp(1)))
         val nav=horizontal().apply { setPadding(dp(10),dp(5),dp(10),dp(5)); setBackgroundColor(surface) }
-        for(name in listOf("Files","Home")) {
-            val b=button(if(name=="Home")"Storage" else name,false){ switch(name) }
+        for(name in listOf("Files","Home","Drive")) {
+            val navLabel=when(name){"Home"->"Storage";"Drive"->"Transfers";else->name}
+            val b=button(navLabel,false){if(name=="Drive")openDrivePage() else switch(name)}
             tabs[name]=b
-            val icon=if(name=="Home")R.drawable.ic_storage_outline else R.drawable.ic_folder_outline
+            val icon=when(name){"Home"->R.drawable.ic_storage_outline;"Drive"->R.drawable.ic_cloud_outline;else->R.drawable.ic_folder_outline}
             b.setCompoundDrawablesWithIntrinsicBounds(icon,0,0,0)
-            b.compoundDrawablePadding=dp(7);b.setPadding(dp(16),0,dp(12),0)
-            nav.addView(b,LinearLayout.LayoutParams(0,dp(48),1f).apply{if(name=="Home")marginStart=dp(8)})
+            b.compoundDrawablePadding=dp(4);b.setPadding(dp(6),0,dp(6),0);b.textSize=12f
+            nav.addView(b,LinearLayout.LayoutParams(0,dp(46),1f).apply{if(name!="Files")marginStart=dp(5)})
         }
         root.addView(nav)
         root.requestApplyInsets()
@@ -628,13 +628,13 @@ class RecoveryActivity:Activity() {
     }
     private fun render(resetScroll:Boolean=true) {
         CrashReport.operation=page+if(page=="Search")" / "+searchSort.name else ""
-        title.text=openedGroup?.name ?: when(page){"Files"->"Files";"Search"->"Search";"Groups"->"Review groups";"Largest"->"Largest files";"Copies"->"Duplicate files";"Cleanup"->"Cleanup recommendations";"Drive"->"Drive transfers";"Index"->"Content & OCR index";else->"Storage"}
+        title.text=openedGroup?.name ?: when(page){"Files"->"Files";"Search"->"Search";"Groups"->"Review groups";"Largest"->"Largest files";"Copies"->"Duplicate files";"Cleanup"->"Cleanup recommendations";"Drive"->"Transfers";"Index"->"Content & OCR index";else->"Storage"}
         // One chrome everywhere: the search bar stays put on every page.
         // Inside an opened group it hides, because searching would abandon
         // the group; the hint still names what the box means here.
-        searchBar.visibility=if(openedGroup==null)View.VISIBLE else View.GONE
+        searchBar.visibility=if(openedGroup==null&&page !in setOf("Drive","Index"))View.VISIBLE else View.GONE
         query.hint=if(page=="Files"&&folder.isNotEmpty())"Search "+folder.substringAfterLast('/') else if(page=="Groups")"Describe files to organize" else "Search files · *.zip"
-        tabs.forEach{(name,b)->val active=if(name=="Files")page in setOf("Files","Search") else page !in setOf("Files","Search"); b.background=round(if(active)raised else surface,12,if(active)line else null);b.setTextColor(if(active)accent else muted);b.compoundDrawableTintList=ColorStateList.valueOf(if(active)accent else muted);b.setTypeface(b.typeface,if(active)Typeface.BOLD else Typeface.NORMAL)}
+        tabs.forEach{(name,b)->val active=when(name){"Files"->page in setOf("Files","Search");"Drive"->page=="Drive";else->page !in setOf("Files","Search","Drive")}; b.background=round(if(active)raised else surface,12,if(active)line else null);b.setTextColor(if(active)accent else muted);b.compoundDrawableTintList=ColorStateList.valueOf(if(active)accent else muted);b.setTypeface(b.typeface,if(active)Typeface.BOLD else Typeface.NORMAL)}
         selectionBar.visibility=if(selected.isEmpty())View.GONE else View.VISIBLE
         selectionLabel.text=selected.size.toString()+" selected · "+bytes(selected.values.sumOf{it.bytes})
         refreshLiveDriveBanner()
@@ -729,22 +729,10 @@ class RecoveryActivity:Activity() {
         }
         recoveryRow(recovery,R.drawable.ic_cleanup_outline,"Cleanup","Ranked review opportunities",
             if(cleanupGroups.isEmpty())"" else bytes(cleanupGroups.sumOf{g->g.members.sumOf{it.bytes}})+" to review"){analyzeCleanup()}
-        recoveryRow(recovery,R.drawable.ic_ai_outline,"AI groups","Claude-assisted organization",
-            if(aiGroups.isEmpty())"" else aiGroups.size.toString()+" groups"){switch("Groups")}
-        val directHomeReceipts=receipts.filter(::isDirectDriveReceipt)
-        val pendingReceipts=directHomeReceipts.count{it.isPending}
-        val readyReceipts=directHomeReceipts.count{it.isReadyForRemoval}
-        val driveBadge=if(driveTransferState.running){
-            (if(driveTransferState.isPickerCopy)"Copying " else "Uploading ")+driveTransferState.batchPercent+"%"
-        }else listOfNotNull(
-            if(pendingReceipts>0)"$pendingReceipts pending" else null,
-            if(readyReceipts>0)"$readyReceipts verified" else null
-        ).joinToString(" · ")
-        recoveryRow(recovery,R.drawable.ic_cloud_outline,"Drive transfers","Verified Google Drive offloads & copy-only exports",
-            driveBadge){openDrivePage()}
-        val idxCount=indexOverview?.indexedFiles ?: indexStats?.files ?: 0
-        recoveryRow(recovery,R.drawable.ic_ai_outline,"Content & OCR index","Search inside PDFs, Office docs, code, and images",
-            if(idxCount>0)"$idxCount indexed" else "",last=true){switch("Index")}
+        recoveryRow(recovery,R.drawable.ic_ai_outline,"More tools","AI organization & content indexing","",last=true){
+            val names=arrayOf("AI groups","Content & OCR index")
+            AlertDialog.Builder(this).setTitle("Storage tools").setItems(names){_,i->switch(if(i==0)"Groups" else "Index")}.show()
+        }
         section("Largest folders",if(s==null)"Loading catalog…" else s.count.toString()+" files cataloged · "+bytes(s.bytes)+" logical size")
         val foldersCard=vertical().apply{background=round(surface,14,line);setPadding(dp(10),dp(4),dp(10),dp(4))}
         content.addView(foldersCard)
@@ -1783,9 +1771,9 @@ class RecoveryActivity:Activity() {
         }
         if(fallbackItems.isNotEmpty()){
             cardBox.addView(label("Need a copy-only export while Cloud Console setup finishes? Android's Document Picker can copy ${fallbackItems.size} file(s) (${bytes(fallbackItems.sumOf{it.bytes})}), but provider staging is not cloud-commit proof so local originals remain kept.",11,muted).apply{setPadding(0,0,0,dp(6))})
-            cardBox.addView(button("Copy via Document Picker (Copy-Only, ${fallbackItems.size})",false){
+            cardBox.addView(button("Other copy destinations (${fallbackItems.size})",false){
                 dialogHolder[0]?.dismiss()
-                beginDocumentCreateFlow(fallbackItems,emptyList())
+                showTransferChoices(fallbackItems,emptyList())
             },LinearLayout.LayoutParams(-1,dp(44)))
         }
         body.addView(cardBox)
@@ -1944,7 +1932,7 @@ class RecoveryActivity:Activity() {
             val notes=pendingPickerExtraNotes
             pendingPickerItems=emptyList();pendingPickerUris.clear();pendingPickerIndex=0
             persistPendingCopy()
-            startDocumentTransferBatch(items,DocumentOffload.TargetSpec(perFileUris=uris),notes)
+            reviewDocumentDestination(items,DocumentOffload.TargetSpec(perFileUris=uris),notes)
             return
         }
         val current=pendingPickerItems[pendingPickerIndex]
@@ -1984,6 +1972,49 @@ class RecoveryActivity:Activity() {
         }catch(e:Exception){
             pendingTreeItems=emptyList();persistPendingCopy()
             status.text="Folder picker unavailable: "+(e.message ?: e.javaClass.simpleName)
+        }
+    }
+    private fun destinationName(uri:Uri):String?{
+        return try{
+            val doc=if(android.provider.DocumentsContract.isTreeUri(uri))
+                android.provider.DocumentsContract.buildDocumentUriUsingTree(uri,android.provider.DocumentsContract.getTreeDocumentId(uri))
+                else uri
+            contentResolver.query(doc,arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),null,null,null)?.use{c->
+                if(c.moveToFirst()&&!c.isNull(0))c.getString(0)?.takeIf{it.isNotBlank()} else null
+            }
+        }catch(_:Exception){null}
+    }
+    private fun reviewDocumentDestination(items:List<Recovery.Item>,targets:DocumentOffload.TargetSpec,extraNotes:List<String>){
+        if(!mutationReady()||items.isEmpty())return
+        runTask("Local · checking destination"){
+            val tree=targets.treeUri
+            val destination=if(tree!=null){
+                DocumentOffload.providerLabel(tree)+"\nFolder: "+(destinationName(tree)?:"Name not supplied by provider; check your picker selection")
+            }else{
+                val groups=items.groupBy{targets.perFileUris[it.path]?.let(DocumentOffload::providerLabel)?:"Unknown provider"}
+                groups.entries.joinToString("\n"){(provider,group)->provider+" · "+group.size+" file(s)"}+
+                    "\n\n"+items.take(12).joinToString("\n"){item->
+                        val name=targets.perFileUris[item.path]?.let(::destinationName)
+                        item.file.name+" → "+(name?:"Name not supplied by provider")
+                    }+(if(items.size>12)"\n…and "+(items.size-12)+" more" else "")+
+                    "\n\nThis route does not supply a folder path. Choose a folder or open Google Drive to select an explicit location."
+            }
+            ui{
+                val body=vertical().apply{setPadding(dp(16),dp(8),dp(16),dp(8))}
+                body.addView(label(items.size.toString()+" files · "+bytes(items.sumOf{it.bytes}),15,ink,true))
+                body.addView(label(destination,13,ink).apply{setPadding(0,dp(8),0,dp(8));setTextIsSelectable=true})
+                val mirror=CheckBox(this).apply{text="Keep source subfolders";isChecked=targets.mirrorFolders;setTextColor(ink);buttonTintList=ColorStateList.valueOf(accent)}
+                if(tree!=null)body.addView(mirror)
+                body.addView(label("Copy only. Originals stay; provider readback is not cloud verification.",12,muted))
+                AlertDialog.Builder(this).setTitle("Confirm copy destination")
+                    .setView(ScrollView(this).apply{addView(body)})
+                    .setNegativeButton("Cancel",null)
+                    .setNeutralButton("Change"){_,_->showTransferChoices(items,extraNotes)}
+                    .setPositiveButton("Start copy"){_,_->
+                        if(tree!=null)setDriveMirrorPref(mirror.isChecked)
+                        startDocumentTransferBatch(items,targets.copy(mirrorFolders=tree!=null&&mirror.isChecked),extraNotes)
+                    }.show()
+            }
         }
     }
     private fun startDocumentTransferBatch(
@@ -2026,7 +2057,7 @@ class RecoveryActivity:Activity() {
                 .setMessage("You picked destinations for ${pickedItems.size} file(s) before stopping selection. Local originals will be kept.")
                 .setNegativeButton("Cancel all"){_,_->status.text="Copy cancelled"}
                 .setPositiveButton("Start copy (${pickedItems.size})"){_,_->
-                    startDocumentTransferBatch(pickedItems,DocumentOffload.TargetSpec(perFileUris=pickedUris),notes)
+                    reviewDocumentDestination(pickedItems,DocumentOffload.TargetSpec(perFileUris=pickedUris),notes)
                 }.show()
         }else{
             status.text="Destination selection cancelled"
@@ -2103,7 +2134,7 @@ class RecoveryActivity:Activity() {
                     try{
                         contentResolver.takePersistableUriPermission(tree,Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
                     }catch(_:Exception){}
-                    startDocumentTransferBatch(items,DocumentOffload.TargetSpec(treeUri=tree,mirrorFolders=driveMirrorPref()),notes)
+                    reviewDocumentDestination(items,DocumentOffload.TargetSpec(treeUri=tree,mirrorFolders=driveMirrorPref()),notes)
                 }else{
                     status.text="Folder selection cancelled"
                 }
@@ -2169,77 +2200,69 @@ class RecoveryActivity:Activity() {
                     beginDocumentCreateFlow(valid,rejected)
                     return@ui
                 }
-                val outer=vertical().apply{setPadding(dp(14),dp(10),dp(14),dp(10));setBackgroundColor(bg)}
-                val summaryCard=vertical().apply{
-                    background=round(surface,12,line);setPadding(dp(14),dp(12),dp(14),dp(12))
-                    outer.addView(this,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=dp(10)})
-                }
-                summaryCard.addView(label("${valid.size} file${if(valid.size==1)"" else "s"} · ${bytes(valid.sumOf{it.bytes})}",16,ink,true))
-                if(valid.size<=3){
-                    summaryCard.addView(label(valid.joinToString("\n"){it.path},11,accent).apply{setPadding(0,dp(4),0,dp(4))})
-                }
-                if(rounded>0)summaryCard.addView(label("$rounded provisional timestamp(s) refreshed from storage.",11,muted))
-                if(rejected.isNotEmpty()){
-                    summaryCard.addView(label("${rejected.size} changed/unavailable file(s) excluded.",12,danger,true).apply{setPadding(0,dp(4),0,0)})
-                }
-                val moveCheck=CheckBox(this).apply{
-                    text="Move mode (Direct Google Drive API only): prompt to delete local originals after server SHA-256 verification"
-                    isChecked=driveMoveModePref()
-                    setTextColor(ink);textSize=12.5f
-                    buttonTintList=ColorStateList.valueOf(accent)
-                    setPadding(0,dp(8),0,dp(4))
-                }
-                summaryCard.addView(moveCheck)
-                summaryCard.addView(label("Safety guarantee: local files are never deleted during upload. Local removal is enabled only when Direct Google Drive Cloud API confirms remote byte-size and server SHA-256. Document/Folder Picker routes are copy-only and always retain local originals.",11,muted))
-
-                val dlgHolder=arrayOfNulls<AlertDialog>(1)
-                fun methodCard(titleText:String,descText:String,btnText:String,primary:Boolean,onClick:(Boolean)->Unit){
-                    val c=vertical().apply{
-                        background=round(if(primary)raised else surface,12,if(primary)accent else line)
-                        setPadding(dp(14),dp(12),dp(14),dp(12))
-                        outer.addView(this,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=dp(8)})
-                    }
-                    c.addView(label(titleText,14,if(primary)accent else ink,true))
-                    c.addView(label(descText,12,muted).apply{setPadding(0,dp(3),0,dp(10))})
-                    c.addView(button(btnText,primary){
-                        val moveMode=moveCheck.isChecked
-                        setDriveMoveModePref(moveMode)
-                        dlgHolder[0]?.dismiss()
-                        onClick(moveMode)
-                    },LinearLayout.LayoutParams(-1,dp(44)))
-                }
-
-                methodCard(
-                    "Direct Google Drive Cloud API (Verified Offload)",
-                    "Uploads directly into '${DriveOffload.OFFLOAD_ROOT_FOLDER}' with resumable sessions, independent Drive server SHA-256 verification, and optional verified local removal.",
-                    "Connect Direct Drive API…",
-                    true
-                ){moveMode->
-                    driveAuthorize(fallbackItems=valid,promptDelete=moveMode){token->
-                        confirmDriveAccount(token,valid,moveMode,rejected)
-                    }
-                }
-
-                methodCard(
-                    "Copy via Android Document Picker (Copy-Only)",
-                    "Streams a copy to a destination chosen in Android's system picker (Drive app, Downloads, or cloud storage). Provider read-back checks written stream bytes only — cloud upload completion is not verified and local originals stay kept.",
-                    if(valid.size==1)"Copy via Document Picker…" else "Pick Copy Destinations (${valid.size} files)…",
-                    false
-                ){_->beginDocumentCreateFlow(valid,rejected)}
-
-                methodCard(
-                    "Copy Batch to Folder (SD / USB / SAF · Copy-Only)",
-                    "Creates new copies inside a chosen directory tree without overwriting existing files. Copy-only; local originals stay kept.",
-                    "Copy to Destination Folder…",
-                    false
-                ){_->beginDocumentTreeFlow(valid,rejected)}
-
-                val dlg=AlertDialog.Builder(this).setTitle("Verified Google Drive Offload & Copy")
-                    .setView(ScrollView(this).apply{addView(outer)})
-                    .setNegativeButton("Cancel",null).create()
-                dlgHolder[0]=dlg
-                dlg.show()
+                showTransferChoices(valid,rejected,rounded)
             }
+        }
+    }
+    private fun showTransferChoices(items:List<Recovery.Item>,extraNotes:List<String>,rounded:Int=0){
+        if(items.isEmpty())return
+        val body=vertical().apply{setPadding(dp(16),dp(8),dp(16),dp(8));setBackgroundColor(surface)}
+        body.addView(label(items.size.toString()+" file(s) · "+bytes(items.sumOf{it.bytes}),16,ink,true))
+        if(extraNotes.isNotEmpty())body.addView(label(extraNotes.size.toString()+" changed/unavailable files excluded.",12,danger))
+        if(rounded>0)body.addView(label(rounded.toString()+" provisional timestamps refreshed.",11,muted))
+        val holder=arrayOfNulls<AlertDialog>(1)
+        fun option(name:String,detail:String,primary:Boolean=false,action:()->Unit){
+            body.addView(button(name,primary){holder[0]?.dismiss();action()},LinearLayout.LayoutParams(-1,dp(46)).apply{topMargin=dp(8)})
+            body.addView(label(detail,12,muted).apply{setPadding(dp(2),dp(3),dp(2),dp(2))})
+        }
+        option("Save in Google Drive","Open the Drive app's own save flow. Choose a location there; Drive handles upload and originals stay.",true){saveInDriveApp(items,extraNotes)}
+        option("Choose folder","Select a directory in Android's picker. Confirm the destination before copying."){beginDocumentTreeFlow(items,extraNotes)}
+        val more=button("More transfer options ▾",false){}
+        val advanced=vertical().apply{visibility=View.GONE}
+        more.setOnClickListener{
+            val open=advanced.visibility!=View.VISIBLE
+            advanced.visibility=if(open)View.VISIBLE else View.GONE
+            more.text=if(open)"More transfer options ▴" else "More transfer options ▾"
+        }
+        body.addView(more,LinearLayout.LayoutParams(-1,dp(44)).apply{topMargin=dp(8)})
+        advanced.addView(button("Choose per-file locations",false){holder[0]?.dismiss();beginDocumentCreateFlow(items,extraNotes)})
+        advanced.addView(label("Use the system save picker for each file. Copy only; originals stay.",12,muted))
+        advanced.addView(button("Verified Drive offload",false){
+            holder[0]?.dismiss()
+            val move=driveMoveModePref()
+            driveAuthorize(fallbackItems=items,promptDelete=move){token->confirmDriveAccount(token,items,move,extraNotes)}
+        },LinearLayout.LayoutParams(-1,dp(44)).apply{topMargin=dp(6)})
+        advanced.addView(label("Direct API upload to My Drive or File Manager Offloads. Server-verified local removal is available.",12,muted))
+        body.addView(advanced)
+        val dialog=AlertDialog.Builder(this).setTitle("Transfer files").setView(ScrollView(this).apply{addView(body)})
+            .setNegativeButton("Cancel",null).create()
+        holder[0]=dialog;dialog.show()
+    }
+    private fun saveInDriveApp(items:List<Recovery.Item>,extraNotes:List<String>){
+        if(items.size>80){
+            AlertDialog.Builder(this).setTitle("Large batch")
+                .setMessage("Use up to 80 files per Drive app handoff, or choose a destination folder.")
+                .setNegativeButton("Cancel",null).setPositiveButton("Choose folder"){_,_->beginDocumentTreeFlow(items,extraNotes)}.show()
+            return
+        }
+        try{
+            check(granted()&&items.all(Recovery::unchanged)){"Files changed; select again"}
+            val uris=ArrayList(items.map{FileProvider.getUriForFile(this,packageName+".recovery",it.file)})
+            val send=Intent(if(uris.size==1)Intent.ACTION_SEND else Intent.ACTION_SEND_MULTIPLE).apply{
+                type=if(items.size==1)DocumentOffload.mimeTypeFor(items.first().file) else "*/*"
+                if(uris.size==1)putExtra(Intent.EXTRA_STREAM,uris.first()) else putParcelableArrayListExtra(Intent.EXTRA_STREAM,uris)
+                clipData=ClipData.newRawUri("Files",uris.first()).apply{uris.drop(1).forEach{addItem(ClipData.Item(it))}}
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                setPackage("com.google.android.apps.docs")
+            }
+            startActivity(send)
+            status.text="Opened Google Drive. Confirm the location and upload there; originals retained."
+        }catch(e:Exception){
+            AlertDialog.Builder(this).setTitle("Cannot open Drive save flow")
+                .setMessage((e.message ?: "Drive app unavailable")+"\nChoose a folder or use the system save picker instead.")
+                .setNegativeButton("Cancel",null)
+                .setPositiveButton("Choose folder"){_,_->beginDocumentTreeFlow(items,extraNotes)}
+                .setNeutralButton("File locations"){_,_->beginDocumentCreateFlow(items,extraNotes)}.show()
         }
     }
     private fun driveMirrorPref():Boolean=getSharedPreferences("drive_prefs",MODE_PRIVATE).getBoolean("mirror_folders",true)
@@ -2401,6 +2424,9 @@ class RecoveryActivity:Activity() {
                         setTextColor(ink);buttonTintList=ColorStateList.valueOf(accent)
                         setPadding(0,dp(4),0,dp(4))
                     }
+                    val destination=label(if(mirrorBox.isChecked)"Destination: My Drive / File Manager Offloads / source subfolders" else "Destination: My Drive root",13,ink,true)
+                    mirrorBox.setOnCheckedChangeListener{_,checked->destination.text=if(checked)"Destination: My Drive / File Manager Offloads / source subfolders" else "Destination: My Drive root"}
+                    body.addView(destination)
                     body.addView(mirrorBox)
                     body.addView(moveBox)
                     AlertDialog.Builder(this).setTitle("Upload to "+account.email)
@@ -2602,7 +2628,7 @@ class RecoveryActivity:Activity() {
 
         val secondary=mutableListOf<Pair<String,()->Unit>>("Connect Direct API" to {showDriveReceipts()})
         if(selected.isNotEmpty()&&!live.running){
-            secondary.add("Offload selected ("+selected.size+")" to {startOffload(selected.values.toList())})
+            secondary.add("Transfer selected ("+selected.size+")" to {startOffload(selected.values.toList())})
         }
         if(removedHistory.isNotEmpty())secondary.add("Clear history ("+removedHistory.size+")" to {
             AlertDialog.Builder(this).setTitle("Clear removed history")
@@ -2614,7 +2640,7 @@ class RecoveryActivity:Activity() {
         row(*secondary.toTypedArray())
 
         if(directReceipts.isEmpty()&&!live.running){
-            message("No verified Drive transfers yet","Select files in Files, Largest, Search, or Cleanup and tap the gold Drive button on the bottom bar.")
+            message("No verified transfers yet","Select files and tap Transfer. Copies through other apps are managed by those apps.")
             return
         }
         if(directReceipts.isEmpty())return
@@ -2873,8 +2899,6 @@ class RecoveryActivity:Activity() {
         val items=selected.values.toList()
         val single=items.singleOrNull()
         val actions=mutableListOf<Pair<String,()->Unit>>(
-            "Verified Google Drive offload…" to {startOffload(items)},
-            "Copy via Document Picker (copy-only)…" to {startOffload(items,directPickerOnly=true)},
             "Move to folder…" to {pickScope(folder,"Move to"){destination->confirmMutation(items,destination)}}
         )
         if(single!=null){
@@ -2882,6 +2906,7 @@ class RecoveryActivity:Activity() {
             actions.add("File details & SHA-256" to {showFileDetailsDialog(single)})
         }
         actions.add("Share copies" to {share(items)})
+        actions.add("Delete local files…" to {confirmMutation(items,null)})
         AlertDialog.Builder(this).setTitle(items.size.toString()+" file"+(if(items.size==1)"" else "s")+" · "+bytes(items.sumOf{it.bytes}))
             .setItems(actions.map{it.first}.toTypedArray()){_,i->actions[i].second()}.show()
     }
