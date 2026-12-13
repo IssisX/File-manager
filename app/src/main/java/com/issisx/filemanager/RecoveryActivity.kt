@@ -108,6 +108,7 @@ class RecoveryActivity:Activity() {
     private var searchScope=Recovery.SearchScope()
     private var resultScope=Recovery.SearchScope()
     private var searchSort=Recovery.SortOrder.RELEVANCE
+    private var sortMenuOpen=false
     private var searchTerm=""
     private var searchDetail=""
     @Volatile private var contentMatches=emptyList<Match>()
@@ -295,7 +296,7 @@ class RecoveryActivity:Activity() {
         }
     }
     private fun switch(name:String) {
-        page=name;limit=80;openedGroup=null;groupParent=null;render()
+        page=name;limit=80;openedGroup=null;groupParent=null;sortMenuOpen=false;render()
         if(name=="Largest")refreshCatalogView()
     }
     private fun cancelSearch(){
@@ -557,13 +558,16 @@ class RecoveryActivity:Activity() {
         val end=(fileList.lastVisiblePosition+1).coerceAtMost(listEntries.size)
         return if(start<end)listEntries.subList(start,end).mapNotNull{(it as? ListEntry.Entry)?.match} else emptyList()
     }
-    private fun chooseSort() {
-        val options=Recovery.SortOrder.entries.toTypedArray()
-        AlertDialog.Builder(this).setTitle("Sort results")
-            .setSingleChoiceItems(options.map{it.label}.toTypedArray(),options.indexOf(searchSort)){dialog,i->
-                val next=options[i];dialog.dismiss()
-                if(next!=searchSort){searchSort=next;if(searchTerm.isNotEmpty())find(reorder=true) else render()}
-            }.setNegativeButton("Cancel",null).show()
+    // Inline choices deliberately avoid the modal single-choice dialog used by the failing interaction.
+    private fun selectSort(next:Recovery.SortOrder) {
+        sortMenuOpen=false
+        if(next==searchSort){render(false);return}
+        searchSort=next
+        if(searchTerm.isNotEmpty()){
+            searchDetail="Sorting saved results…"
+            status.text=searchDetail
+            startCatalogSearch(false,false,true)
+        }else render(false)
     }
     private fun searchPage() {
         row("Location: "+(if(searchScope.folder.isEmpty())"Storage" else searchScope.folder.substringAfterLast('/')) to {chooseScope()},
@@ -571,12 +575,35 @@ class RecoveryActivity:Activity() {
                 searchScope=searchScope.copy(recursive=!searchScope.recursive)
                 if(query.text.isNotBlank())find() else render()
             })
-        row((if(searchSort==Recovery.SortOrder.RELEVANCE)"Sort ▾" else searchSort.label+" ▾") to {chooseSort()},"Select ▾" to {selectResults()},"More ▾" to {
+        val choices=vertical().apply {
+            background=round(surface,6,line)
+            setPadding(dp(5),dp(5),dp(5),dp(5))
+            visibility=if(sortMenuOpen)View.VISIBLE else View.GONE
+        }
+        row("Sort ▾" to {
+            // Opening the chooser must not replace the list, start a query, or create a window.
+            CrashReport.operation="Search / open sort"
+            sortMenuOpen=!sortMenuOpen
+            choices.visibility=if(sortMenuOpen)View.VISIBLE else View.GONE
+        },"Select ▾" to {selectResults()},"More ▾" to {
             AlertDialog.Builder(this).setTitle("Search actions").setItems(arrayOf("AI group results","Refresh location","Back to folders")){_,i->
                 when(i){0->group();1->find(true);2->switch("Files")}
             }.show()
         })
-        content.addView(label(scopeLabel(searchScope),11,muted))
+        Recovery.SortOrder.entries.chunked(3).forEach { options->
+            val lineRow=horizontal()
+            options.forEachIndexed { index,order->
+                val choice=button(order.label,order==searchSort){selectSort(order)}
+                choice.contentDescription=order.label
+                choice.isSelected=order==searchSort
+                choice.textSize=12f
+                choice.setPadding(dp(4),0,dp(4),0)
+                lineRow.addView(choice,LinearLayout.LayoutParams(0,dp(44),1f).apply{if(index>0)marginStart=dp(4)})
+            }
+            choices.addView(lineRow,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=dp(4)})
+        }
+        content.addView(choices,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=dp(4)})
+        content.addView(label(searchSort.label+" · "+scopeLabel(resultScope),11,muted))
         if(searchTerm.isEmpty()) {message("Search by name or content","Wildcards: *.zip, report-??.pdf, Download/**/*.apk. Plain text also searches indexed contents.");return}
         if(localHits.isEmpty())message(if(searching||contentSearching)"Searching…" else "No catalog matches",if(searching||contentSearching)"Results appear as discoveries are committed." else "Catalog coverage may be incomplete. Try another pattern or refresh the location.")
         else section(localHits.size.toString()+" loaded results")
@@ -724,6 +751,7 @@ class RecoveryActivity:Activity() {
         if(term.isEmpty()||term.length>512){status.text="Enter a search pattern of 1–512 characters";return}
         (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(query.windowToken,0)
         if(!reorder){
+            sortMenuOpen=false
             cancelSearch()
             if(page=="Files")searchScope=Recovery.SearchScope(folder,true)
             else if(page!="Search")searchScope=Recovery.SearchScope()
