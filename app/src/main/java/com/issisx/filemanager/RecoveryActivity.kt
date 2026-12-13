@@ -71,6 +71,11 @@ class RecoveryActivity:Activity() {
     private lateinit var listPanel:LinearLayout
     private lateinit var listControls:LinearLayout
     private lateinit var fileList:ListView
+    private lateinit var fileGrid:GridView
+    private lateinit var gridAdapter:BaseAdapter
+    private lateinit var viewButton:Button
+    private var gridMode=false
+    private fun activeFileView():AbsListView=if(gridMode)fileGrid else fileList
     private lateinit var fileAdapter:BaseAdapter
     private var listEntries=emptyList<ListEntry>()
     private sealed interface ListEntry {
@@ -142,6 +147,7 @@ class RecoveryActivity:Activity() {
         CrashReport.install(applicationContext)
         index=Index(applicationContext); searchIndex=Index(applicationContext); keys=ApiKeyStore(this); files=FileCatalog.get(applicationContext); offloadJournal=OffloadJournal(applicationContext)
         permissionPrompted=savedInstanceState?.getBoolean("permissionPrompted") ?: false
+        gridMode=getSharedPreferences("file_presentation",MODE_PRIVATE).getBoolean("grid",false)
         root=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setBackgroundColor(bg) }
         setContentView(root)
         root.setOnApplyWindowInsetsListener { v,insets ->
@@ -156,6 +162,9 @@ class RecoveryActivity:Activity() {
         title=label("Storage",18,ink,true).apply{maxLines=1;ellipsize=TextUtils.TruncateAt.END}
         header.addView(title,LinearLayout.LayoutParams(0,dp(48),1f))
         title.gravity=Gravity.CENTER_VERTICAL
+        viewButton=button(if(gridMode)"List" else "Grid",false){toggleFileView()}
+        viewButton.contentDescription=if(gridMode)"Show list" else "Show icon grid"
+        header.addView(viewButton,LinearLayout.LayoutParams(dp(64),dp(44)).apply{marginEnd=dp(4)})
         header.addView(button("Settings",false){ preferences() })
         root.addView(header)
         searchBar=horizontal().apply { setPadding(dp(12),0,dp(12),dp(4)); gravity=Gravity.CENTER_VERTICAL }
@@ -212,6 +221,24 @@ class RecoveryActivity:Activity() {
         }
         fileList.adapter=fileAdapter
         listPanel.addView(fileList,LinearLayout.LayoutParams(-1,0,1f))
+        fileGrid=GridView(this).apply{
+            numColumns=GridView.AUTO_FIT;columnWidth=dp(122);stretchMode=GridView.STRETCH_COLUMN_WIDTH
+            horizontalSpacing=dp(8);verticalSpacing=dp(8)
+            setPadding(dp(12),dp(8),dp(12),dp(8));clipToPadding=false
+            visibility=View.GONE
+        }
+        gridAdapter=object:BaseAdapter(){
+            override fun getCount()=listEntries.size
+            override fun getItem(position:Int)=listEntries[position]
+            override fun getItemId(position:Int)=position.toLong()
+            override fun getView(position:Int,convertView:View?,parent:android.view.ViewGroup):View{
+                val wrapper=(convertView as? LinearLayout ?: vertical()).apply{removeAllViews()}
+                gridTile(getItem(position),wrapper)
+                return wrapper
+            }
+        }
+        fileGrid.adapter=gridAdapter
+        listPanel.addView(fileGrid,LinearLayout.LayoutParams(-1,0,1f))
         root.addView(listPanel,LinearLayout.LayoutParams(-1,0,1f))
         selectionBar=horizontal().apply { gravity=Gravity.CENTER_VERTICAL; setPadding(dp(12),dp(4),dp(12),dp(4)); setBackgroundColor(raised) }
         selectionLabel=label("",12,ink,true).apply{maxLines=2}
@@ -274,8 +301,9 @@ class RecoveryActivity:Activity() {
     private fun captureListScroll() {
         // Context.fileList() makes ::fileList ambiguous; uiReady gates instead.
         if(uiReady&&listEntries.isNotEmpty()){
-            pendingListFirst=fileList.firstVisiblePosition
-            pendingListOffset=fileList.getChildAt(0)?.top ?: 0
+            val active=activeFileView()
+            pendingListFirst=active.firstVisiblePosition
+            pendingListOffset=active.getChildAt(0)?.top ?: 0
         }
     }
     // The selection lives in a private file, not the saved-state bundle:
@@ -371,8 +399,9 @@ class RecoveryActivity:Activity() {
         outState.putString("searchSort",searchSort.name)
         saveSelection()
         if(uiReady){
-            outState.putInt("listFirst",fileList.firstVisiblePosition)
-            outState.putInt("listOffset",fileList.getChildAt(0)?.top ?: 0)
+            val active=activeFileView()
+            outState.putInt("listFirst",active.firstVisiblePosition)
+            outState.putInt("listOffset",active.getChildAt(0)?.top ?: 0)
             outState.putInt("scrollY",scroll.scrollY)
         }
         super.onSaveInstanceState(outState)
@@ -484,6 +513,11 @@ class RecoveryActivity:Activity() {
         val showList=openedGroup!=null||page in setOf("Files","Search","Largest")
         scroll.visibility=if(showList)View.GONE else View.VISIBLE
         listPanel.visibility=if(showList)View.VISIBLE else View.GONE
+        viewButton.visibility=if(showList&&granted())View.VISIBLE else View.GONE
+        viewButton.text=if(gridMode)"List" else "Grid"
+        viewButton.contentDescription=if(gridMode)"Show list" else "Show icon grid"
+        fileList.visibility=if(gridMode)View.GONE else View.VISIBLE
+        fileGrid.visibility=if(gridMode)View.VISIBLE else View.GONE
         backButton.visibility=if(openedGroup!=null||page !in setOf("Home","Files")||folder.isNotEmpty()&&page=="Files")View.VISIBLE else View.GONE
         content=if(showList)listControls else normalContent
         listEntries=emptyList()
@@ -500,15 +534,19 @@ class RecoveryActivity:Activity() {
             "Drive"->drivePage()
             else->home()
         }
-        fileAdapter.notifyDataSetChanged()
+        fileAdapter.notifyDataSetChanged();gridAdapter.notifyDataSetChanged()
         if(resetScroll){
             pendingListFirst=-1;pendingScrollY=0
-            if(showList)fileList.setSelection(0) else scroll.post{scroll.scrollTo(0,0)}
+            if(showList)activeFileView().setSelection(0) else scroll.post{scroll.scrollTo(0,0)}
         }else if(showList&&pendingListFirst>=0&&listEntries.isNotEmpty()){
             // Entries are back (folder reloaded, results arrived): return to
             // where the user was instead of the top of the list.
             val first=pendingListFirst;val offset=pendingListOffset;pendingListFirst=-1
-            fileList.post{fileList.setSelectionFromTop(first.coerceAtMost(listEntries.lastIndex),offset)}
+            val active=activeFileView()
+            active.post{if(listEntries.isNotEmpty()&&active===activeFileView()){
+                val position=first.coerceIn(0,listEntries.lastIndex)
+                if(gridMode)fileGrid.setSelection(position) else fileList.setSelectionFromTop(position,offset)
+            }}
         }else if(!showList&&pendingScrollY>0){
             // Apply only once content is tall enough (results may still be
             // loading); otherwise keep it for the render that brings them.
@@ -571,6 +609,59 @@ class RecoveryActivity:Activity() {
         body.setOnClickListener{action()}
     }
 
+    private fun toggleFileView(){
+        if(!granted()||listPanel.visibility!=View.VISIBLE)return
+        captureListScroll()
+        gridMode=!gridMode
+        getSharedPreferences("file_presentation",MODE_PRIVATE).edit().putBoolean("grid",gridMode).apply()
+        render(false)
+    }
+    private fun gridTile(entry:ListEntry,parent:LinearLayout){
+        val match=(entry as? ListEntry.Entry)?.match
+        val item=match?.item
+        val path=if(entry is ListEntry.Folder)entry.path else requireNotNull(item).path
+        val folderEntry=entry is ListEntry.Folder
+        val total=if(folderEntry)browseFolders[path] else null
+        val chosen=item!=null&&selected.containsKey(path)
+        val tile=vertical().apply{
+            gravity=Gravity.CENTER_HORIZONTAL
+            background=round(if(chosen)raised else surface,8,if(chosen)accent else line)
+            setPadding(dp(8),dp(5),dp(8),dp(8))
+            minimumHeight=dp(158)
+        }
+        val top=horizontal().apply{gravity=Gravity.CENTER_VERTICAL}
+        val type=if(folderEntry)"FOLDER" else item!!.file.extension.uppercase(Locale.ROOT).take(10).ifEmpty{"FILE"}
+        top.addView(label(type,10,muted,true).apply{maxLines=1;ellipsize=TextUtils.TruncateAt.END},LinearLayout.LayoutParams(0,dp(44),1f).apply{gravity=Gravity.CENTER_VERTICAL})
+        val check=if(item==null)null else CheckBox(this).apply{
+            buttonTintList=ColorStateList.valueOf(accent)
+            isChecked=chosen
+            contentDescription="Select "+item.file.name
+            setOnCheckedChangeListener{_,checked->
+                if(checked)selected[path]=item else selected.remove(path)
+                tile.background=round(if(checked)raised else surface,8,if(checked)accent else line)
+                selectionBar.visibility=if(selected.isEmpty())View.GONE else View.VISIBLE
+                selectionLabel.text=selected.size.toString()+" selected · "+bytes(selected.values.sumOf{it.bytes})
+            }
+        }
+        if(check!=null)top.addView(check,LinearLayout.LayoutParams(dp(40),dp(44)))
+        tile.addView(top,LinearLayout.LayoutParams(-1,dp(44)))
+        tile.addView(fileIcon(if(folderEntry)R.drawable.ic_folder_outline else R.drawable.ic_file_outline),LinearLayout.LayoutParams(dp(42),dp(42)))
+        tile.addView(label(path.substringAfterLast('/'),13,ink,true).apply{
+            maxLines=2;ellipsize=TextUtils.TruncateAt.END;gravity=Gravity.CENTER
+        },LinearLayout.LayoutParams(-1,dp(38)))
+        val size=if(folderEntry)total?.let{bytes(it.bytes)+" · "+it.count+" files"} ?: "Size pending" else bytes(item!!.bytes)
+        tile.addView(label(size,11,muted).apply{maxLines=1;ellipsize=TextUtils.TruncateAt.END;gravity=Gravity.CENTER},LinearLayout.LayoutParams(-1,dp(20)))
+        if(match!=null&&match.evidence.isNotBlank()){
+            tile.addView(label(if(match.semantic)"AI match" else "Text match",11,accent).apply{gravity=Gravity.CENTER})
+        }
+        tile.setOnClickListener{
+            if(folderEntry){folder=path;page="Files";openedGroup=null;groupParent=null;limit=80;render()}
+            else if(selected.isNotEmpty())check?.let{it.isChecked=!it.isChecked}
+            else open(item!!)
+        }
+        if(check!=null)tile.setOnLongClickListener{check.isChecked=!check.isChecked;true}
+        parent.addView(tile,LinearLayout.LayoutParams(-1,-2))
+    }
     private fun folderRow(path:String,parent:LinearLayout=content) {
         val c=fileLine(parent)
         val r=horizontal().apply{gravity=Gravity.CENTER_VERTICAL;minimumHeight=dp(46)}
@@ -689,8 +780,9 @@ class RecoveryActivity:Activity() {
     }
     private fun orderedHits()=localHits
     private fun visibleHits():List<Match>{
-        val start=fileList.firstVisiblePosition.coerceAtLeast(0)
-        val end=(fileList.lastVisiblePosition+1).coerceAtMost(listEntries.size)
+        val active=activeFileView()
+        val start=active.firstVisiblePosition.coerceAtLeast(0)
+        val end=(active.lastVisiblePosition+1).coerceAtMost(listEntries.size)
         return if(start<end)listEntries.subList(start,end).mapNotNull{(it as? ListEntry.Entry)?.match} else emptyList()
     }
     // Inline choices deliberately avoid the modal single-choice dialog used by the failing interaction.

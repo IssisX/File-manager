@@ -87,6 +87,21 @@ def run(pkg, baseline, mode, width, height):
     click("Smallest first")
     wait(lambda t:order(t,NAMES),"ascending size order")
     capture(mode+"-smallest")
+    if not baseline:
+        click("Grid")
+        grid=wait(lambda t:t if all(find(t,n) is not None for n in NAMES) else None,"grid fixture entries")
+        positions=[coord(find(grid,n)) for n in NAMES]
+        assert len({x for x,y in positions})>=2, "Grid must show multiple columns"
+        assert positions==sorted(positions,key=lambda xy:(xy[1],xy[0])), "Grid did not retain sorted order"
+        capture(mode+"-grid")
+        selection=wait(lambda t:next((n for n in t.iter("node") if n.get("content-desc")=="Select "+NAMES[0]),None),"grid checkbox")
+        sh("input","tap",*map(str,coord(selection)))
+        wait(lambda t:next((n for n in t.iter("node") if (n.get("text") or "").startswith("1 selected")),None),"selection count")
+        click("List")
+        wait(lambda t:order(t,NAMES),"list order restored")
+        wait(lambda t:next((n for n in t.iter("node") if n.get("content-desc")=="Select "+NAMES[0] and n.get("checked")=="true"),None),"selection retained")
+        capture(mode+"-list-restored")
+        print("PASS:",mode,"grid columns, list return and shared selection",flush=True)
     # Both interactions must leave the original activity running.
     assert pkg in sh("dumpsys","activity","activities"),"activity absent"
     print("PASS:",mode,"open sort, largest first, smallest first",flush=True)
