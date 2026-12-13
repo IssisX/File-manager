@@ -122,6 +122,8 @@ class RecoveryActivity:Activity() {
     private var showIndexIssues=false
     private var safTreeUri:Uri?=null
     private var safIndexReport=""
+    private var safHits=emptyList<Retrieval.Hit>()
+    private var safSearchPerformed=false
     private var cleanupGroups=emptyList<Cleanup.Group>()
     private var cleanupCoverage=""
     private data class CleanupReview(val reviewed:Set<Triple<String,Long,Long>>,val groups:List<ReviewGroup>)
@@ -358,6 +360,8 @@ class RecoveryActivity:Activity() {
     // metadata is revalidated before any mutation, as before.
     private fun restoreState(state:Bundle?) {
         if(state==null)return
+        restorePendingCopy(state.getString("pendingCopyId"))
+        safTreeUri=state.getString("safTreeUri")?.let(Uri::parse)
         val restoredPage=state.getString("page") ?: "Home"
         page=if(restoredPage in setOf("Files","Search","Largest","Drive","Index"))restoredPage else "Home"
         folder=state.getString("folder") ?: ""
@@ -485,6 +489,8 @@ class RecoveryActivity:Activity() {
         outState.putString("resultFolder",resultScope.folder)
         outState.putBoolean("resultRecursive",resultScope.recursive)
         outState.putString("searchSort",searchSort.name)
+        outState.putString("safTreeUri",safTreeUri?.toString())
+        outState.putString("pendingCopyId",pendingCopyId)
         saveSelection()
         if(uiReady){
             val active=activeFileView()
@@ -1315,7 +1321,7 @@ class RecoveryActivity:Activity() {
         }
 
         val safCard=card()
-        safCard.addView(label("Scoped External / SAF Folder Benchmark",14,ink,true))
+        safCard.addView(label("Attached folder index & search",14,ink,true))
         val tree=safTreeUri
         safCard.addView(label(
             if(tree==null)"Optional: attach a specific external or cloud document folder via Android's folder picker for full-folder rescans or Keyword vs. Neural Semantic retrieval comparisons."
@@ -1345,7 +1351,41 @@ class RecoveryActivity:Activity() {
             },LinearLayout.LayoutParams(0,dp(42),1f))
             safRow2.addView(button("Compare modes",false){promptCompareModes(tree)},LinearLayout.LayoutParams(0,dp(42),1f).apply{marginStart=dp(6)})
             safCard.addView(safRow2)
+            safCard.addView(button("Search attached folder…",true){promptSafSearch(tree)},LinearLayout.LayoutParams(-1,dp(44)).apply{topMargin=dp(6)})
+            if(safSearchPerformed){
+                safCard.addView(label(safHits.size.toString()+" indexed matches · tap to open",12,muted))
+                if(safHits.isEmpty())safCard.addView(label("No indexed matches. Check scan coverage.",12,muted))
+                safHits.forEach{hit->
+                    val result=vertical().apply{setPadding(dp(8),dp(10),dp(8),dp(10))}
+                    result.addView(label(hit.path,14,ink,true))
+                    result.addView(label(hit.part+" · "+hit.text.take(400),12,muted))
+                    result.setOnClickListener{
+                        try{
+                            val uri=android.provider.DocumentsContract.buildDocumentUriUsingTree(tree,hit.id)
+                            startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri,contentResolver.getType(uri)?:"*/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                        }catch(e:Exception){status.text="Cannot open document: "+e.message}
+                    }
+                    safCard.addView(result);safCard.addView(View(this).apply{setBackgroundColor(line)},LinearLayout.LayoutParams(-1,dp(1)))
+                }
+            }
         }
+    }
+    private fun promptSafSearch(tree:Uri){
+        if(busy)return
+        val body=vertical().apply{setPadding(dp(16),dp(8),dp(16),dp(8))}
+        val input=styledInput("Search attached folder",query.text.toString().trim())
+        val hybrid=CheckBox(this).apply{text="Include semantic matches";isChecked=true;setTextColor(ink)}
+        body.addView(input);body.addView(hybrid)
+        AlertDialog.Builder(this).setTitle("Search attached folder").setView(body).setNegativeButton("Cancel",null)
+            .setPositiveButton("Search"){_,_->
+                val term=input.text.toString().trim()
+                if(term.isEmpty())return@setPositiveButton
+                val semantic=hybrid.isChecked
+                runTask("Local · attached folder search"){
+                    val hits=index.search(tree,term,semantic)
+                    ui{if(safTreeUri==tree){safHits=hits;safSearchPerformed=true;if(page=="Index")render(false)}}
+                }
+            }.show()
     }
     private fun promptCompareModes(tree:Uri) {
         val box=vertical().apply{setPadding(dp(16),dp(10),dp(16),dp(6));setBackgroundColor(surface)}
@@ -1831,9 +1871,66 @@ class RecoveryActivity:Activity() {
         }
         next(token)
     }
+    // Private, atomic request snapshot. Only a matching restored Activity may
+    // consume it; never automatically replay a copy from an unrelated launch.
+    private var pendingCopyId:String?=null
+    private fun copyRequestFile()=android.util.AtomicFile(File(filesDir,"pending-document-copy.json"))
+    private fun persistPendingCopy():Boolean{
+        if(pendingPickerItems.isEmpty()&&pendingTreeItems.isEmpty()){
+            pendingCopyId=null;copyRequestFile().delete();return true
+        }
+        val id=pendingCopyId ?: java.util.UUID.randomUUID().toString()
+        val tree=pendingTreeItems.isNotEmpty()
+        val items=if(tree)pendingTreeItems else pendingPickerItems
+        val notes=if(tree)pendingTreeExtraNotes else pendingPickerExtraNotes
+        val records=org.json.JSONArray()
+        items.forEach{item->records.put(org.json.JSONObject().put("path",item.path).put("bytes",item.bytes).put("modified",item.modified))}
+        val uris=org.json.JSONObject()
+        pendingPickerUris.forEach{(path,uri)->uris.put(path,uri.toString())}
+        val data=org.json.JSONObject().put("id",id).put("tree",tree).put("items",records)
+            .put("notes",org.json.JSONArray(notes)).put("index",pendingPickerIndex).put("uris",uris)
+        val file=copyRequestFile()
+        var stream:java.io.FileOutputStream?=null
+        return try{
+            val out=file.startWrite();stream=out
+            out.write(data.toString().toByteArray(Charsets.UTF_8));file.finishWrite(out)
+            pendingCopyId=id;true
+        }catch(e:Exception){
+            stream?.let{file.failWrite(it)}
+            status.text="Could not save copy request; originals retained";false
+        }
+    }
+    private fun restorePendingCopy(id:String?){
+        if(id==null)return
+        try{
+            val data=org.json.JSONObject(copyRequestFile().readFully().toString(Charsets.UTF_8))
+            if(data.getString("id")!=id)return
+            val records=data.getJSONArray("items");val base=storageRoot().canonicalFile
+            val items=(0 until records.length()).map{i->
+                val record=records.getJSONObject(i);val path=record.getString("path")
+                Recovery.Item(File(base,path),path,record.getLong("bytes"),record.getLong("modified"))
+            }
+            val arr=data.getJSONArray("notes");val notes=(0 until arr.length()).map{arr.getString(it)}
+            if(data.getBoolean("tree")){
+                pendingTreeItems=items;pendingTreeExtraNotes=notes
+            }else{
+                val index=data.getInt("index");require(index in 0..items.size)
+                val uris=data.getJSONObject("uris")
+                val restored=linkedMapOf<String,Uri>()
+                for(item in items.take(index))restored[item.path]=Uri.parse(uris.getString(item.path))
+                pendingPickerItems=items;pendingPickerExtraNotes=notes;pendingPickerIndex=index
+                pendingPickerUris.clear();pendingPickerUris.putAll(restored)
+            }
+            pendingCopyId=id
+        }catch(_:Exception){
+            pendingPickerItems=emptyList();pendingPickerUris.clear();pendingPickerIndex=0
+            pendingTreeItems=emptyList();pendingCopyId=null
+        }
+    }
     private fun beginDocumentCreateFlow(items:List<Recovery.Item>,extraNotes:List<String>){
         if(DriveTransferService.isRunning()){status.text="A transfer is already running";openDrivePage();return}
         if(items.isEmpty())return
+        pendingTreeItems=emptyList();pendingCopyId=null
         pendingPickerItems=items
         pendingPickerUris.clear()
         pendingPickerIndex=0
@@ -1846,6 +1943,7 @@ class RecoveryActivity:Activity() {
             val uris=LinkedHashMap(pendingPickerUris)
             val notes=pendingPickerExtraNotes
             pendingPickerItems=emptyList();pendingPickerUris.clear();pendingPickerIndex=0
+            persistPendingCopy()
             startDocumentTransferBatch(items,DocumentOffload.TargetSpec(perFileUris=uris),notes)
             return
         }
@@ -1864,24 +1962,27 @@ class RecoveryActivity:Activity() {
             putExtra(Intent.EXTRA_TITLE,current.file.name)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
         }
+        if(!persistPendingCopy())return
         try{
             startActivityForResult(intent,973)
         }catch(e:Exception){
-            pendingPickerItems=emptyList();pendingPickerUris.clear()
+            pendingPickerItems=emptyList();pendingPickerUris.clear();persistPendingCopy()
             status.text="Document picker unavailable: "+(e.message ?: e.javaClass.simpleName)
         }
     }
     private fun beginDocumentTreeFlow(items:List<Recovery.Item>,extraNotes:List<String>){
         if(DriveTransferService.isRunning()){status.text="A transfer is already running";openDrivePage();return}
+        pendingPickerItems=emptyList();pendingPickerUris.clear();pendingPickerIndex=0;pendingCopyId=null
         pendingTreeItems=items
         pendingTreeExtraNotes=extraNotes
         val intent=Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply{
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
         }
+        if(!persistPendingCopy())return
         try{
             startActivityForResult(intent,974)
         }catch(e:Exception){
-            pendingTreeItems=emptyList()
+            pendingTreeItems=emptyList();persistPendingCopy()
             status.text="Folder picker unavailable: "+(e.message ?: e.javaClass.simpleName)
         }
     }
@@ -1918,6 +2019,7 @@ class RecoveryActivity:Activity() {
         val pickedUris=LinkedHashMap(pendingPickerUris)
         val notes=pendingPickerExtraNotes
         pendingPickerItems=emptyList();pendingPickerUris.clear();pendingPickerIndex=0
+        persistPendingCopy()
         if(pickedItems.isNotEmpty()){
             AlertDialog.Builder(this)
                 .setTitle("Copy ${pickedItems.size} chosen file(s)?")
@@ -1987,6 +2089,7 @@ class RecoveryActivity:Activity() {
                     }catch(_:Exception){}
                     pendingPickerUris[item.path]=uri
                     pendingPickerIndex++
+                    if(!persistPendingCopy())return
                     root.post{if(!isFinishing&&!isDestroyed)launchNextDocumentCreate()}
                 }else{
                     cancelRemainingDocumentPicks()
@@ -1995,7 +2098,7 @@ class RecoveryActivity:Activity() {
             974 -> {
                 val tree=data?.data
                 val items=pendingTreeItems;val notes=pendingTreeExtraNotes
-                pendingTreeItems=emptyList()
+                pendingTreeItems=emptyList();persistPendingCopy()
                 if(resultCode==RESULT_OK && tree!=null && items.isNotEmpty()){
                     try{
                         contentResolver.takePersistableUriPermission(tree,Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
@@ -2009,7 +2112,7 @@ class RecoveryActivity:Activity() {
                 val tree=data?.data
                 if(resultCode==RESULT_OK && tree!=null){
                     try{contentResolver.takePersistableUriPermission(tree,Intent.FLAG_GRANT_READ_URI_PERMISSION)}catch(_:Exception){}
-                    safTreeUri=tree
+                    safTreeUri=tree;safHits=emptyList();safSearchPerformed=false
                     status.text="Attached SAF folder for indexing"
                     if(page=="Index")render(false)
                 }
