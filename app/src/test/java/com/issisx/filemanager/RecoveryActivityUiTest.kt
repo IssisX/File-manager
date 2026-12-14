@@ -1244,6 +1244,22 @@ class RecoveryActivityUiTest {
     }
 
     @Test
+    fun automaticModelDownloadHasABoundedWait() {
+        val downloads = Executors.newSingleThreadExecutor()
+        val release = CountDownLatch(1)
+        try {
+            val result = runCatching {
+                Index.awaitModelProvisioning(downloads, timeoutMillis = 50) { release.await() }
+            }
+            assertTrue("Blocked optional download must return control to the indexer",
+                result.exceptionOrNull() is IllegalStateException)
+        } finally {
+            release.countDown()
+            downloads.shutdownNow()
+        }
+    }
+
+    @Test
     fun startupRefreshesCompletedCatalogAndIndexesContentsWithoutSettings() {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         val catalog = FileCatalog.get(ctx)
@@ -1273,6 +1289,11 @@ class RecoveryActivityUiTest {
                 Thread.sleep(25)
             }
             assertTrue("Startup must refresh existing catalog and make new content searchable without any settings action", found)
+            val finished = waitForText(activity, activity.window.decorView, 720, 1600) { texts ->
+                texts.any { it.startsWith("Content indexing finished") }
+            }
+            assertTrue("Startup must leave a truthful completion status: $finished",
+                finished.any { it.startsWith("Content indexing finished") })
         } finally {
             reader.dispose()
             controller.pause().stop().destroy()

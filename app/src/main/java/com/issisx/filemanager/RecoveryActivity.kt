@@ -54,6 +54,7 @@ class RecoveryActivity : Activity() {
     private var censusJob: java.util.concurrent.Future<*>? = null
     private var automaticIndexJob: java.util.concurrent.Future<*>? = null
     private var automaticIndexGeneration = 0L
+    private var automaticIndexProgress = ""
     private var automaticIndexNeeded = false
     private var automaticIndexPaused = false
     private var automaticIndexModelAttempted = false
@@ -790,7 +791,7 @@ class RecoveryActivity : Activity() {
             busy && statusMessage.isNotBlank() -> statusMessage
             searching || contentSearching -> searchDetail.ifBlank { "Searching…" }
             analyzing && analysisMessage.isNotBlank() -> analysisMessage
-            !driveRunning && automaticIndexJob != null -> "Indexing file contents…"
+            !driveRunning && automaticIndexJob != null -> automaticIndexProgress.ifBlank { "Preparing content indexing…" }
             !driveRunning && statusMessage.isNotBlank() -> statusMessage
             else -> ""
         }
@@ -1940,6 +1941,7 @@ class RecoveryActivity : Activity() {
         automaticIndexGeneration++
         automaticIndexJob?.cancel(true)
         automaticIndexJob = null
+        automaticIndexProgress = ""
         refreshWork()
     }
 
@@ -1950,33 +1952,59 @@ class RecoveryActivity : Activity() {
             DriveTransferService.isRunning()) return
         val generation = ++automaticIndexGeneration
         val prepareModel = !automaticIndexModelAttempted && automaticIndexDownloadModelForTest
+        automaticIndexProgress = "Preparing content indexing…"
         automaticIndexJob = worker.submit {
+            var lastProgress = 0L
             try {
                 val snapshot = files.snapshot()
                 val batch = if (snapshot.items.isEmpty()) null else
                     // A single incremental pass avoids repeatedly walking the whole catalog.
                     // Each file is committed independently; interactive work cancels this Future.
-                    index.scanSharedBatch(snapshot, Int.MAX_VALUE, prepareModel, automaticModel = true) { _ -> }
+                    index.scanSharedBatch(snapshot, Int.MAX_VALUE, prepareModel, automaticModel = true) { message ->
+                        val now = System.nanoTime()
+                        if (lastProgress == 0L || now - lastProgress >= 300_000_000L) {
+                            lastProgress = now
+                            ui {
+                                if (generation == automaticIndexGeneration) {
+                                    automaticIndexProgress = message
+                                    refreshWork()
+                                }
+                            }
+                        }
+                    }
                 val ov = StorageToolkit.readSharedIndexOverview(index, storageRoot())
                 ui {
                     if (generation == automaticIndexGeneration) {
                         automaticIndexJob = null
                         automaticIndexModelAttempted = true
                         automaticIndexNeeded = batch?.hasMore == true
+                        automaticIndexProgress = ""
                         indexOverview = ov
-                        refreshWork()
-                        if (page == "Index") render(false)
+                        safIndexReport = batch?.report.orEmpty()
+                        setStatus(if (automaticIndexNeeded) "More files to index" else "Content indexing finished · " +
+                            batch?.report?.lineSequence()?.firstOrNull().orEmpty().ifBlank { "No files to index" })
+                        if (page == "Index" || page == "Home") render(false)
                         scheduleAutomaticIndex()
                     }
                 }
             } catch (_: InterruptedException) {
-                // Cancellation retains already committed entries and the pending-work flag.
+                // Explicit cancellation invalidates the generation. Unexpected interruption
+                // must also clear the running indicator, without discarding committed entries.
+                ui {
+                    if (generation == automaticIndexGeneration) {
+                        automaticIndexJob = null
+                        automaticIndexProgress = ""
+                        automaticIndexPaused = true
+                        setStatus("Content indexing interrupted. Resume from Search inside files.")
+                    }
+                }
             } catch (e: Exception) {
                 ui {
                     if (generation == automaticIndexGeneration) {
                         automaticIndexJob = null
                         automaticIndexNeeded = false
-                        setStatus("Content indexing paused. Index again to retry.")
+                        automaticIndexProgress = ""
+                        setStatus("Content indexing paused: ${e.message ?: e.javaClass.simpleName}. Index again to retry.")
                     }
                 }
             }

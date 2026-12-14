@@ -31,10 +31,12 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
             Thread(task, "encoder-download").apply { isDaemon = true }
         }
 
-        internal fun awaitModelProvisioning(executor: ExecutorService, provision: () -> Unit) {
+        internal fun awaitModelProvisioning(executor: ExecutorService, timeoutMillis: Long = 45_000, provision: () -> Unit) {
             val download = executor.submit { provision() }
             try {
-                download.get()
+                download.get(timeoutMillis, TimeUnit.MILLISECONDS)
+            } catch (e: java.util.concurrent.TimeoutException) {
+                throw IllegalStateException("Optional search model download timed out; using keyword indexing", e)
             } catch (e: ExecutionException) {
                 throw (e.cause ?: e)
             } finally {
@@ -267,6 +269,7 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
     }
     private fun prepareAutomaticEncoder(progress:(String)->Unit):String = prepareEncoder(progress) {
         if (!modelFile.isFile) {
+            progress("Downloading optional search model (up to 45 seconds)…")
             awaitModelProvisioning(modelDownloadWorker) {
                 // Keep the encoder instance thread-confined; only the validated model file is shared.
                 val downloader = Index(context)
@@ -337,13 +340,17 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
             val unchanged = !force && entry.modified>0 && entry.size>=0 && db.rawQuery(
                 "SELECT 1 FROM files WHERE root=? AND id=? AND size=? AND modified=? AND path=? AND mime=? AND model=? AND "+(if(shared) "1=1" else "state NOT IN ('error','partial','embedding_error')"),
                 arrayOf(root,entry.id,entry.size.toString(),entry.modified.toString(),entry.path,entry.mime,identity)).use { it.moveToFirst() }
-            if(unchanged) { reused++; continue }
+            if(unchanged) {
+                reused++
+                if (shared && (i == 0 || (i + 1) % 250 == 0)) progress("Checking file ${i+1} of ${files.size} · already indexed")
+                continue
+            }
             if(processed>=budget) { limited=true; break }
             if(shared) {
                 val f=File(entry.uri.path ?: error("Missing local path"))
                 if(!f.isFile || f.length()!=entry.size || f.lastModified()!=entry.modified) continue
             }
-            progress("Index "+(processed+1)+"/"+minOf(budget,files.size)+" · "+entry.path)
+            progress(if (shared) "Indexing file ${i+1} of ${files.size} · ${entry.name}" else "Index "+(processed+1)+"/"+minOf(budget,files.size)+" · "+entry.path)
             var state:String; var detail=""
             val chunks=mutableListOf<Triple<String,String,ByteArray?>>()
             try {
