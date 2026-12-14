@@ -428,13 +428,21 @@ class GoalDrivenManagementTest {
             GoalPlanStore.ExecStatus.PENDING,
             store.getPlan(planId)!!.actions.first { it.id == "a-drive" }.execStatus
         )
-        // Once durable DriveTransferService accepts the batch, markDriveBatchQueued transitions it to QUEUED_DRIVE.
-        val afterQueued = GoalPlanExecutor.markDriveBatchQueued(
-            planId = planId,
-            queuedActionIds = report.driveHandoffs.map { it.actionId },
-            destinationName = "Video Archive",
-            store = store
-        )!!
+        val ids = report.driveHandoffs.associate { it.item.path to it.actionId }
+        val stillPending = GoalPlanExecutor.markDriveBatchQueued(planId, ids, emptyList(), store)!!
+        assertEquals(GoalPlanStore.ExecStatus.PENDING, stillPending.actions.first { it.id == "a-drive" }.execStatus)
+        val journalName = "goal-drive-${UUID.randomUUID()}.db"
+        val afterQueued = try {
+            OffloadJournal(context, journalName).use { journal ->
+                val targets = report.driveItems.map {
+                    DriveOffload.TransferTarget(it, "video-folder-id", "Video Archive", false)
+                }
+                val entries = journal.enqueueTargets(DriveOffload.Account("account-id", "owner@example.com"), targets)
+                GoalPlanExecutor.markDriveBatchQueued(planId, ids, entries, store)!!
+            }
+        } finally {
+            context.deleteDatabase(journalName)
+        }
         val queuedDriveAction = afterQueued.actions.first { it.id == "a-drive" }
         assertEquals(GoalPlanStore.ExecStatus.QUEUED_DRIVE, queuedDriveAction.execStatus)
         assertEquals("Video Archive", queuedDriveAction.execResultPath)
@@ -520,6 +528,7 @@ class GoalDrivenManagementTest {
     fun duplicateCleanupReservesKeeperApkAndRefusesDeleteIfKeeperIsMissingOrEdited() {
         val keeper = writeFile("Documents/app_v1.apk", "identical-apk-binary-bytes-12345")
         val dup = writeFile("Download/app_v1_copy.apk", "identical-apk-binary-bytes-12345")
+        val unique = writeFile("Download/unrelated.apk", "unique-installer-bytes")
 
         val snap = Recovery.scan(rootDir)
         val plan = GoalPlanner.buildLocalPlan(
@@ -535,6 +544,8 @@ class GoalDrivenManagementTest {
         // Keeper APK must NOT receive a DELETE action even though it is an installation package!
         val deleteActions = plan.actions.filter { it.actionType == GoalPlanStore.ActionType.DELETE }
         assertEquals("Only the duplicate copy should be proposed for deletion", 1, deleteActions.size)
+        assertFalse("Unrelated installer must not be proposed for any operation", plan.actions.any { it.sourcePath == unique.path })
+        assertEquals(0, plan.batchCount)
         val dupAction = deleteActions.first()
         assertEquals(dup.path, dupAction.sourcePath)
         assertEquals(keeper.path, dupAction.keepPath)
@@ -566,6 +577,9 @@ class GoalDrivenManagementTest {
         assertEquals(0, okReport.failed)
         assertFalse("Duplicate copy deleted once keeper verified intact", dup.file.exists())
         assertTrue("Retained keeper copy must remain intact", keeper.file.exists())
+        assertTrue("Unrelated installer must remain intact", unique.file.exists())
+        val noDuplicates = GoalPlanner.buildLocalPlan("Remove duplicate APKs to free space", "", rootDir, Recovery.scan(rootDir), null, store, Haiku.ClaudeModel.HAIKU)
+        assertTrue("No exact duplicates means no proposed actions", noDuplicates.actions.isEmpty())
     }
 
     @Test

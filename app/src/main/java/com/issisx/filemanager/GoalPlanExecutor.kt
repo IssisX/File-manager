@@ -237,19 +237,23 @@ object GoalPlanExecutor {
      */
     fun markDriveBatchQueued(
         planId: String,
-        queuedActionIds: Collection<String>,
-        destinationName: String,
+        actionIdsByPath: Map<String, String>,
+        queuedEntries: List<OffloadJournal.Entry>,
         store: GoalPlanStore
     ): GoalPlanStore.PlanRecord? {
-        if (queuedActionIds.isEmpty()) return store.getPlan(planId)
+        if (queuedEntries.isEmpty()) return store.getPlan(planId)
         val plan = store.getPlan(planId) ?: return null
-        val idSet = queuedActionIds.toSet()
+        val entriesByPath = queuedEntries.filter { !it.removed }.associateBy { it.path }
         for (action in plan.actions) {
-            if (action.id in idSet && action.actionType == GoalPlanStore.ActionType.OFFLOAD_DRIVE) {
+            val entry = entriesByPath[action.sourcePath] ?: continue
+            if (actionIdsByPath[action.sourcePath] == action.id &&
+                action.actionType == GoalPlanStore.ActionType.OFFLOAD_DRIVE &&
+                action.isActionable && action.sourceBytes == entry.bytes && action.sourceModified == entry.modified
+            ) {
                 store.updateAction(
                     action.copy(
                         execStatus = GoalPlanStore.ExecStatus.QUEUED_DRIVE,
-                        execResultPath = destinationName,
+                        execResultPath = entry.destinationDisplayName(),
                         execError = ""
                     )
                 )

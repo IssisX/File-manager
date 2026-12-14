@@ -1237,13 +1237,15 @@ class DriveOffload(
         root: File,
         account: Account,
         targets: List<TransferTarget>,
-        listener: BatchListener = object : BatchListener {}
+        listener: BatchListener = object : BatchListener {},
+        onQueued: (List<OffloadJournal.Entry>) -> Unit = {}
     ): BatchResult {
         bindAccount(account)
         val unique = targets.distinctBy {
             Triple(it.item.path, it.destinationFolderId.trim(), it.mirrorFolders)
         }
         val queued = journal.enqueueTargets(account, unique)
+        onQueued(queued) // enqueueTargets returns only after its SQLite transaction commits.
         val totalBytes = unique.sumOf { it.item.bytes }
         var completedBytes = 0L
         var attempted = 0

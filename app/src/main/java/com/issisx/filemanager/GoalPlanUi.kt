@@ -370,32 +370,34 @@ object GoalPlanUi {
             )
         )
 
-        // Optional Claude refinement card
-        val aiCard = UiKit.card(activity)
-        container.addView(aiCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 10) })
-        aiCard.addView(UiKit.label(activity, "Optional Claude refinement", 14.5f, UiKit.INK, bold = true))
-        aiCard.addView(
-            UiKit.label(
-                activity,
-                "Local analysis already ran at $0. You can refine or analyze another batch with Claude — you approve the exact request and cost before anything is sent.",
-                12f,
-                UiKit.MUTED
-            ).apply { setPadding(0, UiKit.dp(activity, 3), 0, UiKit.dp(activity, 8)) }
-        )
-        addModelSelector(activity, aiCard, selectedModel, busy, callbacks.onModelChanged)
-
-        val batchBtnLabel = when {
-            !apiKeyConfigured -> "Add API key in Settings"
-            plan.batchesCompleted == 0 -> "Refine with ${selectedModel.shortName} (Batch 1)"
-            else -> "Analyze next batch with ${selectedModel.shortName} (${plan.batchesCompleted + 1}/${maxOf(plan.batchCount, plan.batchesCompleted + 1)})"
+        if (!GoalPlanner.parseIntent(plan.goalText).duplicateOnly) {
+            // Optional Claude refinement card
+            val aiCard = UiKit.card(activity)
+            container.addView(aiCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 10) })
+            aiCard.addView(UiKit.label(activity, "Optional Claude refinement", 14.5f, UiKit.INK, bold = true))
+            aiCard.addView(
+                UiKit.label(
+                    activity,
+                    "Local analysis already ran at $0. You can refine or analyze another batch with Claude — you approve the exact request and cost before anything is sent.",
+                    12f,
+                    UiKit.MUTED
+                ).apply { setPadding(0, UiKit.dp(activity, 3), 0, UiKit.dp(activity, 8)) }
+            )
+            addModelSelector(activity, aiCard, selectedModel, busy, callbacks.onModelChanged)
+    
+            val batchBtnLabel = when {
+                !apiKeyConfigured -> "Add API key in Settings"
+                plan.batchesCompleted == 0 -> "Refine with ${selectedModel.shortName} (Batch 1)"
+                else -> "Analyze next batch with ${selectedModel.shortName} (${plan.batchesCompleted + 1}/${maxOf(plan.batchCount, plan.batchesCompleted + 1)})"
+            }
+            aiCard.addView(
+                UiKit.button(activity, batchBtnLabel, primary = false, enabled = !busy) {
+                    if (!apiKeyConfigured) callbacks.onOpenSettings()
+                    else callbacks.onRefineWithClaude(plan.id, selectedModel)
+                },
+                LinearLayout.LayoutParams(-1, UiKit.dp(activity, 48)).apply { topMargin = UiKit.dp(activity, 8) }
+            )
         }
-        aiCard.addView(
-            UiKit.button(activity, batchBtnLabel, primary = false, enabled = !busy) {
-                if (!apiKeyConfigured) callbacks.onOpenSettings()
-                else callbacks.onRefineWithClaude(plan.id, selectedModel)
-            },
-            LinearLayout.LayoutParams(-1, UiKit.dp(activity, 48)).apply { topMargin = UiKit.dp(activity, 8) }
-        )
 
         // Proposed actions (editable)
         val doneSummary = if (plan.doneCount > 0) " · ${plan.doneCount} completed" else ""
@@ -415,7 +417,7 @@ object GoalPlanUi {
                     activity,
                     R.drawable.ic_file_outline,
                     "No matching files found locally",
-                    "Try a broader goal, change scope, or run an optional Claude batch to inspect more files."
+                    if (GoalPlanner.parseIntent(plan.goalText).duplicateOnly) "No exact duplicate candidates in the analyzed scope. Try another scope." else "Try a broader goal, change scope, or run an optional Claude batch to inspect more files."
                 )
             )
         } else {

@@ -54,6 +54,7 @@ object GoalPlanner {
         val rawGoal: String,
         val mode: GoalMode,
         val wantsDuplicates: Boolean,
+        val duplicateOnly: Boolean,
         val wantsCleanup: Boolean,
         val wantsOffload: Boolean,
         val wantsOrganize: Boolean,
@@ -116,7 +117,15 @@ object GoalPlanner {
         val lower = goalText.trim().lowercase(Locale.ROOT)
         val allTokens = Retrieval.tokens(lower)
 
-        val wantsDuplicates = allTokens.any { it in setOf("duplicate", "duplicates", "copy", "copies", "redundant", "dedup", "deduplicate") }
+        val duplicateWords = setOf("duplicate", "duplicates", "copy", "copies", "redundant", "dedup", "deduplicate")
+        val wantsDuplicates = allTokens.any { it in duplicateWords }
+        // A duplicate request is narrow unless a separate clause explicitly asks for another operation.
+        // Folder/type names and "free space by removing duplicates" are not broader deletion permission.
+        val otherOperationWords = setOf("organize", "organise", "consolidate", "move", "rename", "archive", "offload", "upload", "delete", "remove", "clean", "cleanup")
+        val duplicateOnly = wantsDuplicates && !lower.split(Regex("""\b(?:and|also|then)\b|;""")).any { clause ->
+            val words = Retrieval.tokens(clause)
+            words.none { it in duplicateWords } && words.any { it in otherOperationWords }
+        }
         val wantsOffload = allTokens.any { it in setOf("drive", "cloud", "offload", "archive", "backup", "backups", "upload") } ||
             lower.contains("google drive") || lower.contains("back up")
         val wantsCleanup = wantsDuplicates || allTokens.any {
@@ -163,6 +172,7 @@ object GoalPlanner {
             rawGoal = goalText.trim(),
             mode = mode,
             wantsDuplicates = wantsDuplicates,
+            duplicateOnly = duplicateOnly,
             wantsCleanup = wantsCleanup,
             wantsOffload = wantsOffload,
             wantsOrganize = wantsOrganize,
@@ -360,7 +370,7 @@ object GoalPlanner {
         val candidateTopics = HashMap<String, Pair<String, String>>() // path -> (topic, defaultDir)
 
         for (item in scopedItems) {
-            if (item.path in assignedPaths) continue
+            if (intent.duplicateOnly || item.path in assignedPaths) continue
             val lowerPath = item.path.lowercase(Locale.ROOT)
             val lowerName = item.file.name.lowercase(Locale.ROOT)
             val ext = item.file.extension.lowercase(Locale.ROOT)
@@ -519,7 +529,7 @@ object GoalPlanner {
         }
 
         // 3. Space recovery & cleanup ranking (installers, large media, archives, older downloads)
-        if (intent.wantsCleanup || intent.wantsOffload || actions.isEmpty()) {
+        if (!intent.duplicateOnly && (intent.wantsCleanup || intent.wantsOffload || actions.isEmpty())) {
             val remaining = scopedItems.filter { it.path !in assignedPaths }
             val cleanupGroups = Cleanup.rank(remaining)
             for (g in cleanupGroups) {
@@ -616,8 +626,8 @@ object GoalPlanner {
             store.saveIntel(newLocalIntel)
         }
 
-        val candidateCount = scopedItems.size.coerceAtMost(MAX_PLAN_CANDIDATES)
-        val batchCount = if (candidateCount == 0) 0 else ceil(candidateCount.toDouble() / DEFAULT_AI_BATCH_SIZE).toInt()
+        val candidateCount = if (intent.duplicateOnly) actions.size else scopedItems.size.coerceAtMost(MAX_PLAN_CANDIDATES)
+        val batchCount = if (intent.duplicateOnly || candidateCount == 0) 0 else ceil(candidateCount.toDouble() / DEFAULT_AI_BATCH_SIZE).toInt()
         val indexedCount = scopedItems.count { localExcerpts.containsKey(it.path) || contentHits.containsKey(it.path) }
         val reusedCount = cachedIntel.size
         val distinctDirs = actions.map { it.sourcePath.substringBeforeLast('/', "") }.toSet().size
@@ -648,7 +658,7 @@ object GoalPlanner {
             batchCount = batchCount,
             batchesCompleted = 0,
             coverageSummary = coverageSummary,
-            aiSummary = "Local-first plan ($0). Edit any action or optionally refine with ${selectedModel.displayName}.",
+            aiSummary = if (intent.duplicateOnly) "Exact duplicates only ($0); unrelated files are not proposed for changes." else "Local-first plan ($0). Edit any action or optionally refine with ${selectedModel.displayName}.",
             aiUsageSummary = "Local processing only ($0)",
             actions = actions
         )
@@ -670,6 +680,7 @@ object GoalPlanner {
         batchSize: Int = DEFAULT_AI_BATCH_SIZE
     ): PreparedAiBatch {
         val plan = store.getPlan(planId) ?: error("Goal plan not found")
+        require(!parseIntent(plan.goalText).duplicateOnly) { "Exact duplicate detection uses local SHA-256; no Claude analysis is needed." }
         val clampedSize = batchSize.coerceIn(1, 80)
         val scope = Recovery.SearchScope(plan.scopeFolder, recursive = true)
         val scopedItems = if (plan.scopeFolder.isEmpty()) snapshot.items else snapshot.items.filter { scope.includes(it.path) }
@@ -780,6 +791,7 @@ object GoalPlanner {
         store: GoalPlanStore
     ): GoalPlanStore.PlanRecord {
         val existing = store.getPlan(batch.planId) ?: error("Goal plan not found")
+        require(!parseIntent(existing.goalText).duplicateOnly) { "Exact duplicate plans cannot be broadened by Claude." }
         val newActions = ArrayList<GoalPlanStore.PlanAction>()
         val intelEntries = ArrayList<GoalPlanStore.FileIntel>()
         val candidateByIdx = batch.request.candidates
