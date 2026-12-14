@@ -26,6 +26,8 @@ import java.util.concurrent.atomic.AtomicReference
  */
 class DriveTransferService : Service() {
 
+    data class GoalHandoff(val planId: String, val actionIdsByPath: Map<String, String>)
+
     data class JobRequest(
         val token: String,
         val account: DriveOffload.Account,
@@ -33,7 +35,8 @@ class DriveTransferService : Service() {
         val targets: List<DriveOffload.TransferTarget>,
         val extraNotes: List<String> = emptyList(),
         val tokenRefresher: (() -> String?)? = null,
-        val promptDeleteAfterVerify: Boolean = false
+        val promptDeleteAfterVerify: Boolean = false,
+        val goalHandoff: GoalHandoff? = null
     ) {
         constructor(
             token: String,
@@ -370,9 +373,17 @@ class DriveTransferService : Service() {
             }
         }
 
+        fun persistGoalHandoff(queued: List<OffloadJournal.Entry>) {
+            val handoff = job.goalHandoff ?: return
+            GoalPlanStore(applicationContext).use { store ->
+                GoalPlanExecutor.markDriveBatchQueued(handoff.planId, handoff.actionIdsByPath, queued, store)
+            }
+        }
+
         try {
             if (pauseRequested.get()) {
                 val queued = journal.enqueueTargets(job.account, uniqueTargets)
+                persistGoalHandoff(queued)
                 for (entry in queued) {
                     if (!entry.verified && !entry.removed) {
                         journal.save(
@@ -405,7 +416,8 @@ class DriveTransferService : Service() {
                     root = job.root,
                     account = job.account,
                     targets = uniqueTargets,
-                    listener = listener
+                    listener = listener,
+                    onQueued = ::persistGoalHandoff
                 )
             }
         } catch (e: Exception) {

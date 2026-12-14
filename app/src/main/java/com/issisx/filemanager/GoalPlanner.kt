@@ -1,0 +1,974 @@
+package com.issisx.filemanager
+
+import java.io.File
+import java.util.Locale
+import java.util.UUID
+import kotlin.math.ceil
+
+/**
+ * Local-first, cross-directory goal planner that translates natural-language objectives into
+ * editable organization and storage recovery plans, consolidates multi-batch Claude analyses,
+ * and persists reusable file intelligence in [GoalPlanStore].
+ */
+object GoalPlanner {
+
+    const val DEFAULT_AI_BATCH_SIZE = 60
+    private const val MAX_LOCAL_EXCERPT_FILES = 30
+    private const val MAX_LOCAL_TEXT_BYTES = 64L * 1024L
+    private const val MAX_PLAN_CANDIDATES = 240
+
+    private val PLAIN_TEXT_EXTS = setOf(
+        "txt", "md", "markdown", "csv", "tsv", "json", "xml", "yaml", "yml",
+        "log", "ini", "cfg", "conf", "kt", "java", "py", "js", "ts", "html", "htm", "sql"
+    )
+    private val DOC_EXTS = setOf(
+        "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "md", "csv", "rtf", "odt", "epub"
+    )
+    private val IMAGE_EXTS = setOf(
+        "jpg", "jpeg", "png", "webp", "heic", "heif", "gif", "bmp", "dng", "raw", "tif", "tiff"
+    )
+    private val VIDEO_EXTS = setOf(
+        "mp4", "mkv", "mov", "avi", "webm", "m4v", "3gp", "ts", "mts"
+    )
+    private val AUDIO_EXTS = setOf("mp3", "flac", "wav", "m4a", "aac", "ogg", "opus")
+    private val ARCHIVE_EXTS = setOf("zip", "rar", "7z", "tar", "gz", "tgz", "xz", "bz2", "iso", "zst")
+    private val INSTALLER_EXTS = setOf("apk", "apks", "xapk", "aab")
+
+    private val STOP_WORDS = setOf(
+        "the", "and", "for", "with", "that", "this", "from", "into", "onto", "your", "have",
+        "files", "file", "folder", "folders", "directory", "directories", "storage", "device",
+        "please", "help", "find", "show", "make", "sort", "group", "organize", "organise",
+        "clean", "cleanup", "free", "recover", "space", "move", "put", "all", "old", "big",
+        "large", "related", "across", "everything", "stuff", "things", "keep", "safe", "safely",
+        "want", "need", "my", "me", "up", "out", "off", "to", "in", "on", "of", "by", "at", "as"
+    )
+
+    enum class GoalMode {
+        ORGANIZE,
+        RECOVER_SPACE,
+        ARCHIVE_DRIVE,
+        HYBRID
+    }
+
+    data class GoalIntent(
+        val rawGoal: String,
+        val mode: GoalMode,
+        val wantsDuplicates: Boolean,
+        val duplicateOnly: Boolean,
+        val wantsCleanup: Boolean,
+        val wantsOffload: Boolean,
+        val wantsOrganize: Boolean,
+        val explicitTargetDir: String,
+        val keywords: Set<String>,
+        val typeFilters: Set<String>
+    )
+
+    data class PreparedAiBatch(
+        val planId: String,
+        val batchIndex: Int,
+        val totalBatches: Int,
+        val request: Haiku.GoalPlanRequest,
+        val batchItems: List<Recovery.Item>,
+        val reusedIntelCount: Int,
+        val newlyAnalyzedCount: Int,
+        val remainingAfterBatch: Int
+    )
+
+    private data class TopicRule(
+        val topic: String,
+        val defaultFolder: String,
+        val triggers: Set<String>
+    )
+
+    private val TOPIC_RULES = listOf(
+        TopicRule(
+            topic = "Taxes & Finance",
+            defaultFolder = "Documents/Taxes & Finance",
+            triggers = setOf("tax", "taxes", "w2", "1099", "irs", "invoice", "invoices", "receipt", "receipts", "statement", "bank", "budget", "expense", "expenses", "billing", "payroll")
+        ),
+        TopicRule(
+            topic = "Travel & Trips",
+            defaultFolder = "Documents/Travel",
+            triggers = setOf("travel", "trip", "flight", "hotel", "boarding", "itinerary", "passport", "visa", "vacation", "airbnb", "ticket", "tickets")
+        ),
+        TopicRule(
+            topic = "Work & Projects",
+            defaultFolder = "Documents/Work & Projects",
+            triggers = setOf("project", "proposal", "contract", "agreement", "client", "meeting", "notes", "report", "deck", "presentation", "resume", "cv", "work", "roadmap", "spec")
+        ),
+        TopicRule(
+            topic = "Medical & Insurance",
+            defaultFolder = "Documents/Medical & Insurance",
+            triggers = setOf("medical", "health", "doctor", "clinic", "hospital", "insurance", "policy", "claim", "prescription", "dental", "lab")
+        ),
+        TopicRule(
+            topic = "School & Study",
+            defaultFolder = "Documents/Study",
+            triggers = setOf("study", "course", "lecture", "syllabus", "homework", "assignment", "exam", "school", "university", "college", "class", "textbook")
+        ),
+        TopicRule(
+            topic = "Screenshots",
+            defaultFolder = "Pictures/Screenshots Archive",
+            triggers = setOf("screenshot", "screenshots", "screen", "capture")
+        )
+    )
+
+    fun parseIntent(goalText: String): GoalIntent {
+        val lower = goalText.trim().lowercase(Locale.ROOT)
+        val allTokens = Retrieval.tokens(lower)
+
+        val duplicateWords = setOf("duplicate", "duplicates", "copy", "copies", "redundant", "dedup", "deduplicate")
+        val wantsDuplicates = allTokens.any { it in duplicateWords }
+        // Deletion/cleanup language in a duplicate request refers to duplicate copies, not arbitrary files.
+        // Only a separate organization/archive operation can widen discovery; heuristic deletes are never preselected.
+        val otherOperationWords = setOf("organize", "organise", "consolidate", "move", "rename", "archive", "offload", "upload")
+        val duplicateOnly = wantsDuplicates && !lower.split(Regex("""\b(?:and|also|then)\b|;""")).any { clause ->
+            val words = Retrieval.tokens(clause)
+            words.none { it in duplicateWords } && words.any { it in otherOperationWords }
+        }
+        val wantsOffload = allTokens.any { it in setOf("drive", "cloud", "offload", "archive", "backup", "backups", "upload") } ||
+            lower.contains("google drive") || lower.contains("back up")
+        val wantsCleanup = wantsDuplicates || allTokens.any {
+            it in setOf("clean", "cleanup", "free", "recover", "space", "storage", "large", "big", "huge", "delete", "remove", "installer", "installers", "apk", "apks", "temp", "cache", "clutter", "junk", "unused", "old")
+        }
+        val wantsOrganize = allTokens.any {
+            it in setOf("organize", "organise", "group", "sort", "consolidate", "collect", "move", "gather", "file", "categorize", "tidy", "rename", "folder", "folders")
+        } || lower.contains(" into ") || lower.contains(" by ")
+
+        val mode = when {
+            wantsOffload && !wantsOrganize -> GoalMode.ARCHIVE_DRIVE
+            wantsCleanup && wantsOrganize -> GoalMode.HYBRID
+            wantsCleanup -> GoalMode.RECOVER_SPACE
+            else -> GoalMode.ORGANIZE
+        }
+
+        val explicitTarget = extractExplicitTargetDir(goalText)
+        val typeFilters = mutableSetOf<String>()
+        if (allTokens.any { it in setOf("pdf", "pdfs", "doc", "docs", "document", "documents", "paperwork", "receipt", "receipts", "invoice", "invoices", "tax", "taxes", "contract", "contracts") }) {
+            typeFilters.add("docs")
+        }
+        if (allTokens.any { it in setOf("photo", "photos", "image", "images", "picture", "pictures", "screenshot", "screenshots") }) {
+            typeFilters.add("images")
+        }
+        if (allTokens.any { it in setOf("video", "videos", "movie", "movies", "recording", "recordings", "clip", "clips") }) {
+            typeFilters.add("videos")
+        }
+        if (allTokens.any { it in setOf("audio", "music", "podcast", "podcasts", "voice", "mp3") }) {
+            typeFilters.add("audio")
+        }
+        if (allTokens.any { it in setOf("archive", "archives", "zip", "zips", "tar", "compressed", "backup", "backups") }) {
+            typeFilters.add("archives")
+        }
+        if (allTokens.any { it in setOf("apk", "apks", "installer", "installers", "package", "packages") }) {
+            typeFilters.add("installers")
+        }
+        if (allTokens.any { it in setOf("download", "downloads") }) {
+            typeFilters.add("downloads")
+        }
+
+        val keywords = allTokens.filter { it.length >= 2 && it !in STOP_WORDS }.toSet()
+
+        return GoalIntent(
+            rawGoal = goalText.trim(),
+            mode = mode,
+            wantsDuplicates = wantsDuplicates,
+            duplicateOnly = duplicateOnly,
+            wantsCleanup = wantsCleanup,
+            wantsOffload = wantsOffload,
+            wantsOrganize = wantsOrganize,
+            explicitTargetDir = explicitTarget,
+            keywords = keywords,
+            typeFilters = typeFilters
+        )
+    }
+
+    private fun extractExplicitTargetDir(goalText: String): String {
+        val pattern = Regex("""(?i)\b(?:into|to folder|in folder|move to)\s+["']?([A-Za-z0-9 _./-]{2,80})["']?""")
+        val m = pattern.find(goalText) ?: return ""
+        val raw = m.groupValues[1]
+            .replace(Regex("""(?i)\s+(?:and|for|from|before|after|without|with)\b.*$"""), "")
+            .trim()
+            .trimEnd('.', ',', ';', '!', '?')
+        if (raw.equals("google drive", ignoreCase = true) || raw.equals("drive", ignoreCase = true)) return ""
+        return Haiku.sanitizeRelativeTargetDir(raw)
+    }
+
+    /**
+     * Local-first ($0) goal analysis. Combines catalog discovery, persisted file intelligence,
+     * indexed content & semantic search, fast bounded text reads, duplicate hashing, and cleanup ranking.
+     */
+    fun buildLocalPlan(
+        goalText: String,
+        scopeFolder: String,
+        storageRoot: File,
+        snapshot: Recovery.Snapshot,
+        index: Index?,
+        store: GoalPlanStore,
+        selectedModel: Haiku.ClaudeModel,
+        progress: (String) -> Unit = {}
+    ): GoalPlanStore.PlanRecord {
+        val cleanGoal = goalText.trim()
+        require(cleanGoal.isNotEmpty()) { "Enter a goal first" }
+
+        val intent = parseIntent(cleanGoal)
+        val scope = Recovery.SearchScope(scopeFolder, recursive = true)
+        val scopedItems = if (scopeFolder.isEmpty()) snapshot.items else snapshot.items.filter { scope.includes(it.path) }
+        val totalCatalogFiles = scopedItems.size
+
+        progress("Checking saved file intelligence…")
+        val cachedIntel = store.getIntelForItems(scopedItems)
+        val intelMatches = if (intent.keywords.isNotEmpty()) {
+            val validPaths = scopedItems.associateBy { it.path }
+            store.searchIntel(intent.keywords, limit = 160).filter { intel ->
+                val item = validPaths[intel.path]
+                item != null && item.bytes == intel.bytes && item.modified == intel.modified
+            }.associateBy { it.path }
+        } else {
+            emptyMap()
+        }
+
+        progress("Searching indexed file contents…")
+        val contentHits = LinkedHashMap<String, Retrieval.Hit>()
+        if (index != null && intent.keywords.isNotEmpty()) {
+            try {
+                val query = intent.keywords.joinToString(" ")
+                val (hits, _) = index.sharedSearch(snapshot, query, limit = 80)
+                for (h in hits) {
+                    if (scope.includes(h.path) && !contentHits.containsKey(h.path)) {
+                        contentHits[h.path] = h
+                    }
+                }
+            } catch (_: Exception) {
+                // Content search falls back gracefully if index is empty or permission is absent in unit tests.
+            }
+        }
+
+        // Read cached excerpts for all scoped items (bounded fast SQLite read)
+        val cachedExcerpts = try {
+            index?.cachedExcerpts(storageRoot, scopedItems.take(800), maxChars = 500).orEmpty()
+        } catch (_: Exception) {
+            emptyMap()
+        }
+
+        // Fast bounded local text sniff for unindexed small plain-text files so local planning sees content immediately
+        val localExcerpts = HashMap<String, String>(cachedExcerpts)
+        var quickReadCount = 0
+        for (item in scopedItems.sortedByDescending { it.modified }) {
+            if (quickReadCount >= MAX_LOCAL_EXCERPT_FILES) break
+            if (localExcerpts.containsKey(item.path)) continue
+            if (item.bytes in 1L..MAX_LOCAL_TEXT_BYTES && item.file.extension.lowercase(Locale.ROOT) in PLAIN_TEXT_EXTS) {
+                val snippet = readSmallTextSnippet(item.file)
+                if (snippet.isNotBlank()) {
+                    localExcerpts[item.path] = snippet
+                    quickReadCount++
+                }
+            }
+        }
+
+        // Optional exact SHA-256 duplicate pass when goal targets duplicates or space recovery
+        val duplicateGroups = if (intent.wantsDuplicates || intent.wantsCleanup) {
+            progress("Checking exact duplicate copies…")
+            val minBytes = if (intent.wantsDuplicates) 1L else 1024L * 1024L
+            val subSnap = Recovery.Snapshot(snapshot.root, scopedItems, snapshot.skipped, 0L)
+            try {
+                Recovery.duplicates(subSnap, minBytes = minBytes, progress = progress).groups
+            } catch (_: Exception) {
+                emptyList()
+            }
+        } else {
+            emptyList()
+        }
+
+        progress("Analyzing cross-folder relationships…")
+        val planId = UUID.randomUUID().toString()
+        val actions = ArrayList<GoalPlanStore.PlanAction>()
+        val assignedPaths = HashSet<String>()
+        val newLocalIntel = ArrayList<GoalPlanStore.FileIntel>()
+
+        fun intelEvidence(item: Recovery.Item): Triple<String, String, Boolean> {
+            val hit = contentHits[item.path]
+            val intel = cachedIntel[item.path]
+            val excerpt = localExcerpts[item.path].orEmpty()
+            val hasContent = hit != null || excerpt.isNotBlank()
+            val evidenceSrc = when {
+                hit != null && hit.semantic != null -> "semantic+content"
+                hit != null -> "indexed_content"
+                intel != null && intel.modelUsed != "local" -> "reused_ai_intel"
+                excerpt.isNotBlank() -> "local_text"
+                else -> "filename_metadata"
+            }
+            return Triple(evidenceSrc, excerpt, hasContent)
+        }
+
+        // 1. Exact duplicate groups (highest confidence savings across directories)
+        if (duplicateGroups.isNotEmpty()) {
+            for (group in duplicateGroups.take(25)) {
+                val sorted = group.members.sortedWith(
+                    compareBy<Recovery.Item> {
+                        val p = it.path.lowercase(Locale.ROOT)
+                        when {
+                            p.startsWith("download/") || p.contains("/copy") -> 2
+                            p.startsWith("documents/") || p.startsWith("dcim/") || p.startsWith("pictures/") -> 0
+                            else -> 1
+                        }
+                    }.thenBy { it.path.length }.thenBy { it.path }
+                )
+                val keep = sorted.first()
+                // Reserve the retained copy so later topic/cleanup passes can never propose deleting or moving it.
+                assignedPaths.add(keep.path)
+                for (dup in sorted.drop(1)) {
+                    if (!assignedPaths.add(dup.path)) continue
+                    actions.add(
+                        GoalPlanStore.PlanAction(
+                            planId = planId,
+                            ordinal = actions.size,
+                            title = "Exact duplicate of ${keep.file.name}",
+                            actionType = GoalPlanStore.ActionType.DELETE,
+                            targetDir = "",
+                            newName = "",
+                            topic = "Duplicate copies",
+                            projectTag = "duplicates",
+                            sourcePath = dup.path,
+                            sourceBytes = dup.bytes,
+                            sourceModified = dup.modified,
+                            evidence = "Exact SHA-256 content match with ${keep.path} (identical bytes).",
+                            uncertainty = "Verify no app or workflow expects a separate copy in ${dup.path.substringBeforeLast('/', "Internal storage")}.",
+                            confidence = GoalPlanStore.Confidence.HIGH,
+                            sourceBatch = 0,
+                            included = true,
+                            keepPath = keep.path,
+                            keepBytes = keep.bytes,
+                            keepModified = keep.modified,
+                            keepSha256 = group.digest
+                        )
+                    )
+                    if (!cachedIntel.containsKey(dup.path)) {
+                        newLocalIntel.add(
+                            GoalPlanStore.FileIntel(
+                                path = dup.path,
+                                bytes = dup.bytes,
+                                modified = dup.modified,
+                                topic = "Duplicate copies",
+                                projectTag = "duplicates",
+                                category = categoryFor(dup),
+                                summary = "Exact duplicate of ${keep.path}",
+                                excerpt = localExcerpts[dup.path].orEmpty().take(400),
+                                evidenceSource = "sha256_duplicate",
+                                uncertainty = "Verify separate folder copy is not needed.",
+                                confidence = GoalPlanStore.Confidence.HIGH,
+                                modelUsed = "local"
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        // 2. Goal-specific & cross-directory topic clusters (combining content, saved intel, and filenames)
+        val scoredCandidates = ArrayList<Pair<Recovery.Item, Int>>()
+        val candidateReasons = HashMap<String, String>()
+        val candidateTopics = HashMap<String, Pair<String, String>>() // path -> (topic, defaultDir)
+
+        for (item in scopedItems) {
+            if (intent.duplicateOnly || item.path in assignedPaths) continue
+            val lowerPath = item.path.lowercase(Locale.ROOT)
+            val lowerName = item.file.name.lowercase(Locale.ROOT)
+            val ext = item.file.extension.lowercase(Locale.ROOT)
+            val hit = contentHits[item.path]
+            val intel = cachedIntel[item.path]
+            val excerpt = localExcerpts[item.path].orEmpty()
+            val lowerExcerpt = excerpt.lowercase(Locale.ROOT)
+
+            var score = 0
+            val reasons = ArrayList<String>()
+
+            if (hit != null) {
+                score += if (hit.semantic != null) 45 else 35
+                reasons.add("Matched indexed content (${hit.part})")
+            }
+            if (intelMatches.containsKey(item.path)) {
+                score += 35
+                reasons.add("Reused saved file intelligence (${intel?.topic?.ifBlank { intel.summary } ?: "cached"})")
+            }
+            val matchedContentKw = intent.keywords.filter { kw ->
+                kw.length >= 3 && lowerExcerpt.contains(kw)
+            }
+            if (matchedContentKw.isNotEmpty() && hit == null) {
+                score += 30 + (matchedContentKw.size * 5).coerceAtMost(15)
+                reasons.add("Inside-file text mentions ${matchedContentKw.take(3).joinToString(", ")}")
+            }
+            val matchedNameKw = intent.keywords.filter { kw ->
+                lowerName.contains(kw) || lowerPath.contains(kw)
+            }
+            if (matchedNameKw.isNotEmpty()) {
+                score += 20 + (matchedNameKw.size * 4).coerceAtMost(12)
+                reasons.add("Filename/path matches ${matchedNameKw.take(3).joinToString(", ")}")
+            }
+            if (matchesTypeFilter(item, intent.typeFilters)) {
+                score += 18
+                reasons.add("Matches requested file type (${categoryFor(item)})")
+            }
+
+            // Detect cross-directory topic cluster (from reused intel or content/name topic triggers)
+            val detectedTopic = detectTopic(item, intel, lowerExcerpt, intent)
+            if (detectedTopic != null) {
+                candidateTopics[item.path] = detectedTopic
+                if (intent.mode == GoalMode.ORGANIZE || intent.mode == GoalMode.HYBRID) {
+                    score += 12
+                }
+            }
+
+            if (score > 0) {
+                scoredCandidates.add(item to score)
+                candidateReasons[item.path] = reasons.joinToString("; ").ifBlank { "Grouped by filename/folder heuristic." }
+            }
+        }
+
+        // Group topic-matched items across directories into cohesive MOVE proposals
+        val topicBuckets = LinkedHashMap<String, MutableList<Recovery.Item>>()
+        val topicTargets = HashMap<String, String>()
+        for ((item, _) in scoredCandidates.sortedByDescending { it.second }) {
+            if (item.path in assignedPaths) continue
+            val topicPair = candidateTopics[item.path]
+            val topicName = topicPair?.first ?: if (intent.explicitTargetDir.isNotEmpty() || intent.keywords.isNotEmpty()) {
+                defaultGoalTopic(intent)
+            } else {
+                continue
+            }
+            val targetDir = intent.explicitTargetDir.ifEmpty { topicPair?.second ?: defaultTargetFolder(topicName, item) }
+            topicBuckets.getOrPut(topicName) { mutableListOf() }.add(item)
+            topicTargets.putIfAbsent(topicName, targetDir)
+        }
+
+        for ((topic, members) in topicBuckets) {
+            if (members.isEmpty()) continue
+            val targetDir = topicTargets[topic].orEmpty()
+            val dirs = members.map { it.path.substringBeforeLast('/', "Internal storage") }.toSet()
+            val crossDirNote = if (dirs.size > 1) "Related across ${dirs.size} folders (${dirs.take(3).joinToString(", ")}). " else ""
+
+            for (item in members.take(40)) {
+                if (!assignedPaths.add(item.path)) continue
+                val (evidenceSrc, excerpt, hasContent) = intelEvidence(item)
+                val currentParent = item.path.substringBeforeLast('/', "")
+                val alreadyThere = targetDir.isNotEmpty() && currentParent.equals(targetDir, ignoreCase = true)
+
+                val proposedAction = when {
+                    intent.mode == GoalMode.ARCHIVE_DRIVE && item.bytes >= 256L * 1024L -> GoalPlanStore.ActionType.OFFLOAD_DRIVE
+                    intent.mode == GoalMode.RECOVER_SPACE && item.file.extension.lowercase(Locale.ROOT) in INSTALLER_EXTS -> GoalPlanStore.ActionType.DELETE
+                    intent.mode == GoalMode.RECOVER_SPACE && item.bytes >= 5L * 1024L * 1024L -> GoalPlanStore.ActionType.OFFLOAD_DRIVE
+                    targetDir.isNotEmpty() && !alreadyThere -> GoalPlanStore.ActionType.MOVE
+                    else -> GoalPlanStore.ActionType.REVIEW_ONLY
+                }
+                val baseReason = candidateReasons[item.path].orEmpty()
+                val evidence = buildString {
+                    append(crossDirNote)
+                    append(baseReason)
+                    if (alreadyThere && proposedAction == GoalPlanStore.ActionType.REVIEW_ONLY) {
+                        append(" Already located in /$targetDir.")
+                    }
+                }.trim()
+                val uncertainty = when {
+                    proposedAction == GoalPlanStore.ActionType.DELETE ->
+                        "Installed-app state and future need are not verified. Confirm before deleting."
+                    proposedAction == GoalPlanStore.ActionType.OFFLOAD_DRIVE ->
+                        "Uploads to Google Drive first; local file is kept until backup is verified."
+                    hasContent ->
+                        "Matched from file content, but external references or app dependencies are not verified."
+                    else ->
+                        "Based on filename/folder heuristics (file content not indexed yet); verify before moving."
+                }
+                val conf = when {
+                    hasContent || cachedIntel[item.path]?.modelUsed?.let { it != "local" } == true -> GoalPlanStore.Confidence.HIGH
+                    baseReason.isNotBlank() -> GoalPlanStore.Confidence.MEDIUM
+                    else -> GoalPlanStore.Confidence.LOW
+                }
+
+                actions.add(
+                    GoalPlanStore.PlanAction(
+                        planId = planId,
+                        ordinal = actions.size,
+                        title = if (dirs.size > 1) "$topic (${dirs.size} folders)" else topic,
+                        actionType = proposedAction,
+                        targetDir = when (proposedAction) {
+                            GoalPlanStore.ActionType.MOVE -> targetDir
+                            GoalPlanStore.ActionType.OFFLOAD_DRIVE -> topic
+                            else -> ""
+                        },
+                        newName = "",
+                        topic = topic,
+                        projectTag = slugTag(topic),
+                        sourcePath = item.path,
+                        sourceBytes = item.bytes,
+                        sourceModified = item.modified,
+                        evidence = evidence,
+                        uncertainty = uncertainty,
+                        confidence = conf,
+                        sourceBatch = 0,
+                        included = proposedAction != GoalPlanStore.ActionType.REVIEW_ONLY &&
+                            proposedAction != GoalPlanStore.ActionType.DELETE
+                    )
+                )
+                if (!cachedIntel.containsKey(item.path)) {
+                    newLocalIntel.add(
+                        GoalPlanStore.FileIntel(
+                            path = item.path,
+                            bytes = item.bytes,
+                            modified = item.modified,
+                            topic = topic,
+                            projectTag = slugTag(topic),
+                            category = categoryFor(item),
+                            summary = evidence.take(220),
+                            excerpt = excerpt.take(400),
+                            evidenceSource = evidenceSrc,
+                            uncertainty = uncertainty,
+                            confidence = conf,
+                            modelUsed = "local"
+                        )
+                    )
+                }
+            }
+        }
+
+        // 3. Space recovery & cleanup ranking (installers, large media, archives, older downloads)
+        if (!intent.duplicateOnly && (intent.wantsCleanup || intent.wantsOffload || actions.isEmpty())) {
+            val remaining = scopedItems.filter { it.path !in assignedPaths }
+            val cleanupGroups = Cleanup.rank(remaining)
+            for (g in cleanupGroups) {
+                if (actions.size >= 80) break
+                val titleLower = g.title.lowercase(Locale.ROOT)
+                val isOther = titleLower.startsWith("other files")
+                if (isOther && actions.isNotEmpty()) continue
+
+                val (actionType, targetDir, conf, unc) = when {
+                    titleLower.startsWith("installation packages") -> Quad(
+                        if (intent.wantsCleanup) GoalPlanStore.ActionType.DELETE else GoalPlanStore.ActionType.MOVE,
+                        if (intent.wantsCleanup) "" else "Documents/Installers",
+                        GoalPlanStore.Confidence.MEDIUM,
+                        "Installed-app state and whether you need this installer again are not verified."
+                    )
+                    titleLower.startsWith("large media") || titleLower.startsWith("large files") -> Quad(
+                        GoalPlanStore.ActionType.OFFLOAD_DRIVE,
+                        "Storage Archive",
+                        GoalPlanStore.Confidence.MEDIUM,
+                        "Last-opened time is unknown. Uploads to Google Drive first without deleting local copy."
+                    )
+                    titleLower.startsWith("archives") || titleLower.startsWith("backup-like") -> Quad(
+                        if (intent.wantsOffload || intent.wantsCleanup) GoalPlanStore.ActionType.OFFLOAD_DRIVE else GoalPlanStore.ActionType.MOVE,
+                        if (intent.wantsOffload || intent.wantsCleanup) "Archives & Backups" else "Documents/Archives",
+                        GoalPlanStore.Confidence.MEDIUM,
+                        "Compressed or backup-like file may contain unique data; inspect contents before removing."
+                    )
+                    titleLower.startsWith("older downloads") -> Quad(
+                        if (intent.wantsOrganize) GoalPlanStore.ActionType.MOVE else GoalPlanStore.ActionType.REVIEW_ONLY,
+                        if (intent.wantsOrganize) "Documents/Older Downloads" else "",
+                        GoalPlanStore.Confidence.LOW,
+                        "Modified over 180 days ago, but last-opened time and importance are unknown."
+                    )
+                    titleLower.startsWith("generated-looking") -> Quad(
+                        GoalPlanStore.ActionType.REVIEW_ONLY,
+                        "",
+                        GoalPlanStore.Confidence.LOW,
+                        "Directory resembles build output or cache; confirm it can be regenerated before deleting."
+                    )
+                    else -> Quad(
+                        GoalPlanStore.ActionType.REVIEW_ONLY,
+                        "",
+                        GoalPlanStore.Confidence.LOW,
+                        "Metadata-only grouping; refine with Claude or inspect contents for smarter placement."
+                    )
+                }
+
+                for (item in g.members.take(15)) {
+                    if (actions.size >= 80) break
+                    if (!assignedPaths.add(item.path)) continue
+                    actions.add(
+                        GoalPlanStore.PlanAction(
+                            planId = planId,
+                            ordinal = actions.size,
+                            title = g.title,
+                            actionType = actionType,
+                            targetDir = targetDir,
+                            newName = "",
+                            topic = g.title.substringBefore(" · "),
+                            projectTag = slugTag(g.title.substringBefore(" · ")),
+                            sourcePath = item.path,
+                            sourceBytes = item.bytes,
+                            sourceModified = item.modified,
+                            evidence = "Filename/folder heuristic: ${g.reason}",
+                            uncertainty = unc,
+                            confidence = conf,
+                            sourceBatch = 0,
+                            included = actionType != GoalPlanStore.ActionType.REVIEW_ONLY &&
+                                actionType != GoalPlanStore.ActionType.DELETE
+                        )
+                    )
+                    if (!cachedIntel.containsKey(item.path)) {
+                        newLocalIntel.add(
+                            GoalPlanStore.FileIntel(
+                                path = item.path,
+                                bytes = item.bytes,
+                                modified = item.modified,
+                                topic = g.title.substringBefore(" · "),
+                                projectTag = slugTag(g.title.substringBefore(" · ")),
+                                category = categoryFor(item),
+                                summary = g.reason.take(220),
+                                excerpt = localExcerpts[item.path].orEmpty().take(400),
+                                evidenceSource = "filename_metadata",
+                                uncertainty = unc,
+                                confidence = conf,
+                                modelUsed = "local"
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        if (newLocalIntel.isNotEmpty()) {
+            store.saveIntel(newLocalIntel)
+        }
+
+        val candidateCount = if (intent.duplicateOnly) actions.size else scopedItems.size.coerceAtMost(MAX_PLAN_CANDIDATES)
+        val batchCount = if (intent.duplicateOnly || candidateCount == 0) 0 else ceil(candidateCount.toDouble() / DEFAULT_AI_BATCH_SIZE).toInt()
+        val indexedCount = scopedItems.count { localExcerpts.containsKey(it.path) || contentHits.containsKey(it.path) }
+        val reusedCount = cachedIntel.size
+        val distinctDirs = actions.map { it.sourcePath.substringBeforeLast('/', "") }.toSet().size
+
+        val coverageSummary = buildString {
+            append("Local analysis scanned $totalCatalogFiles file(s)")
+            if (scopeFolder.isNotEmpty()) append(" in /$scopeFolder")
+            append(" · $indexedCount with content text · $reusedCount reused cached intelligence")
+            if (distinctDirs > 1) append(" · related files found across $distinctDirs folders")
+            if (totalCatalogFiles > actions.size) {
+                append(" · ${actions.size} prioritized for this plan")
+            }
+            append(".")
+        }
+
+        val plan = GoalPlanStore.PlanRecord(
+            id = planId,
+            goalText = cleanGoal,
+            scopeFolder = scopeFolder,
+            modelId = selectedModel.id,
+            usedAi = false,
+            status = GoalPlanStore.PlanStatus.READY,
+            totalCatalogFiles = totalCatalogFiles,
+            candidateFiles = candidateCount,
+            analyzedFiles = actions.size,
+            indexedFiles = indexedCount,
+            reusedIntelFiles = reusedCount,
+            batchCount = batchCount,
+            batchesCompleted = 0,
+            coverageSummary = coverageSummary,
+            aiSummary = if (intent.duplicateOnly) "Exact duplicates only ($0); unrelated files are not proposed for changes." else "Local-first plan ($0). Edit any action or optionally refine with ${selectedModel.displayName}.",
+            aiUsageSummary = "Local processing only ($0)",
+            actions = actions
+        )
+        store.savePlan(plan)
+        return plan
+    }
+
+    /**
+     * Prepares the next bounded Claude analysis batch for an existing plan, reusing persisted
+     * file intelligence and passing prior batch topics + folders for cross-batch consolidation.
+     */
+    fun prepareNextAiBatch(
+        planId: String,
+        storageRoot: File,
+        snapshot: Recovery.Snapshot,
+        index: Index?,
+        store: GoalPlanStore,
+        model: Haiku.ClaudeModel,
+        batchSize: Int = DEFAULT_AI_BATCH_SIZE
+    ): PreparedAiBatch {
+        val plan = store.getPlan(planId) ?: error("Goal plan not found")
+        require(!parseIntent(plan.goalText).duplicateOnly) { "Exact duplicate detection uses local SHA-256; no Claude analysis is needed." }
+        val clampedSize = batchSize.coerceIn(1, 80)
+        val scope = Recovery.SearchScope(plan.scopeFolder, recursive = true)
+        val scopedItems = if (plan.scopeFolder.isEmpty()) snapshot.items else snapshot.items.filter { scope.includes(it.path) }
+        val byPath = scopedItems.associateBy { it.path }
+
+        // Already AI-analyzed in this plan (sourceBatch >= 1) or already executed
+        val alreadyAiAnalyzed = plan.actions
+            .filter { it.sourceBatch >= 1 || it.execStatus == GoalPlanStore.ExecStatus.DONE || it.execStatus == GoalPlanStore.ExecStatus.QUEUED_DRIVE }
+            .map { it.sourcePath }
+            .toSet()
+
+        // Priority order: (1) current local-only plan actions, (2) remaining largest/most recent scoped files
+        val orderedPool = LinkedHashMap<String, Recovery.Item>()
+        for (a in plan.actions) {
+            val item = byPath[a.sourcePath] ?: continue
+            if (item.bytes == a.sourceBytes && item.modified == a.sourceModified) {
+                orderedPool.putIfAbsent(item.path, item)
+            }
+        }
+        val intent = parseIntent(plan.goalText)
+        for (item in scopedItems.sortedWith(
+            compareByDescending<Recovery.Item> {
+                val p = it.path.lowercase(Locale.ROOT)
+                intent.keywords.count { kw -> p.contains(kw) }
+            }.thenByDescending { it.bytes }
+        )) {
+            if (orderedPool.size >= MAX_PLAN_CANDIDATES) break
+            orderedPool.putIfAbsent(item.path, item)
+        }
+
+        val unanalyzed = orderedPool.values.filter { it.path !in alreadyAiAnalyzed }
+        require(unanalyzed.isNotEmpty()) { "All candidate files in this plan have already been analyzed." }
+
+        val slice = unanalyzed.take(clampedSize)
+        val cachedIntel = store.getIntelForItems(slice)
+        val cachedExcerpts = try {
+            index?.cachedExcerpts(storageRoot, slice, maxChars = 500).orEmpty()
+        } catch (_: Exception) {
+            emptyMap()
+        }
+
+        var reusedCount = 0
+        val candidates = slice.map { item ->
+            val intel = cachedIntel[item.path]
+            if (intel != null) reusedCount++
+            val excerpt = cachedExcerpts[item.path]
+                ?: intel?.excerpt?.takeIf { it.isNotBlank() }
+                ?: if (item.bytes in 1L..MAX_LOCAL_TEXT_BYTES && item.file.extension.lowercase(Locale.ROOT) in PLAIN_TEXT_EXTS) {
+                    readSmallTextSnippet(item.file)
+                } else {
+                    ""
+                }
+            val evidenceSource = when {
+                cachedExcerpts.containsKey(item.path) -> "indexed_content"
+                excerpt.isNotBlank() -> "local_text"
+                intel != null -> intel.evidenceSource
+                else -> "filename_metadata"
+            }
+            Haiku.Candidate(
+                path = item.path,
+                excerpt = excerpt,
+                bytes = item.bytes,
+                modified = item.modified,
+                existingTopic = intel?.topic.orEmpty(),
+                evidenceSource = evidenceSource
+            )
+        }
+
+        val existingTopics = plan.actions.mapNotNull { it.topic.takeIf(String::isNotBlank) }.distinct()
+        val knownFolders = (
+            plan.actions.mapNotNull { it.targetDir.takeIf(String::isNotBlank) } +
+                scopedItems.mapNotNull { it.path.substringBeforeLast('/', "").takeIf(String::isNotBlank) }
+            ).distinct().take(30)
+
+        val nextBatchIndex = plan.batchesCompleted + 1
+        val remainingAfter = (unanalyzed.size - slice.size).coerceAtLeast(0)
+        val totalBatches = nextBatchIndex + ceil(remainingAfter.toDouble() / clampedSize).toInt()
+
+        val request = Haiku.prepareGoalPlan(
+            goal = plan.goalText,
+            candidates = candidates,
+            model = model,
+            existingTopics = existingTopics,
+            existingFolders = knownFolders,
+            batchIndex = nextBatchIndex,
+            totalBatches = totalBatches
+        )
+
+        return PreparedAiBatch(
+            planId = planId,
+            batchIndex = nextBatchIndex,
+            totalBatches = totalBatches,
+            request = request,
+            batchItems = slice,
+            reusedIntelCount = reusedCount,
+            newlyAnalyzedCount = slice.size,
+            remainingAfterBatch = remainingAfter
+        )
+    }
+
+    /**
+     * Consolidates a validated Claude batch response into the persisted plan and writes reusable
+     * per-file intelligence into [GoalPlanStore].
+     */
+    fun applyAiBatch(
+        batch: PreparedAiBatch,
+        response: Haiku.GoalPlanResponse,
+        store: GoalPlanStore
+    ): GoalPlanStore.PlanRecord {
+        val existing = store.getPlan(batch.planId) ?: error("Goal plan not found")
+        require(!parseIntent(existing.goalText).duplicateOnly) { "Exact duplicate plans cannot be broadened by Claude." }
+        val newActions = ArrayList<GoalPlanStore.PlanAction>()
+        val intelEntries = ArrayList<GoalPlanStore.FileIntel>()
+        val candidateByIdx = batch.request.candidates
+
+        for (proposal in response.proposals) {
+            val rawType = GoalPlanStore.ActionType.fromName(proposal.action)
+            val conf = GoalPlanStore.Confidence.fromName(proposal.confidence)
+            for (ref in proposal.refs) {
+                val idx = ref - 1
+                val item = batch.batchItems[idx]
+                val cand = candidateByIdx[idx]
+                val currentParent = item.path.substringBeforeLast('/', "")
+                val effectiveType = if (
+                    rawType == GoalPlanStore.ActionType.MOVE &&
+                    proposal.targetDir.isNotEmpty() &&
+                    currentParent.equals(proposal.targetDir, ignoreCase = true)
+                ) {
+                    GoalPlanStore.ActionType.REVIEW_ONLY
+                } else {
+                    rawType
+                }
+
+                newActions.add(
+                    GoalPlanStore.PlanAction(
+                        planId = batch.planId,
+                        ordinal = newActions.size,
+                        title = proposal.title,
+                        actionType = effectiveType,
+                        targetDir = if (effectiveType == GoalPlanStore.ActionType.MOVE || effectiveType == GoalPlanStore.ActionType.OFFLOAD_DRIVE) proposal.targetDir else "",
+                        newName = if (effectiveType == GoalPlanStore.ActionType.RENAME) proposal.newName else "",
+                        topic = proposal.topic.ifBlank { proposal.title },
+                        projectTag = proposal.projectTag.ifBlank { slugTag(proposal.topic.ifBlank { proposal.title }) },
+                        sourcePath = item.path,
+                        sourceBytes = item.bytes,
+                        sourceModified = item.modified,
+                        evidence = proposal.evidence,
+                        uncertainty = proposal.uncertainty,
+                        confidence = conf,
+                        sourceBatch = batch.batchIndex,
+                        included = effectiveType != GoalPlanStore.ActionType.REVIEW_ONLY &&
+                            effectiveType != GoalPlanStore.ActionType.DELETE
+                    )
+                )
+                intelEntries.add(
+                    GoalPlanStore.FileIntel(
+                        path = item.path,
+                        bytes = item.bytes,
+                        modified = item.modified,
+                        topic = proposal.topic.ifBlank { proposal.title },
+                        projectTag = proposal.projectTag.ifBlank { slugTag(proposal.topic.ifBlank { proposal.title }) },
+                        category = categoryFor(item),
+                        summary = "${proposal.title}: ${proposal.evidence}".take(300),
+                        excerpt = cand.excerpt.take(500),
+                        evidenceSource = cand.evidenceSource.ifBlank { "ai_analysis" },
+                        uncertainty = proposal.uncertainty,
+                        confidence = conf,
+                        modelUsed = response.model.id
+                    )
+                )
+            }
+        }
+
+        store.saveIntel(intelEntries)
+
+        val analyzedSoFar = (existing.actions.map { it.sourcePath } + batch.batchItems.map { it.path }).toSet().size
+        val usageLine = if (existing.usedAi && existing.aiUsageSummary.isNotBlank() && !existing.aiUsageSummary.startsWith("Local")) {
+            "${existing.aiUsageSummary} + Batch ${batch.batchIndex}: ${response.usage}"
+        } else {
+            "Batch ${batch.batchIndex}: ${response.usage}"
+        }
+        val coverage = buildString {
+            append("Analyzed $analyzedSoFar of ${existing.totalCatalogFiles} file(s)")
+            append(" · ${batch.batchIndex} of ${batch.totalBatches} Claude batch(es) consolidated")
+            if (batch.reusedIntelCount > 0) append(" · ${batch.reusedIntelCount} reused cached intelligence")
+            if (batch.remainingAfterBatch > 0) append(" · ${batch.remainingAfterBatch} more candidate(s) available")
+            append(".")
+        }
+
+        val updatedHeader = existing.copy(
+            modelId = response.model.id,
+            usedAi = true,
+            analyzedFiles = analyzedSoFar,
+            reusedIntelFiles = existing.reusedIntelFiles + batch.reusedIntelCount,
+            batchCount = batch.totalBatches,
+            batchesCompleted = batch.batchIndex,
+            coverageSummary = coverage,
+            aiSummary = response.summary.ifBlank { existing.aiSummary },
+            aiUsageSummary = usageLine
+        )
+        return store.consolidateBatch(batch.planId, newActions, updatedHeader)
+    }
+
+    private fun detectTopic(
+        item: Recovery.Item,
+        intel: GoalPlanStore.FileIntel?,
+        lowerExcerpt: String,
+        intent: GoalIntent
+    ): Pair<String, String>? {
+        if (intel != null && intel.topic.isNotBlank() && intel.topic != "Other files") {
+            return intel.topic to defaultTargetFolder(intel.topic, item)
+        }
+        val text = (item.path + " " + lowerExcerpt).lowercase(Locale.ROOT)
+        for (rule in TOPIC_RULES) {
+            if (rule.triggers.any { t ->
+                    text.contains(t) && (intent.keywords.isEmpty() || intent.keywords.any { kw -> kw in rule.triggers || text.contains(kw) })
+                }
+            ) {
+                return rule.topic to rule.defaultFolder
+            }
+        }
+        return null
+    }
+
+    private fun defaultGoalTopic(intent: GoalIntent): String {
+        val top = intent.keywords.take(3).joinToString(" ") { w ->
+            w.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.ROOT) else it.toString() }
+        }
+        return top.ifBlank { "Goal matches" }
+    }
+
+    private fun defaultTargetFolder(topic: String, item: Recovery.Item): String {
+        val clean = Haiku.sanitizeRelativeTargetDir(topic.replace("&", "and"))
+        val ext = item.file.extension.lowercase(Locale.ROOT)
+        return when {
+            ext in IMAGE_EXTS -> "Pictures/${clean.ifEmpty { "Organized" }}"
+            ext in VIDEO_EXTS -> "Movies/${clean.ifEmpty { "Organized" }}"
+            ext in AUDIO_EXTS -> "Music/${clean.ifEmpty { "Organized" }}"
+            else -> "Documents/${clean.ifEmpty { "Organized" }}"
+        }
+    }
+
+    private fun matchesTypeFilter(item: Recovery.Item, filters: Set<String>): Boolean {
+        if (filters.isEmpty()) return false
+        val ext = item.file.extension.lowercase(Locale.ROOT)
+        val p = item.path.lowercase(Locale.ROOT)
+        return ("docs" in filters && ext in DOC_EXTS) ||
+            ("images" in filters && ext in IMAGE_EXTS) ||
+            ("videos" in filters && ext in VIDEO_EXTS) ||
+            ("audio" in filters && ext in AUDIO_EXTS) ||
+            ("archives" in filters && ext in ARCHIVE_EXTS) ||
+            ("installers" in filters && ext in INSTALLER_EXTS) ||
+            ("downloads" in filters && p.startsWith("download/"))
+    }
+
+    private fun categoryFor(item: Recovery.Item): String {
+        val ext = item.file.extension.lowercase(Locale.ROOT)
+        return when {
+            ext in DOC_EXTS -> "Document"
+            ext in IMAGE_EXTS -> "Image"
+            ext in VIDEO_EXTS -> "Video"
+            ext in AUDIO_EXTS -> "Audio"
+            ext in ARCHIVE_EXTS -> "Archive"
+            ext in INSTALLER_EXTS -> "Installer"
+            else -> "File"
+        }
+    }
+
+    private fun slugTag(raw: String): String =
+        raw.lowercase(Locale.ROOT)
+            .replace(Regex("[^a-z0-9]+"), "-")
+            .trim('-')
+            .take(40)
+
+    private fun readSmallTextSnippet(file: File): String {
+        return try {
+            val buf = ByteArray(2048)
+            val n = file.inputStream().use { it.read(buf) }
+            if (n <= 0) return ""
+            val text = String(buf, 0, n, Charsets.UTF_8)
+            if (text.count { it == '\u0000' } > 2) return ""
+            text.replace(Regex("\\s+"), " ").trim().take(400)
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+}

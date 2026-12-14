@@ -186,6 +186,38 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
         val mime=android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension.lowercase(Locale.ROOT)) ?: "application/octet-stream"
         return extract(Entry(file.absolutePath,Uri.fromFile(file),file.name,file.name,mime,file.length(),file.lastModified())).joinToString("\n") { it.second.text }.take(600)
     }
+
+    /** Fast local SQLite read of persisted extracted excerpts for unchanged files in shared storage. */
+    fun cachedExcerpts(storageRoot: File, items: Collection<Recovery.Item>, maxChars: Int = 600): Map<String, String> {
+        if (items.isEmpty()) return emptyMap()
+        val rootKey = "shared:" + storageRoot.canonicalFile.absolutePath
+        val expected = items.associateBy { it.path }
+        val result = HashMap<String, String>()
+        val db = readableDatabase
+        expected.keys.chunked(200).forEach { batch ->
+            val placeholders = batch.joinToString(",") { "?" }
+            val args = Array(batch.size + 1) { idx -> if (idx == 0) rootKey else batch[idx - 1] }
+            db.rawQuery(
+                "SELECT f.id, f.size, f.modified, c.body FROM files f JOIN chunks c ON f.root=c.root AND f.id=c.id WHERE f.root=? AND f.id IN ($placeholders)",
+                args
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val path = c.getString(0) ?: continue
+                    val item = expected[path] ?: continue
+                    if (c.getLong(1) != item.bytes || c.getLong(2) != item.modified) continue
+                    val body = c.getString(3).orEmpty().trim()
+                    if (body.isEmpty()) continue
+                    val current = result[path]
+                    if (current == null) {
+                        result[path] = body.take(maxChars)
+                    } else if (current.length < maxChars) {
+                        result[path] = (current + "\n" + body).take(maxChars)
+                    }
+                }
+            }
+        }
+        return result
+    }
     data class Stats(val files:Int,val chunks:Int,val embedded:Int,val states:String)
     fun stats(tree:Uri): Stats {
         permitted(tree)
