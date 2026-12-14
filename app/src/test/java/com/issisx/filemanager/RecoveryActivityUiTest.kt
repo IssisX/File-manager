@@ -1011,4 +1011,167 @@ class RecoveryActivityUiTest {
             throw t
         }
     }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun goalPlanDriveHandoffStaysPendingOnCancelAndMarksQueuedOnlyAfterUploadStarts() {
+        val clip = File(tempStorageRoot, "DCIM/archive_clip.mp4").apply {
+            parentFile?.mkdirs()
+            writeBytes(ByteArray(2048) { it.toByte() })
+        }
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val planId = "ui-drive-handoff-plan"
+        val preStore = GoalPlanStore(ctx)
+        preStore.savePlan(
+            GoalPlanStore.PlanRecord(
+                id = planId,
+                goalText = "Archive clip to Google Drive",
+                scopeFolder = "",
+                modelId = Haiku.ClaudeModel.HAIKU.id,
+                usedAi = false,
+                status = GoalPlanStore.PlanStatus.READY,
+                totalCatalogFiles = 1,
+                candidateFiles = 1,
+                analyzedFiles = 1,
+                indexedFiles = 0,
+                reusedIntelFiles = 0,
+                batchCount = 1,
+                batchesCompleted = 0,
+                coverageSummary = "1 file",
+                aiSummary = "Archive to Drive",
+                aiUsageSummary = "Local ($0)",
+                actions = listOf(
+                    GoalPlanStore.PlanAction(
+                        id = "act-drive-1",
+                        planId = planId,
+                        ordinal = 0,
+                        title = "Archive clip",
+                        actionType = GoalPlanStore.ActionType.OFFLOAD_DRIVE,
+                        targetDir = "Media Archive",
+                        newName = "",
+                        topic = "Media",
+                        projectTag = "media",
+                        sourcePath = "DCIM/archive_clip.mp4",
+                        sourceBytes = clip.length(),
+                        sourceModified = clip.lastModified(),
+                        evidence = "Large video candidate",
+                        uncertainty = "Local copy kept until verified",
+                        confidence = GoalPlanStore.Confidence.MEDIUM,
+                        sourceBatch = 0,
+                        included = true
+                    )
+                )
+            )
+        )
+        preStore.close()
+
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().start().resume()
+        val dbName = "goal-drive-ui-${UUID.randomUUID()}.db"
+        val journal = OffloadJournal(controller.get(), dbName)
+        try {
+            val activity = controller.get()
+            val transport = DriveOffloadTest.LocalDriveTransport()
+            transport.seedFolder("Media Vault", null)
+
+            activity.driveAuthOverrideForTest = { deliver -> deliver(transport.validToken) }
+            activity.driveClientFactoryForTest = { token ->
+                DriveOffload(
+                    initialToken = token,
+                    journal = journal,
+                    transport = transport,
+                    storageAllowed = { true },
+                    sleepMillis = {}
+                )
+            }
+
+            val decor = activity.window.decorView
+            waitForText(activity, decor, 720, 1600) { it.contains("Goal planner") }
+
+            // Open Goal planner -> Open saved plan
+            val gpLabel = collectViews(decor).filterIsInstance<TextView>().first { it.text == "Goal planner" }
+            var rowView: View? = gpLabel
+            while (rowView != null && !rowView.isClickable) rowView = rowView.parent as? View
+            rowView!!.performClick()
+            waitForText(activity, decor, 720, 1600) { it.contains("Open plan") }
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Open plan" }.performClick()
+            waitForText(activity, decor, 720, 1600) { it.any { t -> t.startsWith("Review & apply") } }
+
+            // Attempt 1: Confirm apply -> Drive destination browser opens -> user CANCELS!
+            collectViews(decor).filterIsInstance<Button>().first { it.text.startsWith("Review & apply") }.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            val confirmDlg1 = ShadowAlertDialog.getLatestAlertDialog()!!
+            confirmDlg1.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+
+            var driveDlg1: AlertDialog? = null
+            val deadline1 = System.currentTimeMillis() + 5_000L
+            while (System.currentTimeMillis() < deadline1) {
+                Shadows.shadowOf(activity.mainLooper).idle()
+                val latest = ShadowAlertDialog.getLatestAlertDialog()
+                if (latest != null && latest != confirmDlg1 && latest.isShowing && visibleTexts(latest.window!!.decorView).contains("Media Vault")) {
+                    driveDlg1 = latest
+                    break
+                }
+                Thread.sleep(25)
+            }
+            assertNotNull("Drive folder browser should open for Drive offload action", driveDlg1)
+            driveDlg1!!.getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+
+            // Action MUST still be PENDING (retryable) after cancelling Drive destination selection!
+            val checkStore1 = GoalPlanStore(ctx)
+            try {
+                val afterCancel = checkStore1.getPlan(planId)!!
+                assertEquals(
+                    "Cancelled Drive picker must leave action PENDING, not QUEUED_DRIVE",
+                    GoalPlanStore.ExecStatus.PENDING,
+                    afterCancel.actions.first().execStatus
+                )
+                assertTrue("Action must remain actionable for retry", afterCancel.actions.first().isActionable)
+            } finally {
+                checkStore1.close()
+            }
+
+            // Attempt 2: Retry apply -> Drive browser opens -> user confirms Upload now!
+            waitForText(activity, decor, 720, 1600) { it.any { t -> t.startsWith("Review & apply") || t.startsWith("Resume remaining") } }
+            collectViews(decor).filterIsInstance<Button>().first {
+                it.text.startsWith("Review & apply") || it.text.startsWith("Resume remaining")
+            }.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            val confirmDlg2 = ShadowAlertDialog.getLatestAlertDialog()!!
+            confirmDlg2.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+
+            var driveDlg2: AlertDialog? = null
+            val deadline2 = System.currentTimeMillis() + 5_000L
+            while (System.currentTimeMillis() < deadline2) {
+                Shadows.shadowOf(activity.mainLooper).idle()
+                val latest = ShadowAlertDialog.getLatestAlertDialog()
+                if (latest != null && latest != confirmDlg2 && latest.isShowing && visibleTexts(latest.window!!.decorView).contains("Media Vault")) {
+                    driveDlg2 = latest
+                    break
+                }
+                Thread.sleep(25)
+            }
+            assertNotNull("Drive folder browser should open on retry", driveDlg2)
+            driveDlg2!!.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+
+            // Now DriveTransferService.startBatch succeeded -> action MUST be QUEUED_DRIVE and plan COMPLETED!
+            val checkStore2 = GoalPlanStore(ctx)
+            try {
+                val afterQueue = checkStore2.getPlan(planId)!!
+                assertEquals(
+                    "Action should be marked QUEUED_DRIVE only after DriveTransferService accepts the batch",
+                    GoalPlanStore.ExecStatus.QUEUED_DRIVE,
+                    afterQueue.actions.first().execStatus
+                )
+                assertEquals(GoalPlanStore.PlanStatus.COMPLETED, afterQueue.status)
+            } finally {
+                checkStore2.close()
+            }
+        } finally {
+            journal.close()
+            controller.get().deleteDatabase(dbName)
+            controller.pause().stop().destroy()
+        }
+    }
 }

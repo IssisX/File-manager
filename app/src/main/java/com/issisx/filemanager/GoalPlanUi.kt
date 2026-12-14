@@ -530,7 +530,7 @@ object GoalPlanUi {
             contentDescription = "Include ${action.sourcePath}"
             setOnCheckedChangeListener { _, checked ->
                 if (checked != action.included) {
-                    onUpdateAction(action.copy(included = checked))
+                    onUpdateAction(action.copy(included = checked, userEdited = true))
                 }
             }
         }
@@ -787,7 +787,12 @@ object GoalPlanUi {
                     newName = newName,
                     included = if (chosenType == GoalPlanStore.ActionType.REVIEW_ONLY) false else includeBox.isChecked,
                     execStatus = nextStatus,
-                    execError = ""
+                    execError = "",
+                    userEdited = true,
+                    keepPath = if (chosenType == GoalPlanStore.ActionType.DELETE) action.keepPath else "",
+                    keepBytes = if (chosenType == GoalPlanStore.ActionType.DELETE) action.keepBytes else -1L,
+                    keepModified = if (chosenType == GoalPlanStore.ActionType.DELETE) action.keepModified else -1L,
+                    keepSha256 = if (chosenType == GoalPlanStore.ActionType.DELETE) action.keepSha256 else ""
                 )
             )
             dialog.dismiss()

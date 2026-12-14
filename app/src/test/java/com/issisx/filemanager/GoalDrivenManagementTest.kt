@@ -412,7 +412,7 @@ class GoalDrivenManagementTest {
         assertEquals(1, report.moved)
         assertEquals(1, report.renamed)
         assertEquals(1, report.deleted)
-        assertEquals(1, report.queuedForDrive)
+        assertEquals(1, report.pendingDriveHandoff)
         assertEquals(2, report.failed)
         assertEquals(GoalPlanStore.PlanStatus.FAILED, report.planStatus)
 
@@ -421,9 +421,23 @@ class GoalDrivenManagementTest {
         assertTrue(File(rootDir, "Documents/Receipt_2026.txt").isFile)
         assertFalse(renameItem.file.exists())
         assertFalse(deleteItem.file.exists())
-        // Drive offload MUST keep local file untouched until verified Drive transfer completes!
+        // Drive offload MUST keep local file untouched AND stay PENDING until durable DriveTransferService handoff!
         assertTrue("Drive offload must not delete local copy", driveItem.file.exists())
         assertEquals(listOf(driveItem.path), report.driveItems.map { it.path })
+        assertEquals(
+            GoalPlanStore.ExecStatus.PENDING,
+            store.getPlan(planId)!!.actions.first { it.id == "a-drive" }.execStatus
+        )
+        // Once durable DriveTransferService accepts the batch, markDriveBatchQueued transitions it to QUEUED_DRIVE.
+        val afterQueued = GoalPlanExecutor.markDriveBatchQueued(
+            planId = planId,
+            queuedActionIds = report.driveHandoffs.map { it.actionId },
+            destinationName = "Video Archive",
+            store = store
+        )!!
+        val queuedDriveAction = afterQueued.actions.first { it.id == "a-drive" }
+        assertEquals(GoalPlanStore.ExecStatus.QUEUED_DRIVE, queuedDriveAction.execStatus)
+        assertEquals("Video Archive", queuedDriveAction.execResultPath)
         // Changed file MUST remain untouched!
         assertTrue("Changed file must never be deleted", changedItem.file.exists())
         // Existing file at destination MUST NOT be overwritten!
@@ -500,5 +514,131 @@ class GoalDrivenManagementTest {
         assertEquals(GoalPlanStore.PlanStatus.COMPLETED, resumeReport.planStatus)
         assertTrue(File(rootDir, "Documents/Done/part2.txt").isFile)
         assertTrue(File(rootDir, "Documents/Done/part3.txt").isFile)
+    }
+
+    @Test
+    fun duplicateCleanupReservesKeeperApkAndRefusesDeleteIfKeeperIsMissingOrEdited() {
+        val keeper = writeFile("Documents/app_v1.apk", "identical-apk-binary-bytes-12345")
+        val dup = writeFile("Download/app_v1_copy.apk", "identical-apk-binary-bytes-12345")
+
+        val snap = Recovery.scan(rootDir)
+        val plan = GoalPlanner.buildLocalPlan(
+            goalText = "Find exact duplicate copies across folders",
+            scopeFolder = "",
+            storageRoot = rootDir,
+            snapshot = snap,
+            index = null,
+            store = store,
+            selectedModel = Haiku.ClaudeModel.HAIKU
+        )
+
+        // Keeper APK must NOT receive a DELETE action even though it is an installation package!
+        val deleteActions = plan.actions.filter { it.actionType == GoalPlanStore.ActionType.DELETE }
+        assertEquals("Only the duplicate copy should be proposed for deletion", 1, deleteActions.size)
+        val dupAction = deleteActions.first()
+        assertEquals(dup.path, dupAction.sourcePath)
+        assertEquals(keeper.path, dupAction.keepPath)
+        assertTrue("Duplicate keeper SHA-256 must be recorded", dupAction.keepSha256.isNotBlank())
+        assertFalse("Keeper must never be scheduled for deletion", plan.actions.any { it.sourcePath == keeper.path && it.actionType == GoalPlanStore.ActionType.DELETE })
+
+        // Case 1: Keeper is edited after planning -> executor MUST refuse to delete the duplicate!
+        keeper.file.writeText("edited-different-bytes-now-unique")
+        keeper.file.setLastModified(keeper.modified + 2_000L)
+        val blockedEditReport = GoalPlanExecutor.executeApproved(rootDir, plan.id, store)
+        assertEquals(0, blockedEditReport.deleted)
+        assertEquals(1, blockedEditReport.failed)
+        assertTrue("Duplicate must survive when keeper changed", dup.file.exists())
+        val failedAfterEdit = store.getPlan(plan.id)!!.actions.first { it.id == dupAction.id }
+        assertTrue("Error should explain last-copy protection: ${failedAfterEdit.execError}", failedAfterEdit.execError.contains("last copy"))
+
+        // Case 2: Keeper is removed after planning -> executor MUST refuse to delete the last copy!
+        keeper.file.delete()
+        val blockedMissingReport = GoalPlanExecutor.executeApproved(rootDir, plan.id, store)
+        assertEquals(0, blockedMissingReport.deleted)
+        assertEquals(1, blockedMissingReport.failed)
+        assertTrue("Duplicate must survive when keeper was deleted", dup.file.exists())
+
+        // Case 3: Restore exact keeper bytes & timestamp -> deletion now safely removes only the duplicate!
+        keeper.file.writeText("identical-apk-binary-bytes-12345")
+        keeper.file.setLastModified(keeper.modified)
+        val okReport = GoalPlanExecutor.executeApproved(rootDir, plan.id, store)
+        assertEquals(1, okReport.deleted)
+        assertEquals(0, okReport.failed)
+        assertFalse("Duplicate copy deleted once keeper verified intact", dup.file.exists())
+        assertTrue("Retained keeper copy must remain intact", keeper.file.exists())
+    }
+
+    @Test
+    fun refinementPreservesUserEditedActionsAndRequiresFreshSelectionForDestructiveEscalation() {
+        val editedFile = writeFile("Download/tax_a.txt", "IRS tax document A")
+        val uneditedFile = writeFile("Download/tax_b.txt", "IRS tax document B")
+
+        val snap = Recovery.scan(rootDir)
+        val localPlan = GoalPlanner.buildLocalPlan(
+            goalText = "Organize tax documents into Documents/Taxes 2026",
+            scopeFolder = "",
+            storageRoot = rootDir,
+            snapshot = snap,
+            index = null,
+            store = store,
+            selectedModel = Haiku.ClaudeModel.HAIKU
+        )
+
+        val a1 = localPlan.actions.first { it.sourcePath == editedFile.path }
+        val a2 = localPlan.actions.first { it.sourcePath == uneditedFile.path }
+        assertEquals(GoalPlanStore.ActionType.MOVE, a1.actionType)
+        assertEquals(GoalPlanStore.ActionType.MOVE, a2.actionType)
+        assertTrue(a1.included)
+        assertTrue(a2.included)
+
+        // User explicitly edits a1's destination (userEdited = true); leaves a2 untouched (userEdited = false).
+        store.updateAction(a1.copy(targetDir = "Documents/Custom Vault", userEdited = true))
+
+        val destructiveTransport = object : Haiku.Transport {
+            override fun post(url: String, apiKey: String, payload: String): Pair<Int, String> {
+                val body = fakeClaudeEnvelope(
+                    summary = "Model proposes deleting both files.",
+                    proposals = listOf(
+                        JSONObject()
+                            .put("title", "Delete suggested")
+                            .put("action", "DELETE")
+                            .put("targetDir", "")
+                            .put("newName", "")
+                            .put("topic", "Cleanup")
+                            .put("projectTag", "cleanup")
+                            .put("evidence", "Model guessed redundant.")
+                            .put("uncertainty", "Verify before deleting.")
+                            .put("confidence", "LOW")
+                            .put("refs", JSONArray(listOf(1, 2)))
+                    )
+                )
+                return 200 to body
+            }
+        }
+
+        val batch = GoalPlanner.prepareNextAiBatch(
+            planId = localPlan.id,
+            storageRoot = rootDir,
+            snapshot = snap,
+            index = null,
+            store = store,
+            model = Haiku.ClaudeModel.HAIKU,
+            batchSize = 10
+        )
+        val resp = Haiku.executeGoalPlan(batch.request, "sk-ant-test", destructiveTransport)
+        val refined = GoalPlanner.applyAiBatch(batch, resp, store)
+
+        val refinedA1 = refined.actions.first { it.sourcePath == editedFile.path }
+        assertEquals("User-edited action type must be preserved", GoalPlanStore.ActionType.MOVE, refinedA1.actionType)
+        assertEquals("User-edited targetDir must be preserved", "Documents/Custom Vault", refinedA1.targetDir)
+        assertTrue("User-edited checked state must be preserved", refinedA1.included)
+        assertTrue("userEdited flag must remain true", refinedA1.userEdited)
+
+        val refinedA2 = refined.actions.first { it.sourcePath == uneditedFile.path }
+        assertEquals(GoalPlanStore.ActionType.DELETE, refinedA2.actionType)
+        assertFalse(
+            "Escalating a checked MOVE to destructive DELETE must require fresh selection (included = false)",
+            refinedA2.included
+        )
     }
 }

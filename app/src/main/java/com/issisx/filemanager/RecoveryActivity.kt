@@ -2330,7 +2330,7 @@ class RecoveryActivity : Activity() {
                     if (current != null) {
                         val idSet = actionIds.toSet()
                         current.actions.filter { it.id in idSet }.forEach { a ->
-                            goalStore.updateAction(a.copy(included = included))
+                            goalStore.updateAction(a.copy(included = included, userEdited = true))
                         }
                         reloadGoalPlans()
                         render(false)
@@ -2491,8 +2491,14 @@ class RecoveryActivity : Activity() {
                 reloadGoalPlans()
                 setStatus(report.summary)
                 render(false)
-                if (report.driveItems.isNotEmpty()) {
-                    startOffload(report.driveItems)
+                if (report.driveHandoffs.isNotEmpty()) {
+                    val actionIdByPath = report.driveHandoffs.associate { it.item.path to it.actionId }
+                    startOffload(report.driveItems) { startedTargets ->
+                        val queuedIds = startedTargets.mapNotNull { actionIdByPath[it.item.path] }
+                        val destName = startedTargets.firstOrNull()?.destinationFolderName.orEmpty()
+                        GoalPlanExecutor.markDriveBatchQueued(planId, queuedIds, destName, goalStore)
+                        reloadGoalPlans()
+                    }
                 }
             }
         }
@@ -3037,7 +3043,10 @@ class RecoveryActivity : Activity() {
         return Triple(valid, rejected, rounded)
     }
 
-    private fun startOffload(items: List<Recovery.Item>) {
+    private fun startOffload(
+        items: List<Recovery.Item>,
+        onBatchStarted: ((List<DriveOffload.TransferTarget>) -> Unit)? = null
+    ) {
         if (!mutationReady() || items.isEmpty()) return
         if (DriveTransferService.isRunning()) {
             setStatus("An upload is already running")
@@ -3058,7 +3067,7 @@ class RecoveryActivity : Activity() {
                         )
                     } else {
                         driveAuthorize { token ->
-                            openDriveDestinationBrowser(token, valid, rejected)
+                            openDriveDestinationBrowser(token, valid, rejected, onBatchStarted)
                         }
                     }
                 }
@@ -3069,7 +3078,8 @@ class RecoveryActivity : Activity() {
     private fun openDriveDestinationBrowser(
         token: String,
         items: List<Recovery.Item>,
-        extraNotes: List<String>
+        extraNotes: List<String>,
+        onBatchStarted: ((List<DriveOffload.TransferTarget>) -> Unit)? = null
     ) {
         runTask("Checking Google Drive account…") {
             val client = driveClientFactoryForTest?.invoke(token)
@@ -3148,7 +3158,7 @@ class RecoveryActivity : Activity() {
                                 mirrorFolders = mirrorFolders
                             )
                         }
-                        uploadDriveTargets(activeToken, account, targets, extraNotes, promptDelete)
+                        uploadDriveTargets(activeToken, account, targets, extraNotes, promptDelete, onBatchStarted)
                     }
                 }
             } catch (e: InterruptedException) {
@@ -3174,7 +3184,8 @@ class RecoveryActivity : Activity() {
         account: DriveOffload.Account,
         targets: List<DriveOffload.TransferTarget>,
         extraNotes: List<String> = emptyList(),
-        promptDelete: Boolean = DriveDestinationStore.promptDeleteAfterVerify(this)
+        promptDelete: Boolean = DriveDestinationStore.promptDeleteAfterVerify(this),
+        onBatchStarted: ((List<DriveOffload.TransferTarget>) -> Unit)? = null
     ) {
         if (DriveTransferService.isRunning()) {
             setStatus("An upload is already running")
@@ -3184,7 +3195,7 @@ class RecoveryActivity : Activity() {
         if (isFinishing || isDestroyed) return
         if (!inForeground) {
             // Returning from OAuth consent can fire onActivityResult right before onResume.
-            pendingDriveStart = { uploadDriveTargets(token, account, targets, extraNotes, promptDelete) }
+            pendingDriveStart = { uploadDriveTargets(token, account, targets, extraNotes, promptDelete, onBatchStarted) }
             return
         }
         requestNotificationPermissionIfNeeded()
@@ -3200,7 +3211,9 @@ class RecoveryActivity : Activity() {
                 promptDeleteAfterVerify = promptDelete
             )
         )
-        if (!started) {
+        if (started) {
+            onBatchStarted?.invoke(targets)
+        } else {
             setStatus(DriveTransferService.lastStartError ?: "Could not start upload")
         }
         openDrivePage()

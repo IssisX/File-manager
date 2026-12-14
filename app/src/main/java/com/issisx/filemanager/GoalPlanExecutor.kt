@@ -1,14 +1,21 @@
 package com.issisx.filemanager
 
 import java.io.File
+import java.security.MessageDigest
 
 /**
  * Restart-resumable, safety-verified executor for approved [GoalPlanStore.PlanRecord] actions.
  * Delegates all filesystem mutations to [FileActions] and [StorageToolkit] (unchanged-source checks,
- * no overwrites, no protected Android/data or Android/obb paths) and hands Google Drive offloads
- * to the canonical verified Drive API queue without deleting local copies.
+ * no overwrites, no protected Android/data or Android/obb paths), re-verifies retained duplicate
+ * copies before duplicate deletions, and persists Drive handoff completion only after the
+ * canonical Google Drive transfer service has durably accepted the batch.
  */
 object GoalPlanExecutor {
+
+    data class DriveHandoff(
+        val actionId: String,
+        val item: Recovery.Item
+    )
 
     data class ExecutionReport(
         val planId: String,
@@ -16,15 +23,18 @@ object GoalPlanExecutor {
         val moved: Int,
         val renamed: Int,
         val deleted: Int,
-        val queuedForDrive: Int,
+        val pendingDriveHandoff: Int,
         val failed: Int,
         val skippedAlreadyDone: Int,
         val freedBytes: Long,
-        val driveItems: List<Recovery.Item>,
+        val driveHandoffs: List<DriveHandoff>,
         val driveSuggestedFolder: String,
         val mediaScanPaths: List<String>,
         val summary: String
-    )
+    ) {
+        val driveItems: List<Recovery.Item>
+            get() = driveHandoffs.map { it.item }
+    }
 
     fun executeApproved(
         storageRoot: File,
@@ -51,11 +61,11 @@ object GoalPlanExecutor {
                 moved = 0,
                 renamed = 0,
                 deleted = 0,
-                queuedForDrive = 0,
+                pendingDriveHandoff = 0,
                 failed = 0,
                 skippedAlreadyDone = alreadyDone,
                 freedBytes = 0L,
-                driveItems = emptyList(),
+                driveHandoffs = emptyList(),
                 driveSuggestedFolder = "",
                 mediaScanPaths = emptyList(),
                 summary = if (alreadyDone > 0) "All approved actions in this plan are already complete." else "No approved actions selected."
@@ -67,10 +77,10 @@ object GoalPlanExecutor {
         var moved = 0
         var renamed = 0
         var deleted = 0
-        var queuedForDrive = 0
+        var pendingDriveHandoff = 0
         var failed = 0
         var freedBytes = 0L
-        val driveItems = ArrayList<Recovery.Item>()
+        val driveHandoffs = ArrayList<DriveHandoff>()
         var driveSuggestedFolder = ""
         val mediaScanPaths = ArrayList<String>()
 
@@ -134,6 +144,7 @@ object GoalPlanExecutor {
                         }
 
                         GoalPlanStore.ActionType.DELETE -> {
+                            verifyDuplicateKeeperIfRequired(base, action, expected)
                             val change = FileActions.delete(base, expected)
                             catalog?.let { runCatching { it.recordChange(change) } }
                             store.recordFileMutation(change)
@@ -150,20 +161,19 @@ object GoalPlanExecutor {
                         }
 
                         GoalPlanStore.ActionType.OFFLOAD_DRIVE -> {
-                            // Never delete local file here; verify unchanged and pass to canonical Google Drive flow.
+                            // Verify source is unchanged, keep PENDING until canonical Drive transfer batch actually starts.
                             FileActions.validatedSource(base, expected)
-                            driveItems.add(expected)
+                            driveHandoffs.add(DriveHandoff(action.id, expected))
                             if (driveSuggestedFolder.isEmpty() && action.targetDir.isNotBlank()) {
                                 driveSuggestedFolder = action.targetDir
                             }
                             store.updateAction(
                                 action.copy(
-                                    execStatus = GoalPlanStore.ExecStatus.QUEUED_DRIVE,
-                                    execResultPath = action.targetDir,
+                                    execStatus = GoalPlanStore.ExecStatus.PENDING,
                                     execError = ""
                                 )
                             )
-                            queuedForDrive++
+                            pendingDriveHandoff++
                         }
 
                         GoalPlanStore.ActionType.REVIEW_ONLY -> {
@@ -171,7 +181,6 @@ object GoalPlanExecutor {
                         }
                     }
                 } catch (ie: InterruptedException) {
-                    // Revert this single in-flight action to PENDING so resume retries cleanly.
                     store.updateAction(
                         action.copy(
                             execStatus = GoalPlanStore.ExecStatus.PENDING,
@@ -194,21 +203,14 @@ object GoalPlanExecutor {
             throw ie
         }
 
-        val refreshed = store.getPlan(planId)
-        val remainingActionable = refreshed?.actions?.count { it.isActionable } ?: 0
-        val finalStatus = when {
-            failed > 0 -> GoalPlanStore.PlanStatus.FAILED
-            remainingActionable == 0 -> GoalPlanStore.PlanStatus.COMPLETED
-            else -> GoalPlanStore.PlanStatus.PAUSED
-        }
-        store.updatePlanStatus(planId, finalStatus)
+        val finalStatus = recomputeAndSavePlanStatus(planId, store)
         onProgress(toRun.size, toRun.size, "Done")
 
         val parts = ArrayList<String>()
         if (moved > 0) parts.add("Moved $moved")
         if (renamed > 0) parts.add("Renamed $renamed")
         if (deleted > 0) parts.add("Deleted $deleted")
-        if (queuedForDrive > 0) parts.add("Queued $queuedForDrive for Google Drive")
+        if (pendingDriveHandoff > 0) parts.add("Ready to choose Google Drive folder for $pendingDriveHandoff file(s)")
         if (failed > 0) parts.add("$failed could not be applied")
         val summary = if (parts.isEmpty()) "No changes applied." else parts.joinToString(" · ")
 
@@ -218,15 +220,115 @@ object GoalPlanExecutor {
             moved = moved,
             renamed = renamed,
             deleted = deleted,
-            queuedForDrive = queuedForDrive,
+            pendingDriveHandoff = pendingDriveHandoff,
             failed = failed,
             skippedAlreadyDone = alreadyDone,
             freedBytes = freedBytes,
-            driveItems = driveItems,
+            driveHandoffs = driveHandoffs,
             driveSuggestedFolder = driveSuggestedFolder,
             mediaScanPaths = mediaScanPaths.distinct(),
             summary = summary
         )
+    }
+
+    /**
+     * Persists [GoalPlanStore.ExecStatus.QUEUED_DRIVE] ONLY after the canonical Google Drive transfer
+     * service has durably accepted the upload batch.
+     */
+    fun markDriveBatchQueued(
+        planId: String,
+        queuedActionIds: Collection<String>,
+        destinationName: String,
+        store: GoalPlanStore
+    ): GoalPlanStore.PlanRecord? {
+        if (queuedActionIds.isEmpty()) return store.getPlan(planId)
+        val plan = store.getPlan(planId) ?: return null
+        val idSet = queuedActionIds.toSet()
+        for (action in plan.actions) {
+            if (action.id in idSet && action.actionType == GoalPlanStore.ActionType.OFFLOAD_DRIVE) {
+                store.updateAction(
+                    action.copy(
+                        execStatus = GoalPlanStore.ExecStatus.QUEUED_DRIVE,
+                        execResultPath = destinationName,
+                        execError = ""
+                    )
+                )
+            }
+        }
+        recomputeAndSavePlanStatus(planId, store)
+        return store.getPlan(planId)
+    }
+
+    private fun recomputeAndSavePlanStatus(planId: String, store: GoalPlanStore): GoalPlanStore.PlanStatus {
+        val refreshed = store.getPlan(planId) ?: return GoalPlanStore.PlanStatus.READY
+        val failedCount = refreshed.actions.count { it.execStatus == GoalPlanStore.ExecStatus.FAILED }
+        val remainingActionable = refreshed.actions.count { it.isActionable }
+        val doneCount = refreshed.doneCount
+        val status = when {
+            failedCount > 0 -> GoalPlanStore.PlanStatus.FAILED
+            remainingActionable == 0 && doneCount > 0 -> GoalPlanStore.PlanStatus.COMPLETED
+            remainingActionable > 0 && doneCount > 0 -> GoalPlanStore.PlanStatus.PAUSED
+            remainingActionable > 0 -> GoalPlanStore.PlanStatus.PAUSED
+            else -> GoalPlanStore.PlanStatus.READY
+        }
+        store.updatePlanStatus(planId, status)
+        return status
+    }
+
+    /**
+     * Re-verifies that a duplicate deletion's retained copy still exists at [action.keepPath],
+     * matches its recorded size/timestamp, and has the exact same SHA-256 bytes as the deletion target.
+     */
+    private fun verifyDuplicateKeeperIfRequired(
+        base: File,
+        action: GoalPlanStore.PlanAction,
+        deletionTarget: Recovery.Item
+    ) {
+        if (action.keepPath.isBlank()) return
+        require(action.keepPath != action.sourcePath) {
+            "Skipped deletion to protect your last copy: retained copy path matches deletion target."
+        }
+        val keeperItem = Recovery.Item(
+            file = File(base, action.keepPath),
+            path = action.keepPath,
+            bytes = action.keepBytes,
+            modified = action.keepModified
+        )
+        val keeperFile = try {
+            FileActions.validatedSource(base, keeperItem)
+        } catch (_: Exception) {
+            throw IllegalStateException(
+                "Retained copy (${action.keepPath}) was moved, removed, or changed; skipped deletion to protect your last copy."
+            )
+        }
+        val targetFile = FileActions.validatedSource(base, deletionTarget)
+        require(keeperFile.canonicalFile != targetFile.canonicalFile) {
+            "Skipped deletion to protect your last copy: retained copy resolves to the same file."
+        }
+        val keeperHash = sha256(keeperFile)
+        val targetHash = sha256(targetFile)
+        if (action.keepSha256.isNotBlank()) {
+            require(keeperHash.equals(action.keepSha256, ignoreCase = true)) {
+                "Retained copy (${action.keepPath}) content changed; skipped deletion to protect your last copy."
+            }
+        }
+        require(keeperHash.equals(targetHash, ignoreCase = true)) {
+            "Retained copy (${action.keepPath}) no longer matches this file's bytes; skipped deletion."
+        }
+    }
+
+    private fun sha256(file: File): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        file.inputStream().buffered().use { input ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                if (Thread.currentThread().isInterrupted) throw InterruptedException("Cancelled")
+                val n = input.read(buf)
+                if (n < 0) break
+                md.update(buf, 0, n)
+            }
+        }
+        return md.digest().joinToString("") { "%02x".format(it) }
     }
 
     /**

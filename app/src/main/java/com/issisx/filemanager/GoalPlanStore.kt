@@ -13,7 +13,7 @@ import java.util.UUID
 class GoalPlanStore(
     context: Context,
     databaseName: String = "goal_intelligence.db"
-) : SQLiteOpenHelper(context.applicationContext, databaseName, null, 1) {
+) : SQLiteOpenHelper(context.applicationContext, databaseName, null, 2) {
 
     init {
         setWriteAheadLoggingEnabled(true)
@@ -107,7 +107,12 @@ class GoalPlanStore(
         val execStatus: ExecStatus = ExecStatus.PENDING,
         val execResultPath: String = "",
         val execError: String = "",
-        val updatedAt: Long = System.currentTimeMillis()
+        val updatedAt: Long = System.currentTimeMillis(),
+        val userEdited: Boolean = false,
+        val keepPath: String = "",
+        val keepBytes: Long = -1L,
+        val keepModified: Long = -1L,
+        val keepSha256: String = ""
     ) {
         val isActionable: Boolean
             get() = included && actionType != ActionType.REVIEW_ONLY &&
@@ -251,6 +256,11 @@ class GoalPlanStore(
                 exec_result_path TEXT NOT NULL DEFAULT '',
                 exec_error TEXT NOT NULL DEFAULT '',
                 updated_at INTEGER NOT NULL DEFAULT 0,
+                user_edited INTEGER NOT NULL DEFAULT 0,
+                keep_path TEXT NOT NULL DEFAULT '',
+                keep_bytes INTEGER NOT NULL DEFAULT -1,
+                keep_modified INTEGER NOT NULL DEFAULT -1,
+                keep_sha256 TEXT NOT NULL DEFAULT '',
                 FOREIGN KEY(plan_id) REFERENCES goal_plans(id) ON DELETE CASCADE
             )
             """.trimIndent()
@@ -260,7 +270,13 @@ class GoalPlanStore(
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // Initial v1 schema; future migrations will preserve all user intelligence and plan history.
+        if (oldVersion < 2) {
+            db.execSQL("ALTER TABLE goal_plan_actions ADD COLUMN user_edited INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE goal_plan_actions ADD COLUMN keep_path TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE goal_plan_actions ADD COLUMN keep_bytes INTEGER NOT NULL DEFAULT -1")
+            db.execSQL("ALTER TABLE goal_plan_actions ADD COLUMN keep_modified INTEGER NOT NULL DEFAULT -1")
+            db.execSQL("ALTER TABLE goal_plan_actions ADD COLUMN keep_sha256 TEXT NOT NULL DEFAULT ''")
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -452,17 +468,32 @@ class GoalPlanStore(
             val key = Triple(incoming.sourcePath, incoming.sourceBytes, incoming.sourceModified)
             val prior = byFileKey[key]
             if (prior == null) {
-                byFileKey[key] = incoming.copy(planId = planId)
+                val safeIncluded = if (incoming.actionType == ActionType.DELETE) false else incoming.included
+                byFileKey[key] = incoming.copy(planId = planId, included = safeIncluded)
             } else if (prior.execStatus == ExecStatus.DONE || prior.execStatus == ExecStatus.QUEUED_DRIVE) {
-                // Never overwrite an already-executed action!
+                // Never overwrite an already-executed or durably queued action.
+                continue
+            } else if (prior.userEdited) {
+                // Preserve explicit user edits across AI refinement passes.
                 continue
             } else {
-                // Upgrade local heuristic proposal with richer AI/batch proposal while keeping user's include toggle if excluded.
+                // Never silently inherit approval when refinement escalates an action to destructive DELETE.
+                val escalatedToDelete = incoming.actionType == ActionType.DELETE && prior.actionType != ActionType.DELETE
+                val nextIncluded = when {
+                    escalatedToDelete -> false
+                    incoming.actionType == ActionType.REVIEW_ONLY -> false
+                    else -> prior.included && incoming.included
+                }
                 byFileKey[key] = incoming.copy(
                     id = prior.id,
                     planId = planId,
-                    included = prior.included && incoming.included,
-                    execStatus = prior.execStatus
+                    included = nextIncluded,
+                    execStatus = prior.execStatus,
+                    userEdited = false,
+                    keepPath = if (incoming.actionType == ActionType.DELETE && incoming.keepPath.isEmpty()) prior.keepPath else incoming.keepPath,
+                    keepBytes = if (incoming.actionType == ActionType.DELETE && incoming.keepPath.isEmpty()) prior.keepBytes else incoming.keepBytes,
+                    keepModified = if (incoming.actionType == ActionType.DELETE && incoming.keepPath.isEmpty()) prior.keepModified else incoming.keepModified,
+                    keepSha256 = if (incoming.actionType == ActionType.DELETE && incoming.keepPath.isEmpty()) prior.keepSha256 else incoming.keepSha256
                 )
             }
         }
@@ -582,7 +613,8 @@ class GoalPlanStore(
             """
             SELECT id,plan_id,ordinal,title,action_type,target_dir,new_name,topic,project_tag,
                    source_path,source_bytes,source_modified,evidence,uncertainty,confidence,
-                   source_batch,included,exec_status,exec_result_path,exec_error,updated_at
+                   source_batch,included,exec_status,exec_result_path,exec_error,updated_at,
+                   user_edited,keep_path,keep_bytes,keep_modified,keep_sha256
             FROM goal_plan_actions WHERE plan_id=? ORDER BY ordinal ASC
             """.trimIndent(),
             arrayOf(planId)
@@ -610,7 +642,12 @@ class GoalPlanStore(
                         execStatus = ExecStatus.fromName(c.getString(17)),
                         execResultPath = c.getString(18),
                         execError = c.getString(19),
-                        updatedAt = c.getLong(20)
+                        updatedAt = c.getLong(20),
+                        userEdited = c.getInt(21) != 0,
+                        keepPath = c.getString(22),
+                        keepBytes = c.getLong(23),
+                        keepModified = c.getLong(24),
+                        keepSha256 = c.getString(25)
                     )
                 )
             }
@@ -661,5 +698,10 @@ class GoalPlanStore(
         put("exec_result_path", a.execResultPath)
         put("exec_error", a.execError)
         put("updated_at", a.updatedAt)
+        put("user_edited", if (a.userEdited) 1 else 0)
+        put("keep_path", a.keepPath)
+        put("keep_bytes", a.keepBytes)
+        put("keep_modified", a.keepModified)
+        put("keep_sha256", a.keepSha256)
     }
 }

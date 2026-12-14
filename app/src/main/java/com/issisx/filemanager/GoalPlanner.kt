@@ -304,6 +304,8 @@ object GoalPlanner {
                     }.thenBy { it.path.length }.thenBy { it.path }
                 )
                 val keep = sorted.first()
+                // Reserve the retained copy so later topic/cleanup passes can never propose deleting or moving it.
+                assignedPaths.add(keep.path)
                 for (dup in sorted.drop(1)) {
                     if (!assignedPaths.add(dup.path)) continue
                     actions.add(
@@ -323,7 +325,11 @@ object GoalPlanner {
                             uncertainty = "Verify no app or workflow expects a separate copy in ${dup.path.substringBeforeLast('/', "Internal storage")}.",
                             confidence = GoalPlanStore.Confidence.HIGH,
                             sourceBatch = 0,
-                            included = true
+                            included = true,
+                            keepPath = keep.path,
+                            keepBytes = keep.bytes,
+                            keepModified = keep.modified,
+                            keepSha256 = group.digest
                         )
                     )
                     if (!cachedIntel.containsKey(dup.path)) {
@@ -813,7 +819,8 @@ object GoalPlanner {
                         uncertainty = proposal.uncertainty,
                         confidence = conf,
                         sourceBatch = batch.batchIndex,
-                        included = effectiveType != GoalPlanStore.ActionType.REVIEW_ONLY
+                        included = effectiveType != GoalPlanStore.ActionType.REVIEW_ONLY &&
+                            effectiveType != GoalPlanStore.ActionType.DELETE
                     )
                 )
                 intelEntries.add(
