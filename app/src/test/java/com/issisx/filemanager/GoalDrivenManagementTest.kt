@@ -174,6 +174,44 @@ class GoalDrivenManagementTest {
     }
 
     @Test
+    fun projectScopeAndExclusionsSurviveLocalAiAndSavedPlanExecution() {
+        val source = writeFile("Download/Financial-Watchdog/source.kt", "project source")
+        val backup = writeFile("Download/Financial-Watchdog/backup.zip", "backup archive")
+        val namedFolder = writeFile("Download/Financial-Watchdog/Keep This/notes.txt", "keep notes")
+        val other = writeFile("Download/OtherProject/private.txt", "unrelated private")
+        val snap = Recovery.scan(rootDir)
+        val goals = listOf(
+            """Gather my old "Financial Watchdog" project files and get rid of them. No other projects.""",
+            "Gather my old Financial Watchdog project files and get rid of them. No other projects.",
+            """Delete files from 'Financial Watchdog' except backups without touching "Keep This"."""
+        )
+        for ((idx, goal) in goals.withIndex()) {
+            val model = Haiku.ClaudeModel.entries[idx]
+            val plan = GoalPlanner.buildLocalPlan(goal, "", rootDir, snap, null, store, model)
+            val expected = if (idx == 2) setOf(source.path) else setOf(source.path, backup.path, namedFolder.path)
+            assertEquals(expected, plan.actions.map { it.sourcePath }.toSet())
+            val batch = GoalPlanner.prepareNextAiBatch(plan.id, rootDir, snap, null, store, model)
+            assertEquals(expected, batch.request.candidates.map { it.path }.toSet())
+            assertFalse(batch.request.payload.contains("OtherProject"))
+            if (idx == 2) {
+                assertFalse(batch.request.payload.contains("backup.zip"))
+                assertFalse(batch.request.payload.contains("Keep This/notes.txt"))
+                val action = plan.actions.single()
+                store.updateAction(action.copy(included = true, userEdited = true))
+                for ((n, item) in listOf(backup, namedFolder, other).withIndex()) {
+                    store.updateAction(action.copy(id = "old-outside-$n", ordinal = n + 1,
+                        sourcePath = item.path, sourceBytes = item.bytes, sourceModified = item.modified, included = true))
+                }
+                val result = GoalPlanExecutor.executeApproved(rootDir, plan.id, store)
+                assertEquals(1, result.deleted)
+                assertEquals(3, result.failed)
+                assertFalse(source.file.exists())
+                assertTrue(backup.file.exists() && namedFolder.file.exists() && other.file.exists())
+            }
+        }
+    }
+
+    @Test
     fun namedProjectRemovalNeverBecomesGlobalCleanup() {
         val source = writeFile("Download/Financial-Watchdog/src/main.kt", "unique project source")
         val archive = writeFile("Documents/FinancialWatchdog.zip", "project backup")

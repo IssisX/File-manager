@@ -108,10 +108,10 @@ object GoalPlanExecutor {
                 )
 
                 try {
-                    if (intent.namedSubjects.isNotEmpty()) {
+                    if (intent.restrictedScope) {
                         val excerpt = store.getIntelForItems(listOf(expected))[expected.path]?.excerpt.orEmpty()
-                        require(GoalPlanner.matchesNamedSubject(intent, expected.path, excerpt)) {
-                            "File does not match the requested project. Rebuild this plan."
+                        require(GoalPlanner.permitsScope(intent, expected, excerpt)) {
+                            "File is outside the requested scope or explicitly excluded. Rebuild this plan."
                         }
                     }
                     when (action.actionType) {
