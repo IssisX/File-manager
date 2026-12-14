@@ -1,8 +1,13 @@
 package com.issisx.filemanager
 
+import android.content.Context
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.webkit.MimeTypeMap
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.LinkOption
+import java.security.MessageDigest
 import java.util.Locale
 
 /**
@@ -186,5 +191,41 @@ object StorageToolkit {
             stateSummary = if (states.isEmpty()) "No files indexed yet" else states.joinToString(" · "),
             issues = issues
         )
+    }
+
+    fun mimeTypeFor(file: File): String {
+        val ext = file.extension.lowercase(Locale.ROOT)
+        return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+    }
+
+    fun apkSigningSha1(context: Context): String? {
+        return try {
+            val info = context.packageManager.getPackageInfo(
+                context.packageName,
+                PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong())
+            )
+            val signingInfo = info.signingInfo ?: return null
+            val sigs = if (signingInfo.hasMultipleSigners()) signingInfo.apkContentsSigners else signingInfo.signingCertificateHistory
+            val cert = sigs?.firstOrNull()?.toByteArray() ?: return null
+            MessageDigest.getInstance("SHA-1").digest(cert).joinToString(":") { "%02X".format(it) }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun safFolderLabel(uri: Uri?): String {
+        if (uri == null) return "External folder"
+        val scheme = uri.scheme.orEmpty().lowercase(Locale.ROOT)
+        val auth = uri.authority.orEmpty().lowercase(Locale.ROOT)
+        return when {
+            scheme == "file" || auth.startsWith("com.android.externalstorage") -> "Device storage folder"
+            auth.startsWith("com.android.providers.downloads") -> "Downloads folder"
+            auth.startsWith("com.android.providers.media") -> "Media folder"
+            auth.startsWith("com.google.android.apps.docs") -> "Google Drive folder"
+            auth.contains("com.microsoft.skydrive") -> "OneDrive folder"
+            auth.contains("com.dropbox") -> "Dropbox folder"
+            auth.contains("nextcloud") -> "Nextcloud folder"
+            else -> "External folder"
+        }
     }
 }

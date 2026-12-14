@@ -1,0 +1,874 @@
+package com.issisx.filemanager
+
+import android.app.AlertDialog
+import android.content.Context
+import android.view.View
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.test.core.app.ApplicationProvider
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.shadows.ShadowAlertDialog
+import org.robolectric.shadows.ShadowEnvironment
+import java.io.File
+import java.nio.file.Files
+import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * Rendered-screen inspection & regression tests for RecoveryActivity and DriveFlowUi
+ * across narrow phone (360dp) and unfolded foldable (700dp) display widths.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], shadows = [RecoveryActivityUiTest.TestEnvironmentShadow::class])
+class RecoveryActivityUiTest {
+
+    @Implements(android.os.Environment::class)
+    class TestEnvironmentShadow : ShadowEnvironment() {
+        companion object {
+            @JvmStatic
+            @Implementation
+            fun isExternalStorageManager(): Boolean = true
+        }
+    }
+
+    private lateinit var tempStorageRoot: File
+
+    @Before
+    fun setUp() {
+        ShadowEnvironment.setExternalStorageState(android.os.Environment.MEDIA_MOUNTED)
+        tempStorageRoot = android.os.Environment.getExternalStorageDirectory().canonicalFile
+        tempStorageRoot.mkdirs()
+        File(tempStorageRoot, "Documents/alpha_small.txt").apply {
+            parentFile?.mkdirs()
+            writeBytes("small".toByteArray())
+        }
+        File(tempStorageRoot, "Documents/zebra_large.bin").apply {
+            parentFile?.mkdirs()
+            writeBytes(ByteArray(4096) { it.toByte() })
+        }
+        File(tempStorageRoot, "DCIM/Camera/shot.jpg").apply {
+            parentFile?.mkdirs()
+            writeBytes(ByteArray(1024) { 7 })
+        }
+    }
+
+    @After
+    fun tearDown() {
+        DriveTransferService.resetForTest()
+        FileCatalog.resetForTest()
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        ctx.deleteDatabase("drive_offload.db")
+        ctx.deleteDatabase("file_catalog.db")
+        ctx.deleteDatabase("intelligence.db")
+        if (::tempStorageRoot.isInitialized) {
+            tempStorageRoot.listFiles()?.forEach { it.deleteRecursively() }
+        }
+    }
+
+    private fun collectViews(root: View): List<View> {
+        val out = ArrayList<View>()
+        fun walk(v: View) {
+            out.add(v)
+            if (v is ViewGroup) {
+                for (i in 0 until v.childCount) walk(v.getChildAt(i))
+            }
+        }
+        walk(root)
+        return out
+    }
+
+    private fun visibleTexts(root: View): List<String> {
+        val out = ArrayList<String>()
+        fun walk(v: View) {
+            if (v.visibility != View.VISIBLE) return
+            if (v is TextView && v.text.isNotBlank()) out.add(v.text.toString())
+            if (v is ViewGroup) {
+                for (i in 0 until v.childCount) walk(v.getChildAt(i))
+            }
+        }
+        walk(root)
+        return out
+    }
+
+    private fun measureAndLayout(view: View, widthPx: Int, heightPx: Int) {
+        view.measure(
+            View.MeasureSpec.makeMeasureSpec(widthPx, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(heightPx, View.MeasureSpec.EXACTLY)
+        )
+        view.layout(0, 0, widthPx, heightPx)
+    }
+
+    private fun waitForText(activity: RecoveryActivity, decor: View, widthPx: Int, heightPx: Int, predicate: (List<String>) -> Boolean): List<String> {
+        val deadline = System.currentTimeMillis() + 5_000L
+        while (System.currentTimeMillis() < deadline) {
+            Shadows.shadowOf(activity.mainLooper).idle()
+            measureAndLayout(decor, widthPx, heightPx)
+            val texts = visibleTexts(decor)
+            if (predicate(texts)) return texts
+            Thread.sleep(25)
+        }
+        Shadows.shadowOf(activity.mainLooper).idle()
+        measureAndLayout(decor, widthPx, heightPx)
+        return visibleTexts(decor)
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun narrowScreenRendersCleanHierarchySelectorsAndTouchTargets() {
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().start().resume()
+        try {
+            val activity = controller.get()
+            val decor = activity.window.decorView
+            val texts = waitForText(activity, decor, 720, 1600) { it.contains("Internal storage") }
+
+            assertTrue("Storage hero label required by check_sort_ui.py", texts.contains("Internal storage"))
+            assertTrue("Files nav tab required", texts.contains("Files"))
+            assertTrue("Storage nav tab required", texts.contains("Storage"))
+            assertTrue("Transfers nav tab required", texts.contains("Transfers"))
+            assertTrue("Find button required", texts.contains("Find"))
+
+            // Verify zero dev jargon leaks onto the visible Storage surface.
+            val forbidden = listOf("logical bytes", "logical size", "cataloged", "provisional", "SAF", "Android Drive Picker", "DEVELOPER_ERROR")
+            for (term in forbidden) {
+                assertFalse("Jargon '$term' should not appear on visible surface: $texts", texts.any { it.contains(term, ignoreCase = true) })
+            }
+
+            // Verify all visible primary buttons have generous height (no cramped/clipped buttons).
+            val visibleButtons = collectViews(decor).filterIsInstance<Button>().filter { it.visibility == View.VISIBLE && it.width > 0 }
+            assertTrue("Expected visible buttons", visibleButtons.isNotEmpty())
+            for (b in visibleButtons) {
+                assertTrue(
+                    "Button '${b.text}' height ${b.height}px < 80px (40dp)",
+                    b.height >= 80
+                )
+            }
+
+            // Navigate to Transfers tab and verify clean empty state + no competing transfer copy.
+            val transfersBtn = visibleButtons.first { it.text == "Transfers" }
+            transfersBtn.performClick()
+            val transferTexts = waitForText(activity, decor, 720, 1600) {
+                it.any { t -> t.contains("No Google Drive uploads yet") }
+            }
+            assertTrue("Transfers header visible", transferTexts.contains("Transfers"))
+            assertTrue("Empty state headline visible", transferTexts.any { it.contains("No Google Drive uploads yet") })
+            assertFalse("No competing SAF picker mention", transferTexts.any { it.contains("Document Picker", ignoreCase = true) })
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun filesBrowseSortGridToggleAndSelectionMatchUiContract() {
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().start().resume()
+        try {
+            val activity = controller.get()
+            val decor = activity.window.decorView
+            waitForText(activity, decor, 720, 1600) { it.contains("Files") }
+
+            // Switch to Files tab -> see Documents & DCIM folders + sort/grid controls.
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Files" }.performClick()
+            val filesTexts = waitForText(activity, decor, 720, 1600) { it.contains("Documents") && it.contains("Name A–Z ▾") }
+            assertTrue("Sort chip visible: $filesTexts", filesTexts.contains("Name A–Z ▾"))
+            assertTrue("Grid toggle visible: $filesTexts", filesTexts.contains("Grid"))
+
+            // Tap into Documents folder to inspect file rows & selection bar.
+            val docsLabel = collectViews(decor).filterIsInstance<TextView>().first { it.text == "Documents" }
+            var clickable: View? = docsLabel
+            while (clickable != null && !clickable.isClickable) clickable = clickable.parent as? View
+            assertNotNull("Documents folder row must be clickable", clickable)
+            clickable!!.performClick()
+
+            val docsTexts = waitForText(activity, decor, 720, 1600) {
+                it.contains("alpha_small.txt") && it.contains("zebra_large.bin")
+            }
+            assertTrue("Files inside Documents rendered: $docsTexts", docsTexts.contains("alpha_small.txt"))
+
+            // Open inline sort selector -> choose Largest first -> verify button updates to "Largest first ▾".
+            collectViews(decor).filterIsInstance<TextView>().first { it.text == "Name A–Z ▾" }.performClick()
+            val sortOptionsTexts = waitForText(activity, decor, 720, 1600) { it.contains("Largest first") }
+            assertTrue("Inline Largest first option visible: $sortOptionsTexts", sortOptionsTexts.contains("Largest first"))
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Largest first" }.performClick()
+            val sortedTexts = waitForText(activity, decor, 720, 1600) { it.contains("Largest first ▾") }
+            assertTrue("Sort chip reflects Largest first: $sortedTexts", sortedTexts.contains("Largest first ▾"))
+            val idxLarge = sortedTexts.indexOf("zebra_large.bin")
+            val idxSmall = sortedTexts.indexOf("alpha_small.txt")
+            assertTrue("Largest file should appear before smaller file ($idxLarge < $idxSmall): $sortedTexts", idxLarge in 0 until idxSmall)
+
+            // Select a file via its checkbox contentDescription -> verify "1 selected" bar appears with Upload CTA.
+            val check = collectViews(decor).filterIsInstance<CheckBox>().first { it.contentDescription == "Select alpha_small.txt" }
+            check.isChecked = true
+            val selTexts = waitForText(activity, decor, 720, 1600) { it.any { t -> t.startsWith("1 selected") } }
+            assertTrue("Selection bar shows '1 selected': $selTexts", selTexts.any { it.startsWith("1 selected") })
+            assertTrue("Direct Drive Upload CTA visible in selection bar: $selTexts", selTexts.contains("Upload"))
+
+            // Toggle Grid / List view cleanly without losing selection.
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Grid" }.performClick()
+            val gridTexts = waitForText(activity, decor, 720, 1600) { it.contains("List") }
+            assertTrue("View button toggled to List: $gridTexts", gridTexts.contains("List"))
+            assertTrue("Selection preserved across Grid toggle: $gridTexts", gridTexts.any { it.startsWith("1 selected") })
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun settingsDialogTucksTechnicalDiagnosticsBehindExpandableDetails() {
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().start().resume()
+        try {
+            val activity = controller.get()
+            val decor = activity.window.decorView
+            waitForText(activity, decor, 720, 1600) { it.contains("Settings") }
+
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Settings" }.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+
+            val dialog = ShadowAlertDialog.getLatestAlertDialog()
+            assertNotNull("Settings dialog should open", dialog)
+            val dlgRoot = dialog!!.window!!.decorView
+            measureAndLayout(dlgRoot, 700, 1400)
+
+            val initialTexts = visibleTexts(dlgRoot)
+            assertTrue("Plain-language Settings heading shown", initialTexts.contains("Settings"))
+            val pkg = activity.packageManager.getPackageInfo(activity.packageName, 0)
+            val expectedVersionLine = "Version ${pkg.versionName} · Build ${pkg.longVersionCode}"
+            val verIdx = initialTexts.indexOf(expectedVersionLine)
+            val driveIdx = initialTexts.indexOf("Google Drive")
+            assertTrue("Installed version & build must appear at top of Settings: $initialTexts", verIdx >= 0 && driveIdx > verIdx)
+            assertTrue("Diagnostics toggle shown", initialTexts.any { it.contains("Diagnostics") })
+            // Technical package/OAuth diagnostics must start collapsed!
+            assertFalse("Package details should be hidden until Diagnostics is expanded: $initialTexts", initialTexts.any { it.contains("Package:") })
+
+            // Expand Diagnostics -> technical info becomes visible.
+            val diagToggle = collectViews(dlgRoot).filterIsInstance<Button>().first { it.text.contains("Diagnostics") }
+            diagToggle.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            measureAndLayout(dlgRoot, 700, 1400)
+            val expandedTexts = visibleTexts(dlgRoot)
+            assertTrue("Diagnostics reveals package & version when expanded: $expandedTexts", expandedTexts.any { it.contains("Package: com.issisx.filemanager") })
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun searchSortGridAndSelectionRetainsOrderAndCheckedState() {
+        val names = listOf("sortcheck-small.bin", "sortcheck-middle.bin", "sortcheck-large.bin")
+        val sizes = listOf(1024, 16384, 65536)
+        names.zip(sizes).forEach { (name, sz) ->
+            File(tempStorageRoot, "Download/SortCheck/$name").apply {
+                parentFile?.mkdirs()
+                writeBytes(ByteArray(sz) { it.toByte() })
+            }
+        }
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().start().resume()
+        try {
+            val activity = controller.get()
+            val decor = activity.window.decorView
+            waitForText(activity, decor, 720, 1600) { it.contains("Files") }
+
+            // Navigate Files -> Download -> SortCheck just like tools/check_sort_ui.py.
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Files" }.performClick()
+            waitForText(activity, decor, 720, 1600) { it.contains("Download") }
+            fun tapRow(label: String) {
+                val tv = collectViews(decor).filterIsInstance<TextView>().first { it.text == label }
+                var v: View? = tv
+                while (v != null && !v.isClickable) v = v.parent as? View
+                assertNotNull("Row '$label' must be clickable", v)
+                v!!.performClick()
+            }
+            tapRow("Download")
+            waitForText(activity, decor, 720, 1600) { it.contains("SortCheck") }
+            tapRow("SortCheck")
+            waitForText(activity, decor, 720, 1600) { texts -> names.all { texts.contains(it) } }
+
+            val searchField = collectViews(decor).filterIsInstance<EditText>().first()
+            searchField.setText("sortcheck*")
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Find" }.performClick()
+
+            val searchTexts = waitForText(activity, decor, 720, 1600) { texts ->
+                names.all { texts.contains(it) } && texts.contains("Sort ▾")
+            }
+            assertTrue("All 3 search fixtures visible: $searchTexts", names.all { searchTexts.contains(it) })
+
+            // Open inline Search sort -> Largest first -> verify descending order.
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Sort ▾" }.performClick()
+            waitForText(activity, decor, 720, 1600) { it.contains("Largest first") }
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Largest first" }.performClick()
+            val descTexts = waitForText(activity, decor, 720, 1600) { texts ->
+                val iL = texts.indexOf(names[2])
+                val iM = texts.indexOf(names[1])
+                val iS = texts.indexOf(names[0])
+                iL >= 0 && iL < iM && iM < iS
+            }
+            assertTrue("Descending order confirmed", descTexts.indexOf(names[2]) < descTexts.indexOf(names[0]))
+
+            // Open inline Search sort -> Smallest first -> verify ascending order.
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Sort ▾" }.performClick()
+            waitForText(activity, decor, 720, 1600) { it.contains("Smallest first") }
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Smallest first" }.performClick()
+            val ascTexts = waitForText(activity, decor, 720, 1600) { texts ->
+                val iS = texts.indexOf(names[0])
+                val iM = texts.indexOf(names[1])
+                val iL = texts.indexOf(names[2])
+                iS >= 0 && iS < iM && iM < iL
+            }
+            assertTrue("Ascending order confirmed", ascTexts.indexOf(names[0]) < ascTexts.indexOf(names[2]))
+
+            // Switch to Grid, select sortcheck-small.bin, switch back to List -> selection & order retained.
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Grid" }.performClick()
+            waitForText(activity, decor, 720, 1600) { it.contains("List") && names.all { n -> it.contains(n) } }
+            val gridCheck = collectViews(decor).filterIsInstance<CheckBox>().first { it.contentDescription == "Select ${names[0]}" }
+            gridCheck.isChecked = true
+            waitForText(activity, decor, 720, 1600) { it.any { t -> t.startsWith("1 selected") } }
+
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "List" }.performClick()
+            val restoredTexts = waitForText(activity, decor, 720, 1600) { texts ->
+                texts.contains("Grid") && texts.indexOf(names[0]) in 0 until texts.indexOf(names[2])
+            }
+            assertTrue("List order restored: $restoredTexts", restoredTexts.indexOf(names[0]) < restoredTexts.indexOf(names[2]))
+            val restoredCheck = collectViews(decor).filterIsInstance<CheckBox>().first { it.contentDescription == "Select ${names[0]}" }
+            assertTrue("Selection retained after returning to List", restoredCheck.isChecked)
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w700dp-h780dp-xhdpi")
+    fun unfoldedScreenAppliesResponsiveHorizontalMargins() {
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().start().resume()
+        try {
+            val activity = controller.get()
+            assertTrue(UiKit.isWideScreen(activity))
+            val widePad = UiKit.horizontalContentPadding(activity, baseDp = 12, maxContentWidthDp = 640)
+            val basePx = UiKit.dp(activity, 12)
+            assertTrue("Wide screen should apply centered responsive padding ($widePad > $basePx)", widePad > basePx)
+
+            val decor = activity.window.decorView
+            val texts = waitForText(activity, decor, 1400, 1560) { it.contains("Internal storage") }
+            assertTrue(texts.contains("Internal storage"))
+            assertTrue(texts.contains("Transfers"))
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun liveCardUpdatesInPlaceWithDestinationPercentSpeedAndCounts() {
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().start().resume()
+        try {
+            val activity = controller.get()
+            val holder = DriveFlowUi.LiveCardHolder(activity)
+            val initialChildCount = holder.root.childCount
+            val state1 = DriveTransferService.ProgressState(
+                running = true,
+                accountEmail = "tester@example.com",
+                destinationLabel = "Taxes 2026 · keep subfolders",
+                currentIndex = 2,
+                totalItems = 5,
+                currentFileName = "invoice.pdf",
+                stage = "Uploading invoice.pdf",
+                itemSent = 512 * 1024L,
+                itemTotal = 1024 * 1024L,
+                batchSent = 2 * 1024 * 1024L,
+                batchTotal = 10 * 1024 * 1024L,
+                bytesPerSecond = 2 * 1024 * 1024L,
+                etaSeconds = 4L
+            )
+            holder.bind(state1)
+            measureAndLayout(holder.root, 680, 500)
+            val texts1 = visibleTexts(holder.root)
+            assertTrue("Percent shown: $texts1", texts1.any { it.contains("20%") })
+            assertTrue("Destination shown: $texts1", texts1.any { it.contains("Taxes 2026 · keep subfolders") })
+            assertTrue("File counts shown: $texts1", texts1.any { it.contains("File 2 of 5") && it.contains("invoice.pdf") })
+            assertTrue("Speed and ETA shown: $texts1", texts1.any { it.contains("/s") && it.contains("4s left") })
+
+            // Second progress tick updates the same view hierarchy in place without adding/rebuilding children.
+            val state2 = state1.copy(batchSent = 8 * 1024 * 1024L, etaSeconds = 1L)
+            holder.bind(state2)
+            assertEquals("Live card must update in place without rebuilding children", initialChildCount, holder.root.childCount)
+            val texts2 = visibleTexts(holder.root)
+            assertTrue("Updated percent shown: $texts2", texts2.any { it.contains("80%") })
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun integratedDriveFolderBrowserNavigatesCreatesFoldersAndConfirmsSelection() {
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().start().resume()
+        val rootDir = Files.createTempDirectory("drive-ui-test-").toFile().canonicalFile
+        val dbName = "drive-ui-test-${UUID.randomUUID()}.db"
+        val journal = OffloadJournal(controller.get(), dbName)
+        val exec = Executors.newSingleThreadExecutor()
+        try {
+            val activity = controller.get()
+            val transport = DriveOffloadTest.LocalDriveTransport()
+            val client = DriveOffload(
+                initialToken = transport.validToken,
+                journal = journal,
+                transport = transport,
+                storageAllowed = { true },
+                sleepMillis = {}
+            )
+            val account = client.account()
+            val taxes = client.createFolder("Taxes 2026", null)
+            val receipts = client.createFolder("Receipts", taxes.id)
+
+            val f = File(rootDir, "Download/bill.pdf").apply {
+                parentFile?.mkdirs()
+                writeBytes("invoice-pdf-bytes".toByteArray())
+            }
+            val item = Recovery.Item(f, "Download/bill.pdf", f.length(), f.lastModified())
+
+            var confirmedId: String? = null
+            var confirmedName: String? = null
+            var confirmedMirror: Boolean? = null
+            var confirmedDelete: Boolean? = null
+
+            val dialog = DriveFlowUi.showDestinationBrowserDialog(
+                activity = activity,
+                account = account,
+                items = listOf(item),
+                extraNotes = emptyList(),
+                client = client,
+                journal = journal,
+                ioExecutor = exec,
+                initialMirror = false,
+                initialPromptDelete = true
+            ) { id, name, mirror, del ->
+                confirmedId = id
+                confirmedName = name
+                confirmedMirror = mirror
+                confirmedDelete = del
+            }
+
+            // Wait for background listFolders(null) to populate.
+            val deadline = System.currentTimeMillis() + 5_000L
+            while (System.currentTimeMillis() < deadline) {
+                Shadows.shadowOf(activity.mainLooper).idle()
+                val dialogTexts = visibleTexts(dialog.window!!.decorView)
+                if (dialogTexts.contains("Taxes 2026")) break
+                Thread.sleep(20)
+            }
+
+            val dlgRoot = dialog.window!!.decorView
+            measureAndLayout(dlgRoot, 700, 1400)
+            val initialTexts = visibleTexts(dlgRoot)
+            assertTrue("Account email visible before upload: $initialTexts", initialTexts.contains("tester@example.com"))
+            assertTrue("Root folder Taxes 2026 visible: $initialTexts", initialTexts.contains("Taxes 2026"))
+
+            // Tap into "Taxes 2026"
+            val taxesLabel = collectViews(dlgRoot).filterIsInstance<TextView>().first { it.text == "Taxes 2026" }
+            (taxesLabel.parent as View).performClick()
+
+            val deadline2 = System.currentTimeMillis() + 5_000L
+            while (System.currentTimeMillis() < deadline2) {
+                Shadows.shadowOf(activity.mainLooper).idle()
+                if (visibleTexts(dlgRoot).contains("Receipts")) break
+                Thread.sleep(20)
+            }
+            assertTrue("Subfolder Receipts visible after navigation", visibleTexts(dlgRoot).contains("Receipts"))
+
+            // Tap into "Receipts"
+            val receiptsLabel = collectViews(dlgRoot).filterIsInstance<TextView>().first { it.text == "Receipts" }
+            (receiptsLabel.parent as View).performClick()
+            Thread.sleep(80)
+            Shadows.shadowOf(activity.mainLooper).idle()
+
+            // Toggle "Keep source subfolders" ON
+            val mirrorCheck = collectViews(dlgRoot).filterIsInstance<CheckBox>().first { it.text.contains("Keep source subfolders") }
+            mirrorCheck.isChecked = true
+            Shadows.shadowOf(activity.mainLooper).idle()
+
+            val preConfirmTexts = visibleTexts(dlgRoot)
+            assertTrue(
+                "Destination confirmation shows nested breadcrumb & subfolders: $preConfirmTexts",
+                preConfirmTexts.any { it.contains("Taxes 2026 / Receipts") && it.contains("source subfolders") }
+            )
+
+            // Confirm upload
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+
+            assertEquals(receipts.id, confirmedId)
+            assertEquals("Taxes 2026 / Receipts", confirmedName)
+            assertEquals(true, confirmedMirror)
+            assertEquals(true, confirmedDelete)
+
+            // Recent destination was recorded in DriveDestinationStore.
+            val recent = DriveDestinationStore.lastDestination(activity, account.id)
+            assertNotNull(recent)
+            assertEquals(receipts.id, recent!!.id)
+            assertEquals("Taxes 2026 / Receipts", recent.name)
+        } finally {
+            exec.shutdownNow()
+            journal.close()
+            controller.get().deleteDatabase(dbName)
+            rootDir.deleteRecursively()
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun uploadSelectionReleasesBusyBeforeAuthorizationAndOpensFolderBrowserRepeatedly() {
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().start().resume()
+        val dbName = "drive-auth-ui-${UUID.randomUUID()}.db"
+        val journal = OffloadJournal(controller.get(), dbName)
+        try {
+            val activity = controller.get()
+            val transport = DriveOffloadTest.LocalDriveTransport()
+            transport.seedFolder("Backups 2026", null)
+            val authCalls = AtomicInteger(0)
+
+            activity.driveAuthOverrideForTest = { deliverToken ->
+                authCalls.incrementAndGet()
+                deliverToken(transport.validToken)
+            }
+            activity.driveClientFactoryForTest = { token ->
+                DriveOffload(
+                    initialToken = token,
+                    journal = journal,
+                    transport = transport,
+                    storageAllowed = { true },
+                    sleepMillis = {}
+                )
+            }
+
+            val decor = activity.window.decorView
+            waitForText(activity, decor, 720, 1600) { it.contains("Files") }
+
+            // Navigate Files -> Documents -> select alpha_small.txt
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Files" }.performClick()
+            waitForText(activity, decor, 720, 1600) { it.contains("Documents") }
+            val docsLabel = collectViews(decor).filterIsInstance<TextView>().first { it.text == "Documents" }
+            var clickable: View? = docsLabel
+            while (clickable != null && !clickable.isClickable) clickable = clickable.parent as? View
+            clickable!!.performClick()
+            waitForText(activity, decor, 720, 1600) { it.contains("alpha_small.txt") }
+
+            val check = collectViews(decor).filterIsInstance<CheckBox>().first { it.contentDescription == "Select alpha_small.txt" }
+            check.isChecked = true
+            waitForText(activity, decor, 720, 1600) { it.contains("Upload") }
+
+            // Attempt 1: Tap Upload -> preflight finishes -> busy releases -> driveAuthorize runs -> folder browser opens.
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Upload" }.performClick()
+            val deadline1 = System.currentTimeMillis() + 5_000L
+            var browserDlg1: AlertDialog? = null
+            while (System.currentTimeMillis() < deadline1) {
+                Shadows.shadowOf(activity.mainLooper).idle()
+                val latest = ShadowAlertDialog.getLatestAlertDialog()
+                if (latest != null && latest.isShowing) {
+                    val t = visibleTexts(latest.window!!.decorView)
+                    if (t.contains("Backups 2026")) {
+                        browserDlg1 = latest
+                        break
+                    }
+                }
+                Thread.sleep(25)
+            }
+            assertEquals("Expected authorization to be reached on first upload attempt", 1, authCalls.get())
+            assertNotNull("Expected Google Drive destination browser dialog on first attempt", browserDlg1)
+            val statusAfter1 = visibleTexts(decor)
+            assertFalse("Must not stall with busy message: $statusAfter1", statusAfter1.any { it.contains("Wait for the current task") })
+            browserDlg1!!.dismiss()
+            Shadows.shadowOf(activity.mainLooper).idle()
+
+            // Attempt 2: Repeat Upload tap -> must also reach authorization and open the browser cleanly.
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Upload" }.performClick()
+            val deadline2 = System.currentTimeMillis() + 5_000L
+            var browserDlg2: AlertDialog? = null
+            while (System.currentTimeMillis() < deadline2) {
+                Shadows.shadowOf(activity.mainLooper).idle()
+                val latest = ShadowAlertDialog.getLatestAlertDialog()
+                if (latest != null && latest != browserDlg1 && latest.isShowing) {
+                    val t = visibleTexts(latest.window!!.decorView)
+                    if (t.contains("Backups 2026")) {
+                        browserDlg2 = latest
+                        break
+                    }
+                }
+                Thread.sleep(25)
+            }
+            assertEquals("Expected authorization to be reached on repeated upload attempt", 2, authCalls.get())
+            assertNotNull("Expected Google Drive destination browser dialog on repeated attempt", browserDlg2)
+            browserDlg2!!.dismiss()
+        } finally {
+            journal.close()
+            controller.get().deleteDatabase(dbName)
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun driveFolderBrowserPreventsQuickNavigationDuringFolderCreationAndReleasesControls() {
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().start().resume()
+        val rootDir = Files.createTempDirectory("drive-create-guard-").toFile().canonicalFile
+        val dbName = "drive-create-guard-${UUID.randomUUID()}.db"
+        val journal = OffloadJournal(controller.get(), dbName)
+        val exec = Executors.newCachedThreadPool()
+        try {
+            val activity = controller.get()
+            val transport = DriveOffloadTest.LocalDriveTransport()
+            val client = DriveOffload(
+                initialToken = transport.validToken,
+                journal = journal,
+                transport = transport,
+                storageAllowed = { true },
+                sleepMillis = {}
+            )
+            val account = client.account()
+            val recentFolder = client.createFolder("Recent Vault", null)
+            DriveDestinationStore.recordDestination(activity, account.id, recentFolder.id, recentFolder.name)
+
+            val f = File(rootDir, "Download/doc.pdf").apply {
+                parentFile?.mkdirs()
+                writeBytes("doc-bytes".toByteArray())
+            }
+            val item = Recovery.Item(f, "Download/doc.pdf", f.length(), f.lastModified())
+
+            val dialog = DriveFlowUi.showDestinationBrowserDialog(
+                activity = activity,
+                account = account,
+                items = listOf(item),
+                extraNotes = emptyList(),
+                client = client,
+                journal = journal,
+                ioExecutor = exec,
+                initialMirror = false,
+                initialPromptDelete = false
+            ) { _, _, _, _ -> }
+
+            val dlgRoot = dialog.window!!.decorView
+            val readyDeadline = System.currentTimeMillis() + 5_000L
+            while (System.currentTimeMillis() < readyDeadline) {
+                Shadows.shadowOf(activity.mainLooper).idle()
+                val newBtn = collectViews(dlgRoot).filterIsInstance<Button>().firstOrNull { it.text == "+ New folder" }
+                if (newBtn != null && newBtn.isEnabled) break
+                Thread.sleep(20)
+            }
+
+            // Pause folder creation mid-flight to simulate tapping My Drive / recent chip during creation.
+            val enteredCreate = CountDownLatch(1)
+            val releaseCreate = CountDownLatch(1)
+            transport.onFolderCreateHook = {
+                enteredCreate.countDown()
+                releaseCreate.await(5, TimeUnit.SECONDS)
+            }
+
+            // Open "+ New folder" dialog and submit "Photos 2026".
+            collectViews(dlgRoot).filterIsInstance<Button>().first { it.text == "+ New folder" }.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            val createDlg = ShadowAlertDialog.getLatestAlertDialog()
+            assertNotNull("Expected New Drive folder dialog", createDlg)
+            val createInput = collectViews(createDlg!!.window!!.decorView).filterIsInstance<EditText>().first()
+            createInput.setText("Photos 2026")
+            createDlg.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+
+            assertTrue("Expected folder creation API call to be in flight", enteredCreate.await(5, TimeUnit.SECONDS))
+            Shadows.shadowOf(activity.mainLooper).idle()
+
+            // While creating, Upload now, + New folder, Refresh, My Drive chip, and Recent Vault chip must be disabled/guarded.
+            val myDriveChip = collectViews(dlgRoot).filterIsInstance<Button>().first { it.text == "My Drive" }
+            val recentChip = collectViews(dlgRoot).filterIsInstance<Button>().first { it.text == "Recent Vault" }
+            val newFolderBtn = collectViews(dlgRoot).filterIsInstance<Button>().first { it.text == "+ New folder" }
+            val refreshBtn = collectViews(dlgRoot).filterIsInstance<Button>().first { it.text == "Refresh" }
+            val uploadBtn = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+
+            assertFalse("My Drive chip must be disabled during folder creation", myDriveChip.isEnabled)
+            assertFalse("Recent chip must be disabled during folder creation", recentChip.isEnabled)
+            assertFalse("New folder must be disabled during folder creation", newFolderBtn.isEnabled)
+            assertFalse("Refresh must be disabled during folder creation", refreshBtn.isEnabled)
+            assertFalse("Upload now must be disabled during folder creation", uploadBtn.isEnabled)
+
+            // Even a forced click on quick chips while creating must not supersede creation or wedge controls.
+            myDriveChip.callOnClick()
+            recentChip.callOnClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+
+            // Complete folder creation -> all controls must re-enable cleanly with the new folder selected!
+            releaseCreate.countDown()
+            val doneDeadline = System.currentTimeMillis() + 5_000L
+            while (System.currentTimeMillis() < doneDeadline) {
+                Shadows.shadowOf(activity.mainLooper).idle()
+                if (uploadBtn.isEnabled && visibleTexts(dlgRoot).any { it.contains("Photos 2026") }) break
+                Thread.sleep(20)
+            }
+            assertTrue("Upload now must be re-enabled after folder creation", uploadBtn.isEnabled)
+            assertTrue("New folder must be re-enabled after folder creation", newFolderBtn.isEnabled)
+            assertTrue("Refresh must be re-enabled after folder creation", refreshBtn.isEnabled)
+            assertTrue("My Drive chip must be re-enabled after folder creation", collectViews(dlgRoot).filterIsInstance<Button>().first { it.text == "My Drive" }.isEnabled)
+            assertTrue("Created folder should be selected", visibleTexts(dlgRoot).any { it.contains("Destination: Recent Vault / Photos 2026") })
+            dialog.dismiss()
+        } finally {
+            exec.shutdownNow()
+            journal.close()
+            controller.get().deleteDatabase(dbName)
+            rootDir.deleteRecursively()
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun chooseExistingDriveFolderPickerSelectsPreexistingFolderAndUploadsCopy() {
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().start().resume()
+        val dbName = "drive-picker-ui-${UUID.randomUUID()}.db"
+        val journal = OffloadJournal(controller.get(), dbName)
+        try {
+            val activity = controller.get()
+            val transport = DriveOffloadTest.LocalDriveTransport()
+            val existingFolderId = transport.seedUnsharedFolder("Taxes Preexisting")
+
+            DriveTransferService.clientFactory = { req, serviceJournal ->
+                DriveOffload(
+                    initialToken = req.token,
+                    journal = serviceJournal,
+                    tokenRefresher = req.tokenRefresher,
+                    transport = transport,
+                    storageAllowed = { true },
+                    sleepMillis = {}
+                )
+            }
+            activity.driveClientFactoryForTest = { token ->
+                DriveOffload(
+                    initialToken = token,
+                    journal = journal,
+                    transport = transport,
+                    storageAllowed = { true },
+                    sleepMillis = {}
+                )
+            }
+            activity.driveAuthOverrideForTest = { deliver -> deliver(transport.validToken) }
+
+            val pickerAttempt = AtomicInteger(0)
+            activity.driveFolderPickerOverrideForTest = { onPicked, onCancel, _ ->
+                if (pickerAttempt.incrementAndGet() == 1) {
+                    onCancel()
+                } else {
+                    transport.grantPickerAccess(existingFolderId)
+                    onPicked(transport.validToken, listOf(existingFolderId))
+                }
+            }
+
+            val decor = activity.window.decorView
+            waitForText(activity, decor, 720, 1600) { it.contains("Files") }
+
+            // Select alpha_small.txt and tap Upload.
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Files" }.performClick()
+            waitForText(activity, decor, 720, 1600) { it.contains("Documents") }
+            val docsLabel = collectViews(decor).filterIsInstance<TextView>().first { it.text == "Documents" }
+            var clickable: View? = docsLabel
+            while (clickable != null && !clickable.isClickable) clickable = clickable.parent as? View
+            clickable!!.performClick()
+            waitForText(activity, decor, 720, 1600) { it.contains("alpha_small.txt") }
+
+            collectViews(decor).filterIsInstance<CheckBox>().first { it.contentDescription == "Select alpha_small.txt" }.isChecked = true
+            waitForText(activity, decor, 720, 1600) { it.contains("Upload") }
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Upload" }.performClick()
+
+            // Wait for folder browser to open; existing unshared Drive folder must NOT be visible yet.
+            var browserDlg: AlertDialog? = null
+            val openDeadline = System.currentTimeMillis() + 5_000L
+            while (System.currentTimeMillis() < openDeadline) {
+                Shadows.shadowOf(activity.mainLooper).idle()
+                val latest = ShadowAlertDialog.getLatestAlertDialog()
+                if (latest != null && latest.isShowing && visibleTexts(latest.window!!.decorView).contains("Choose existing Drive folder")) {
+                    browserDlg = latest
+                    break
+                }
+                Thread.sleep(25)
+            }
+            assertNotNull("Expected destination browser with Choose existing Drive folder button", browserDlg)
+
+            val dlgRoot = browserDlg!!.window!!.decorView
+            waitForText(activity, dlgRoot, 700, 1400) { texts ->
+                texts.any { it.contains("Tap Choose existing Drive folder") }
+            }
+            val chooseBtn = collectViews(dlgRoot).filterIsInstance<Button>().first { it.text == "Choose existing Drive folder" }
+            assertTrue("Choose existing Drive folder button meets 48dp height (${chooseBtn.height}px)", chooseBtn.height >= 96)
+            assertFalse("Unshared Drive folder must not be visible before Picker grant", visibleTexts(dlgRoot).contains("Taxes Preexisting"))
+
+            // First click cancels Picker cleanly without wedging buttons.
+            chooseBtn.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            measureAndLayout(dlgRoot, 700, 1400)
+            assertTrue("Choose button stays enabled after cancelled pick", chooseBtn.isEnabled)
+            assertTrue("Upload button stays enabled after cancelled pick", browserDlg.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled)
+
+            // Second click grants access via Picker and selects Taxes Preexisting.
+            chooseBtn.performClick()
+            val pickedDeadline = System.currentTimeMillis() + 5_000L
+            while (System.currentTimeMillis() < pickedDeadline) {
+                Shadows.shadowOf(activity.mainLooper).idle()
+                measureAndLayout(dlgRoot, 700, 1400)
+                if (visibleTexts(dlgRoot).any { it.contains("Destination: Taxes Preexisting") }) break
+                Thread.sleep(25)
+            }
+            val afterPickTexts = visibleTexts(dlgRoot)
+            assertTrue("Selected destination must show Taxes Preexisting: $afterPickTexts", afterPickTexts.any { it.contains("Destination: Taxes Preexisting") })
+            assertEquals("Choose existing folder saved in recents", existingFolderId, DriveDestinationStore.lastDestination(activity, "acct-1")?.id)
+
+            // Confirm Upload now -> verify DriveTransferService intent carries exact destination and runs upload cleanly.
+            browserDlg.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+
+            val startIntent = Shadows.shadowOf(activity.application).nextStartedService
+            assertNotNull("Expected DriveTransferService start intent after confirming picked folder", startIntent)
+            val svcController = Robolectric.buildService(DriveTransferService::class.java, startIntent)
+                .create()
+                .startCommand(0, 1)
+            val runDeadline = System.currentTimeMillis() + 10_000L
+            while (DriveTransferService.isRunning() && System.currentTimeMillis() < runDeadline) {
+                Thread.sleep(20)
+            }
+            assertFalse(DriveTransferService.isRunning())
+            val result = DriveTransferService.state.lastResult!!
+            assertEquals(1, result.verified)
+            assertEquals(0, result.failed)
+
+            val serviceJournal = OffloadJournal(activity)
+            try {
+                val receipt = serviceJournal.allReceipts().first { it.path == "Documents/alpha_small.txt" }
+                assertEquals(existingFolderId, receipt.destFolderId)
+                assertEquals(existingFolderId, transport.storedParent(receipt.remote))
+                assertTrue("Local original file must remain untouched", File(tempStorageRoot, "Documents/alpha_small.txt").exists())
+            } finally {
+                serviceJournal.close()
+                svcController.destroy()
+            }
+        } finally {
+            journal.close()
+            controller.get().deleteDatabase(dbName)
+            controller.pause().stop().destroy()
+        }
+    }
+}
