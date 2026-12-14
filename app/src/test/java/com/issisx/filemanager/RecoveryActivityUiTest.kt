@@ -80,6 +80,8 @@ class RecoveryActivityUiTest {
         ctx.deleteDatabase("drive_offload.db")
         ctx.deleteDatabase("file_catalog.db")
         ctx.deleteDatabase("intelligence.db")
+        ctx.deleteDatabase("goal_intelligence.db")
+        ctx.getSharedPreferences("anthropic_key", Context.MODE_PRIVATE).edit().clear().apply()
         if (::tempStorageRoot.isInitialized) {
             tempStorageRoot.listFiles()?.forEach { it.deleteRecursively() }
         }
@@ -869,6 +871,144 @@ class RecoveryActivityUiTest {
             journal.close()
             controller.get().deleteDatabase(dbName)
             controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun settingsExposesSelectableClaudeModelsWithHaikuDefaultAndCostGuidance() {
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().start().resume()
+        try {
+            val activity = controller.get()
+            val decor = activity.window.decorView
+            waitForText(activity, decor, 720, 1600) { it.contains("Settings") }
+
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Settings" }.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+
+            val dialog = ShadowAlertDialog.getLatestAlertDialog()
+            assertNotNull("Settings dialog should open", dialog)
+            val dlgRoot = dialog!!.window!!.decorView
+            measureAndLayout(dlgRoot, 700, 1600)
+
+            val texts = visibleTexts(dlgRoot)
+            assertTrue("Haiku economical chip visible: $texts", texts.contains("Haiku · 1×"))
+            assertTrue("Sonnet chip visible: $texts", texts.contains("Sonnet · 20×"))
+            assertTrue("Opus chip visible: $texts", texts.contains("Opus · 40×"))
+            assertTrue("Local-first $0 guidance visible: $texts", texts.any { it.contains("$0") })
+            assertEquals(Haiku.ClaudeModel.HAIKU, ApiKeyStore(activity).selectedModel())
+
+            // Switch to Sonnet and verify persistence + live cost guidance update
+            collectViews(dlgRoot).filterIsInstance<Button>().first { it.text == "Sonnet · 20×" }.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            measureAndLayout(dlgRoot, 700, 1600)
+            assertEquals(Haiku.ClaudeModel.SONNET, ApiKeyStore(activity).selectedModel())
+            val updatedTexts = visibleTexts(dlgRoot)
+            assertTrue("Sonnet cost guidance updated: $updatedTexts", updatedTexts.any { it.contains("~20× Haiku") })
+
+            // Switch to Opus and verify persistence
+            collectViews(dlgRoot).filterIsInstance<Button>().first { it.text == "Opus · 40×" }.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            assertEquals(Haiku.ClaudeModel.OPUS, ApiKeyStore(activity).selectedModel())
+            dialog.dismiss()
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun goalPlannerBuildsEditableLocalPlanAppliesSafelyAndPersistsAcrossRestart() {
+        File(tempStorageRoot, "Download/tax_w2_2026.txt").apply {
+            parentFile?.mkdirs()
+            writeText("IRS W2 Wage and Tax Statement 2026")
+        }
+        File(tempStorageRoot, "Pictures/tax_receipt_2026.txt").apply {
+            parentFile?.mkdirs()
+            writeText("Tax deductible business expense receipt 2026")
+        }
+
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().start().resume()
+        try {
+            val activity = controller.get()
+            val decor = activity.window.decorView
+            waitForText(activity, decor, 720, 1600) { it.contains("Goal planner") }
+
+            // Open Goal planner from Storage screen
+            val gpLabel = collectViews(decor).filterIsInstance<TextView>().first { it.text == "Goal planner" }
+            var rowView: View? = gpLabel
+            while (rowView != null && !rowView.isClickable) rowView = rowView.parent as? View
+            assertNotNull("Goal planner row must be clickable", rowView)
+            rowView!!.performClick()
+
+            val composerTexts = waitForText(activity, decor, 720, 1600) { it.contains("Build local plan ($0)") }
+            assertTrue("Local-first $0 CTA visible: $composerTexts", composerTexts.contains("Build local plan ($0)"))
+            assertTrue("Model selector visible in Goal planner: $composerTexts", composerTexts.contains("Haiku · 1×"))
+
+            // Enter natural-language goal and run local-first analysis ($0)
+            val goalField = collectViews(decor).filterIsInstance<EditText>().first { it.contentDescription == "File management goal" }
+            goalField.setText("Gather tax documents across folders into Documents/Taxes 2026")
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Build local plan ($0)" }.performClick()
+
+            val planTexts = waitForText(activity, decor, 720, 1600) { texts ->
+                texts.contains("tax_w2_2026.txt") && texts.contains("tax_receipt_2026.txt") && texts.any { it.startsWith("Review & apply") }
+            }
+            assertTrue("Cross-folder W2 shown: $planTexts", planTexts.contains("tax_w2_2026.txt"))
+            assertTrue("Cross-folder receipt shown: $planTexts", planTexts.contains("tax_receipt_2026.txt"))
+            assertTrue("Target folder shown: $planTexts", planTexts.any { it.contains("Documents/Taxes 2026") })
+            assertTrue("Evidence shown: $planTexts", planTexts.any { it.startsWith("Why:") })
+            assertTrue("Uncertainty shown: $planTexts", planTexts.any { it.startsWith("Note:") })
+
+            // Edit the first action's destination folder inline and verify it updates
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Edit action" }.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            val editDlg = ShadowAlertDialog.getLatestAlertDialog()
+            assertNotNull("Edit action dialog should open", editDlg)
+            val destField = collectViews(editDlg!!.window!!.decorView).filterIsInstance<EditText>().first { it.visibility == View.VISIBLE }
+            destField.setText("Documents/Taxes 2026/Edited")
+            editDlg.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+            val editedTexts = waitForText(activity, decor, 720, 1600) { texts ->
+                texts.any { it.contains("Documents/Taxes 2026/Edited") }
+            }
+            assertTrue("Edited target folder reflected in plan: $editedTexts", editedTexts.any { it.contains("Documents/Taxes 2026/Edited") })
+
+            // Tap Review & apply -> confirm dialog -> verify files move safely on disk
+            collectViews(decor).filterIsInstance<Button>().first { it.text.startsWith("Review & apply") }.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            val confirmDlg = ShadowAlertDialog.getLatestAlertDialog()
+            assertNotNull("Approval confirmation dialog must appear before executing", confirmDlg)
+            confirmDlg!!.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+
+            val completedTexts = waitForText(activity, decor, 720, 1600) { texts ->
+                texts.any { it.contains("Plan completed") || it.contains("Completed") }
+            }
+            assertTrue("Completed state shown after execution: $completedTexts", completedTexts.any { it.contains("Completed") })
+            assertTrue(
+                "Both tax files moved safely to their approved destinations",
+                (File(tempStorageRoot, "Documents/Taxes 2026/Edited/tax_w2_2026.txt").isFile || File(tempStorageRoot, "Documents/Taxes 2026/tax_w2_2026.txt").isFile) &&
+                    (File(tempStorageRoot, "Documents/Taxes 2026/Edited/tax_receipt_2026.txt").isFile || File(tempStorageRoot, "Documents/Taxes 2026/tax_receipt_2026.txt").isFile)
+            )
+            assertFalse("Original W2 moved away from Download", File(tempStorageRoot, "Download/tax_w2_2026.txt").exists())
+
+            // Simulate restart via savedInstanceState & new Activity -> completed plan persists!
+            val savedBundle = android.os.Bundle()
+            controller.saveInstanceState(savedBundle).pause().stop().destroy()
+
+            val restarted = Robolectric.buildActivity(RecoveryActivity::class.java).create(savedBundle).start().resume()
+            try {
+                val rAct = restarted.get()
+                val rDecor = rAct.window.decorView
+                val rTexts = waitForText(rAct, rDecor, 720, 1600) { texts ->
+                    texts.any { it.contains("Gather tax documents") } && texts.any { it.contains("Completed") }
+                }
+                assertTrue("Persisted goal plan restored across restart: $rTexts", rTexts.any { it.contains("Gather tax documents") })
+                assertTrue("Persisted Completed status restored across restart: $rTexts", rTexts.any { it.contains("Completed") })
+            } finally {
+                restarted.pause().stop().destroy()
+            }
+        } catch (t: Throwable) {
+            runCatching { controller.pause().stop().destroy() }
+            throw t
         }
     }
 }
