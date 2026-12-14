@@ -290,5 +290,6 @@ class FileCatalog(context:Context,private val databaseName:String="file_catalog.
     companion object {
         @Volatile private var instance:FileCatalog?=null
         fun get(context:Context):FileCatalog=instance ?: synchronized(this){instance ?: FileCatalog(context).also{instance=it}}
+        internal fun resetForTest() { synchronized(this) { instance?.close(); instance = null } }
     }
 }

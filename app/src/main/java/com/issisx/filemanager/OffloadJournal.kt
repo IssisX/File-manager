@@ -10,7 +10,11 @@ import android.database.sqlite.SQLiteOpenHelper
 class OffloadJournal(
     context: Context,
     databaseName: String = "drive_offload.db"
-) : SQLiteOpenHelper(context.applicationContext, databaseName, null, 2) {
+) : SQLiteOpenHelper(context.applicationContext, databaseName, null, DB_VERSION) {
+
+    companion object {
+        const val DB_VERSION = 3
+    }
 
     enum class Status { QUEUED, UPLOADING, PAUSED, FAILED, VERIFIED, REMOVED }
 
@@ -33,10 +37,25 @@ class OffloadJournal(
         val lastError: String = "",
         val attempts: Int = 0,
         val updatedAt: Long = 0L,
-        val accountEmail: String = ""
+        val accountEmail: String = "",
+        val destFolderId: String = "",
+        val destFolderName: String = "",
+        val mirrorFolders: Boolean = false
     ) {
         val isPending: Boolean get() = !verified && !removed
         val isReadyForRemoval: Boolean get() = verified && !removed
+
+        fun destinationDisplayName(): String = when {
+            destFolderName.isNotBlank() -> destFolderName
+            destFolderId.isNotBlank() -> "Selected folder"
+            mirrorFolders -> DriveOffload.OFFLOAD_ROOT_FOLDER
+            else -> "My Drive"
+        }
+
+        fun destinationSummary(): String {
+            val base = destinationDisplayName()
+            return if (mirrorFolders) "$base · keep subfolders" else base
+        }
     }
 
     init {
@@ -61,7 +80,10 @@ class OffloadJournal(
                 attempts INTEGER NOT NULL DEFAULT 0,
                 updated_at INTEGER NOT NULL DEFAULT 0,
                 account_email TEXT NOT NULL DEFAULT '',
-                PRIMARY KEY(account,path,bytes,modified,sha)
+                dest_folder_id TEXT NOT NULL DEFAULT '',
+                dest_folder_name TEXT NOT NULL DEFAULT '',
+                mirror_folders INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY(account,path,bytes,modified,sha,dest_folder_id,mirror_folders)
             )"""
         )
         db.execSQL("CREATE INDEX transfers_account_state ON transfers(account,removed,verified,updated_at DESC)")
@@ -69,7 +91,11 @@ class OffloadJournal(
     }
 
     override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {
-        if (old == 1 && new == 2) {
+        if (old < 1 || new != DB_VERSION || old >= new) {
+            error("Unsupported offload journal migration $old to $new")
+        }
+        var version = old
+        if (version == 1) {
             db.execSQL("ALTER TABLE transfers ADD COLUMN status TEXT NOT NULL DEFAULT 'PAUSED'")
             db.execSQL("ALTER TABLE transfers ADD COLUMN bytes_uploaded INTEGER NOT NULL DEFAULT 0")
             db.execSQL("ALTER TABLE transfers ADD COLUMN last_error TEXT NOT NULL DEFAULT ''")
@@ -83,8 +109,49 @@ class OffloadJournal(
             )
             db.execSQL("CREATE INDEX IF NOT EXISTS transfers_account_state ON transfers(account,removed,verified,updated_at DESC)")
             db.execSQL("CREATE TABLE IF NOT EXISTS accounts(id TEXT PRIMARY KEY,email TEXT NOT NULL,updated_at INTEGER NOT NULL)")
-        } else {
-            error("Unsupported offload journal migration $old to $new")
+            version = 2
+        }
+        if (version == 2) {
+            // Non-destructive v2 -> v3 migration: include destination folder & mirror preference in the primary key.
+            db.execSQL(
+                """CREATE TABLE transfers_v3(
+                    account TEXT NOT NULL,
+                    path TEXT NOT NULL,
+                    bytes INTEGER NOT NULL,
+                    modified INTEGER NOT NULL,
+                    sha TEXT NOT NULL,
+                    remote TEXT NOT NULL,
+                    session TEXT NOT NULL,
+                    verified INTEGER NOT NULL,
+                    removed INTEGER NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'PAUSED',
+                    bytes_uploaded INTEGER NOT NULL DEFAULT 0,
+                    last_error TEXT NOT NULL DEFAULT '',
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    updated_at INTEGER NOT NULL DEFAULT 0,
+                    account_email TEXT NOT NULL DEFAULT '',
+                    dest_folder_id TEXT NOT NULL DEFAULT '',
+                    dest_folder_name TEXT NOT NULL DEFAULT '',
+                    mirror_folders INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY(account,path,bytes,modified,sha,dest_folder_id,mirror_folders)
+                )"""
+            )
+            db.execSQL(
+                """INSERT INTO transfers_v3(
+                    account,path,bytes,modified,sha,remote,session,verified,removed,
+                    status,bytes_uploaded,last_error,attempts,updated_at,account_email,
+                    dest_folder_id,dest_folder_name,mirror_folders
+                )
+                SELECT
+                    account,path,bytes,modified,sha,remote,session,verified,removed,
+                    status,bytes_uploaded,last_error,attempts,updated_at,account_email,
+                    '', '', 0
+                FROM transfers"""
+            )
+            db.execSQL("DROP TABLE transfers")
+            db.execSQL("ALTER TABLE transfers_v3 RENAME TO transfers")
+            db.execSQL("CREATE INDEX IF NOT EXISTS transfers_account_state ON transfers(account,removed,verified,updated_at DESC)")
+            db.execSQL("CREATE TABLE IF NOT EXISTS accounts(id TEXT PRIMARY KEY,email TEXT NOT NULL,updated_at INTEGER NOT NULL)")
         }
     }
 
@@ -112,7 +179,10 @@ class OffloadJournal(
             lastError = c.getString(11).orEmpty(),
             attempts = c.getInt(12),
             updatedAt = c.getLong(13),
-            accountEmail = c.getString(14).orEmpty()
+            accountEmail = c.getString(14).orEmpty(),
+            destFolderId = c.getString(15).orEmpty(),
+            destFolderName = c.getString(16).orEmpty(),
+            mirrorFolders = c.getInt(17) != 0
         )
     }
 
@@ -142,11 +212,14 @@ class OffloadJournal(
             put("attempts", e.attempts)
             put("updated_at", if (e.updatedAt > 0L) e.updatedAt else System.currentTimeMillis())
             put("account_email", e.accountEmail)
+            put("dest_folder_id", e.destFolderId.trim())
+            put("dest_folder_name", e.destFolderName.trim())
+            put("mirror_folders", if (e.mirrorFolders) 1 else 0)
         }
     }
 
     private val selectColumns =
-        "account,path,bytes,modified,sha,remote,session,verified,removed,status,bytes_uploaded,last_error,attempts,updated_at,account_email"
+        "account,path,bytes,modified,sha,remote,session,verified,removed,status,bytes_uploaded,last_error,attempts,updated_at,account_email,dest_folder_id,dest_folder_name,mirror_folders"
 
     private val defaultOrder =
         "removed ASC, verified ASC, CASE status WHEN 'UPLOADING' THEN 0 WHEN 'QUEUED' THEN 1 WHEN 'PAUSED' THEN 2 WHEN 'FAILED' THEN 3 WHEN 'VERIFIED' THEN 4 ELSE 5 END ASC, updated_at DESC, bytes DESC"
@@ -180,20 +253,46 @@ class OffloadJournal(
     fun reconcileInterrupted(): Int {
         val values = ContentValues().apply {
             put("status", Status.PAUSED.name)
-            put("last_error", "Interrupted before completion; resume to continue")
+            put("last_error", "Paused when app closed; resume to continue")
             put("updated_at", System.currentTimeMillis())
         }
         return writableDatabase.update("transfers", values, "status='UPLOADING' AND verified=0 AND removed=0", null)
     }
 
-    fun find(account: String, item: Recovery.Item, sha: String): Entry? = readableDatabase.rawQuery(
-        "SELECT $selectColumns FROM transfers WHERE account=? AND path=? AND bytes=? AND modified=? AND sha=?",
-        arrayOf(account, item.path, item.bytes.toString(), item.modified.toString(), sha)
+    fun find(
+        account: String,
+        item: Recovery.Item,
+        sha: String,
+        destFolderId: String = "",
+        mirrorFolders: Boolean = false
+    ): Entry? = readableDatabase.rawQuery(
+        "SELECT $selectColumns FROM transfers WHERE account=? AND path=? AND bytes=? AND modified=? AND sha=? AND dest_folder_id=? AND mirror_folders=?",
+        arrayOf(
+            account,
+            item.path,
+            item.bytes.toString(),
+            item.modified.toString(),
+            sha,
+            destFolderId.trim(),
+            if (mirrorFolders) "1" else "0"
+        )
     ).use { if (it.moveToFirst()) read(it) else null }
 
-    fun findByFile(account: String, item: Recovery.Item): Entry? = readableDatabase.rawQuery(
-        "SELECT $selectColumns FROM transfers WHERE account=? AND path=? AND bytes=? AND modified=? ORDER BY removed ASC, verified DESC, CASE WHEN sha!='' THEN 0 ELSE 1 END ASC, updated_at DESC LIMIT 1",
-        arrayOf(account, item.path, item.bytes.toString(), item.modified.toString())
+    fun findByFile(
+        account: String,
+        item: Recovery.Item,
+        destFolderId: String = "",
+        mirrorFolders: Boolean = false
+    ): Entry? = readableDatabase.rawQuery(
+        "SELECT $selectColumns FROM transfers WHERE account=? AND path=? AND bytes=? AND modified=? AND dest_folder_id=? AND mirror_folders=? ORDER BY removed ASC, verified DESC, CASE WHEN sha!='' THEN 0 ELSE 1 END ASC, updated_at DESC LIMIT 1",
+        arrayOf(
+            account,
+            item.path,
+            item.bytes.toString(),
+            item.modified.toString(),
+            destFolderId.trim(),
+            if (mirrorFolders) "1" else "0"
+        )
     ).use { if (it.moveToFirst()) read(it) else null }
 
     fun receipts(account: String): List<Entry> = readableDatabase.rawQuery(
@@ -207,10 +306,32 @@ class OffloadJournal(
     ).use { c -> buildList { while (c.moveToNext()) add(read(c)) } }
 
     /** Persist the full batch before uploading starts so interrupted or failed batches survive restarts. */
-    fun enqueueBatch(account: DriveOffload.Account, items: List<Recovery.Item>): List<Entry> {
+    fun enqueueBatch(
+        account: DriveOffload.Account,
+        items: List<Recovery.Item>,
+        destFolderId: String = "",
+        destFolderName: String = "",
+        mirrorFolders: Boolean = false
+    ): List<Entry> = enqueueTargets(
+        account = account,
+        targets = items.map {
+            DriveOffload.TransferTarget(
+                item = it,
+                destinationFolderId = destFolderId,
+                destinationFolderName = destFolderName,
+                mirrorFolders = mirrorFolders
+            )
+        }
+    )
+
+    /** Persist heterogeneous transfer targets so each item retains its own destination and mirror preference. */
+    fun enqueueTargets(
+        account: DriveOffload.Account,
+        targets: List<DriveOffload.TransferTarget>
+    ): List<Entry> {
         val db = writableDatabase
         val now = System.currentTimeMillis()
-        val result = ArrayList<Entry>(items.size)
+        val result = ArrayList<Entry>(targets.size)
         db.beginTransactionNonExclusive()
         try {
             val accValues = ContentValues().apply {
@@ -219,19 +340,29 @@ class OffloadJournal(
                 put("updated_at", now)
             }
             db.insertWithOnConflict("accounts", null, accValues, SQLiteDatabase.CONFLICT_REPLACE)
-            for (item in items) {
+            for (target in targets) {
+                val item = target.item
+                val normDestId = target.destinationFolderId.trim()
+                val normDestName = target.destinationFolderName.trim()
+                val mirrorInt = if (target.mirrorFolders) "1" else "0"
                 val existing = db.rawQuery(
-                    "SELECT $selectColumns FROM transfers WHERE account=? AND path=? AND bytes=? AND modified=? ORDER BY removed ASC, verified DESC, CASE WHEN sha!='' THEN 0 ELSE 1 END ASC, updated_at DESC LIMIT 1",
-                    arrayOf(account.id, item.path, item.bytes.toString(), item.modified.toString())
+                    "SELECT $selectColumns FROM transfers WHERE account=? AND path=? AND bytes=? AND modified=? AND dest_folder_id=? AND mirror_folders=? ORDER BY removed ASC, verified DESC, CASE WHEN sha!='' THEN 0 ELSE 1 END ASC, updated_at DESC LIMIT 1",
+                    arrayOf(account.id, item.path, item.bytes.toString(), item.modified.toString(), normDestId, mirrorInt)
                 ).use { if (it.moveToFirst()) read(it) else null }
+                val effectiveDestName = normDestName.ifEmpty { existing?.destFolderName.orEmpty() }
                 val next = when {
                     existing != null && existing.verified && !existing.removed ->
-                        existing.copy(accountEmail = account.email, updatedAt = now)
+                        existing.copy(
+                            accountEmail = account.email,
+                            destFolderName = effectiveDestName,
+                            updatedAt = now
+                        )
                     existing != null && !existing.removed ->
                         existing.copy(
                             status = Status.QUEUED,
                             lastError = "",
                             accountEmail = account.email,
+                            destFolderName = effectiveDestName,
                             updatedAt = now
                         )
                     else -> Entry(
@@ -249,7 +380,10 @@ class OffloadJournal(
                         lastError = "",
                         attempts = 0,
                         updatedAt = now,
-                        accountEmail = account.email
+                        accountEmail = account.email,
+                        destFolderId = normDestId,
+                        destFolderName = effectiveDestName,
+                        mirrorFolders = target.mirrorFolders
                     )
                 }
                 check(db.insertWithOnConflict("transfers", null, valuesOf(next), SQLiteDatabase.CONFLICT_REPLACE) != -1L) {
@@ -264,7 +398,7 @@ class OffloadJournal(
         return result
     }
 
-    /** Atomically replace a pre-hash QUEUED placeholder row with its resolved SHA-256 entry. */
+    /** Atomically replace a pre-hash QUEUED placeholder row with its resolved SHA-256 entry for the same destination identity. */
     fun promoteWithSha(resolved: Entry) {
         val db = writableDatabase
         db.beginTransactionNonExclusive()
@@ -272,8 +406,15 @@ class OffloadJournal(
             if (resolved.sha.isNotEmpty()) {
                 db.delete(
                     "transfers",
-                    "account=? AND path=? AND bytes=? AND modified=? AND sha=''",
-                    arrayOf(resolved.account, resolved.path, resolved.bytes.toString(), resolved.modified.toString())
+                    "account=? AND path=? AND bytes=? AND modified=? AND sha='' AND dest_folder_id=? AND mirror_folders=?",
+                    arrayOf(
+                        resolved.account,
+                        resolved.path,
+                        resolved.bytes.toString(),
+                        resolved.modified.toString(),
+                        resolved.destFolderId.trim(),
+                        if (resolved.mirrorFolders) "1" else "0"
+                    )
                 )
             }
             check(db.insertWithOnConflict("transfers", null, valuesOf(resolved), SQLiteDatabase.CONFLICT_REPLACE) != -1L) {
@@ -296,8 +437,16 @@ class OffloadJournal(
         if (entry.verified && !entry.removed) return false
         return writableDatabase.delete(
             "transfers",
-            "account=? AND path=? AND bytes=? AND modified=? AND sha=? AND verified=0",
-            arrayOf(entry.account, entry.path, entry.bytes.toString(), entry.modified.toString(), entry.sha)
+            "account=? AND path=? AND bytes=? AND modified=? AND sha=? AND dest_folder_id=? AND mirror_folders=? AND verified=0",
+            arrayOf(
+                entry.account,
+                entry.path,
+                entry.bytes.toString(),
+                entry.modified.toString(),
+                entry.sha,
+                entry.destFolderId.trim(),
+                if (entry.mirrorFolders) "1" else "0"
+            )
         ) > 0
     }
 
