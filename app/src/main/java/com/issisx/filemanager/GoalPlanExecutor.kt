@@ -110,7 +110,7 @@ object GoalPlanExecutor {
                 try {
                     if (intent.namedSubjects.isNotEmpty()) {
                         val excerpt = store.getIntelForItems(listOf(expected))[expected.path]?.excerpt.orEmpty()
-                        require(GoalPlanner.matchesNamedSubject(intent, expected.path + "\n" + excerpt)) {
+                        require(GoalPlanner.matchesNamedSubject(intent, expected.path, excerpt)) {
                             "File does not match the requested project. Rebuild this plan."
                         }
                     }

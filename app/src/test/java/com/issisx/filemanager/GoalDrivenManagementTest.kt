@@ -142,6 +142,38 @@ class GoalDrivenManagementTest {
     }
 
     @Test
+    fun quotedDestinationsAndCategoryListsPreserveRequestedSubjects() {
+        val tax = writeFile("Download/tax_statement.txt", "annual tax statement")
+        val invoice = writeFile("Documents/invoice.txt", "client invoice")
+        val receipt = writeFile("Notes/receipt.txt", "office receipt")
+        val unrelated = writeFile("Download/unrelated.txt", "a personal note")
+        val named = writeFile("Download/Backup Copies/source.kt", "project source")
+        val snap = Recovery.scan(rootDir)
+
+        val quoted = """Organize tax documents into "Documents/Taxes 2026" """
+        val plan = GoalPlanner.buildLocalPlan(quoted, "", rootDir, snap, null, store, Haiku.ClaudeModel.HAIKU)
+        assertTrue(GoalPlanner.parseIntent(quoted).namedSubjects.isEmpty())
+        assertEquals(setOf(tax.path), plan.actions.map { it.sourcePath }.toSet())
+        assertEquals("Documents/Taxes 2026", plan.actions.single().targetDir)
+        assertEquals(GoalPlanStore.ActionType.MOVE, plan.actions.single().actionType)
+        val batch = GoalPlanner.prepareNextAiBatch(plan.id, rootDir, snap, null, store, Haiku.ClaudeModel.SONNET, batchSize = 1)
+        assertEquals(tax.path, batch.batchItems.single().path)
+
+        val list = GoalPlanner.buildLocalPlan("Organize tax, invoice, and receipt documents across folders",
+            "", rootDir, snap, null, store, Haiku.ClaudeModel.HAIKU)
+        assertEquals(setOf(tax.path, invoice.path, receipt.path), list.actions.map { it.sourcePath }.toSet())
+        assertFalse(list.actions.any { it.sourcePath == unrelated.path })
+
+        val namedGoal = """Organize "Backup Copies" into "Documents/Project Archive" """
+        val namedPlan = GoalPlanner.buildLocalPlan(namedGoal, "", rootDir, snap, null, store, Haiku.ClaudeModel.HAIKU)
+        assertEquals(listOf("Backup Copies"), GoalPlanner.parseIntent(namedGoal).namedSubjects)
+        assertEquals(listOf(named.path), namedPlan.actions.map { it.sourcePath })
+        assertEquals(GoalPlanStore.ActionType.MOVE, namedPlan.actions.single().actionType)
+        assertEquals("Documents/Project Archive", namedPlan.actions.single().targetDir)
+        assertFalse(GoalPlanner.matchesNamedSubject(GoalPlanner.parseIntent(namedGoal), "Backup", "Copies"))
+    }
+
+    @Test
     fun namedProjectRemovalNeverBecomesGlobalCleanup() {
         val source = writeFile("Download/Financial-Watchdog/src/main.kt", "unique project source")
         val archive = writeFile("Documents/FinancialWatchdog.zip", "project backup")
