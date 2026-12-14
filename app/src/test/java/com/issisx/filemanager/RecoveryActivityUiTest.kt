@@ -80,6 +80,8 @@ class RecoveryActivityUiTest {
         ctx.deleteDatabase("drive_offload.db")
         ctx.deleteDatabase("file_catalog.db")
         ctx.deleteDatabase("intelligence.db")
+        ctx.deleteDatabase("goal_intelligence.db")
+        ctx.getSharedPreferences("anthropic_key", Context.MODE_PRIVATE).edit().clear().apply()
         if (::tempStorageRoot.isInitialized) {
             tempStorageRoot.listFiles()?.forEach { it.deleteRecursively() }
         }
@@ -863,6 +865,340 @@ class RecoveryActivityUiTest {
                 assertTrue("Local original file must remain untouched", File(tempStorageRoot, "Documents/alpha_small.txt").exists())
             } finally {
                 serviceJournal.close()
+                svcController.destroy()
+            }
+        } finally {
+            journal.close()
+            controller.get().deleteDatabase(dbName)
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun settingsExposesSelectableClaudeModelsWithHaikuDefaultAndCostGuidance() {
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
+        try {
+            val activity = controller.get()
+            val decor = activity.window.decorView
+            waitForText(activity, decor, 720, 1600) { it.contains("Settings") }
+
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Settings" }.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+
+            val dialog = ShadowAlertDialog.getLatestAlertDialog()
+            assertNotNull("Settings dialog should open", dialog)
+            val dlgRoot = dialog!!.window!!.decorView
+            measureAndLayout(dlgRoot, 700, 1600)
+
+            val texts = visibleTexts(dlgRoot)
+            assertTrue("Haiku economical chip visible: $texts", texts.contains("Haiku · 1×"))
+            assertTrue("Sonnet chip visible: $texts", texts.contains("Sonnet · 20×"))
+            assertTrue("Opus chip visible: $texts", texts.contains("Opus · 40×"))
+            assertTrue("Local-first $0 guidance visible: $texts", texts.any { it.contains("$0") })
+            assertEquals(Haiku.ClaudeModel.HAIKU, ApiKeyStore(activity).selectedModel())
+
+            // Switch to Sonnet and verify persistence + live cost guidance update
+            collectViews(dlgRoot).filterIsInstance<Button>().first { it.text == "Sonnet · 20×" }.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            measureAndLayout(dlgRoot, 700, 1600)
+            assertEquals(Haiku.ClaudeModel.SONNET, ApiKeyStore(activity).selectedModel())
+            val updatedTexts = visibleTexts(dlgRoot)
+            assertTrue("Sonnet cost guidance updated: $updatedTexts", updatedTexts.any { it.contains("~20× Haiku") })
+
+            // Switch to Opus and verify persistence
+            collectViews(dlgRoot).filterIsInstance<Button>().first { it.text == "Opus · 40×" }.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            assertEquals(Haiku.ClaudeModel.OPUS, ApiKeyStore(activity).selectedModel())
+            dialog.dismiss()
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun goalPlannerBuildsEditableLocalPlanAppliesSafelyAndPersistsAcrossRestart() {
+        File(tempStorageRoot, "Download/tax_w2_2026.txt").apply {
+            parentFile?.mkdirs()
+            writeText("IRS W2 Wage and Tax Statement 2026")
+        }
+        File(tempStorageRoot, "Pictures/tax_receipt_2026.txt").apply {
+            parentFile?.mkdirs()
+            writeText("Tax deductible business expense receipt 2026")
+        }
+
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
+        try {
+            val activity = controller.get()
+            val decor = activity.window.decorView
+            waitForText(activity, decor, 720, 1600) { it.contains("Goal planner") }
+
+            // Open Goal planner from Storage screen
+            val gpLabel = collectViews(decor).filterIsInstance<TextView>().first { it.text == "Goal planner" }
+            var rowView: View? = gpLabel
+            while (rowView != null && !rowView.isClickable) rowView = rowView.parent as? View
+            assertNotNull("Goal planner row must be clickable", rowView)
+            rowView!!.performClick()
+
+            val composerTexts = waitForText(activity, decor, 720, 1600) { it.contains("Build local plan ($0)") }
+            assertTrue("Local-first $0 CTA visible: $composerTexts", composerTexts.contains("Build local plan ($0)"))
+            assertTrue("Model selector visible in Goal planner: $composerTexts", composerTexts.contains("Haiku · 1×"))
+
+            // Enter natural-language goal and run local-first analysis ($0)
+            val goalField = collectViews(decor).filterIsInstance<EditText>().first { it.contentDescription == "File management goal" }
+            goalField.setText("Gather tax documents across folders into Documents/Taxes 2026")
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Build local plan ($0)" }.performClick()
+
+            val planTexts = waitForText(activity, decor, 720, 1600) { texts ->
+                texts.contains("tax_w2_2026.txt") && texts.contains("tax_receipt_2026.txt") && texts.any { it.startsWith("Review & apply") }
+            }
+            assertTrue("Cross-folder W2 shown: $planTexts", planTexts.contains("tax_w2_2026.txt"))
+            assertTrue("Cross-folder receipt shown: $planTexts", planTexts.contains("tax_receipt_2026.txt"))
+            assertTrue("Target folder shown: $planTexts", planTexts.any { it.contains("Documents/Taxes 2026") })
+            assertTrue("Evidence shown: $planTexts", planTexts.any { it.startsWith("Why:") })
+            assertTrue("Uncertainty shown: $planTexts", planTexts.any { it.startsWith("Note:") })
+
+            // Edit the first action's destination folder inline and verify it updates
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Edit action" }.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            val editDlg = ShadowAlertDialog.getLatestAlertDialog()
+            assertNotNull("Edit action dialog should open", editDlg)
+            val destField = collectViews(editDlg!!.window!!.decorView).filterIsInstance<EditText>().first { it.visibility == View.VISIBLE }
+            destField.setText("Documents/Taxes 2026/Edited")
+            editDlg.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+            val editedTexts = waitForText(activity, decor, 720, 1600) { texts ->
+                texts.any { it.contains("Documents/Taxes 2026/Edited") }
+            }
+            assertTrue("Edited target folder reflected in plan: $editedTexts", editedTexts.any { it.contains("Documents/Taxes 2026/Edited") })
+
+            // Tap Review & apply -> confirm dialog -> verify files move safely on disk
+            collectViews(decor).filterIsInstance<Button>().first { it.text.startsWith("Review & apply") }.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            val confirmDlg = ShadowAlertDialog.getLatestAlertDialog()
+            assertNotNull("Approval confirmation dialog must appear before executing", confirmDlg)
+            confirmDlg!!.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+
+            val completedTexts = waitForText(activity, decor, 720, 1600) { texts ->
+                texts.any { it.contains("Plan completed") || it.contains("Completed") }
+            }
+            assertTrue("Completed state shown after execution: $completedTexts", completedTexts.any { it.contains("Completed") })
+            assertTrue(
+                "Both tax files moved safely to their approved destinations",
+                (File(tempStorageRoot, "Documents/Taxes 2026/Edited/tax_w2_2026.txt").isFile || File(tempStorageRoot, "Documents/Taxes 2026/tax_w2_2026.txt").isFile) &&
+                    (File(tempStorageRoot, "Documents/Taxes 2026/Edited/tax_receipt_2026.txt").isFile || File(tempStorageRoot, "Documents/Taxes 2026/tax_receipt_2026.txt").isFile)
+            )
+            assertFalse("Original W2 moved away from Download", File(tempStorageRoot, "Download/tax_w2_2026.txt").exists())
+
+            // Simulate restart via savedInstanceState & new Activity -> completed plan persists!
+            val savedBundle = android.os.Bundle()
+            controller.saveInstanceState(savedBundle).pause().stop().destroy()
+
+            val restarted = Robolectric.buildActivity(RecoveryActivity::class.java).create(savedBundle).also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
+            try {
+                val rAct = restarted.get()
+                val rDecor = rAct.window.decorView
+                val rTexts = waitForText(rAct, rDecor, 720, 1600) { texts ->
+                    texts.any { it.contains("Gather tax documents") } && texts.any { it.contains("Completed") }
+                }
+                assertTrue("Persisted goal plan restored across restart: $rTexts", rTexts.any { it.contains("Gather tax documents") })
+                assertTrue("Persisted Completed status restored across restart: $rTexts", rTexts.any { it.contains("Completed") })
+            } finally {
+                restarted.pause().stop().destroy()
+            }
+        } catch (t: Throwable) {
+            runCatching { controller.pause().stop().destroy() }
+            throw t
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun goalPlanDriveHandoffStaysPendingUntilServiceCommitsQueue() {
+        val clip = File(tempStorageRoot, "DCIM/archive_clip.mp4").apply {
+            parentFile?.mkdirs()
+            writeBytes(ByteArray(2048) { it.toByte() })
+        }
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val planId = "ui-drive-handoff-plan"
+        val preStore = GoalPlanStore(ctx)
+        preStore.savePlan(
+            GoalPlanStore.PlanRecord(
+                id = planId,
+                goalText = "Archive clip to Google Drive",
+                scopeFolder = "",
+                modelId = Haiku.ClaudeModel.HAIKU.id,
+                usedAi = false,
+                status = GoalPlanStore.PlanStatus.READY,
+                totalCatalogFiles = 1,
+                candidateFiles = 1,
+                analyzedFiles = 1,
+                indexedFiles = 0,
+                reusedIntelFiles = 0,
+                batchCount = 1,
+                batchesCompleted = 0,
+                coverageSummary = "1 file",
+                aiSummary = "Archive to Drive",
+                aiUsageSummary = "Local ($0)",
+                actions = listOf(
+                    GoalPlanStore.PlanAction(
+                        id = "act-drive-1",
+                        planId = planId,
+                        ordinal = 0,
+                        title = "Archive clip",
+                        actionType = GoalPlanStore.ActionType.OFFLOAD_DRIVE,
+                        targetDir = "Media Archive",
+                        newName = "",
+                        topic = "Media",
+                        projectTag = "media",
+                        sourcePath = "DCIM/archive_clip.mp4",
+                        sourceBytes = clip.length(),
+                        sourceModified = clip.lastModified(),
+                        evidence = "Large video candidate",
+                        uncertainty = "Local copy kept until verified",
+                        confidence = GoalPlanStore.Confidence.MEDIUM,
+                        sourceBatch = 0,
+                        included = true
+                    )
+                )
+            )
+        )
+        preStore.close()
+
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
+        val dbName = "goal-drive-ui-${UUID.randomUUID()}.db"
+        val journal = OffloadJournal(controller.get(), dbName)
+        try {
+            val activity = controller.get()
+            val transport = DriveOffloadTest.LocalDriveTransport()
+            transport.seedFolder("Media Vault", null)
+            DriveTransferService.clientFactory = { req, serviceJournal ->
+                DriveOffload(
+                    initialToken = req.token,
+                    journal = serviceJournal,
+                    tokenRefresher = req.tokenRefresher,
+                    transport = transport,
+                    storageAllowed = { true },
+                    sleepMillis = {}
+                )
+            }
+
+            activity.driveAuthOverrideForTest = { deliver -> deliver(transport.validToken) }
+            activity.driveClientFactoryForTest = { token ->
+                DriveOffload(
+                    initialToken = token,
+                    journal = journal,
+                    transport = transport,
+                    storageAllowed = { true },
+                    sleepMillis = {}
+                )
+            }
+
+            val decor = activity.window.decorView
+            waitForText(activity, decor, 720, 1600) { it.contains("Goal planner") }
+
+            // Open Goal planner -> Open saved plan
+            val gpLabel = collectViews(decor).filterIsInstance<TextView>().first { it.text == "Goal planner" }
+            var rowView: View? = gpLabel
+            while (rowView != null && !rowView.isClickable) rowView = rowView.parent as? View
+            rowView!!.performClick()
+            waitForText(activity, decor, 720, 1600) { it.contains("Open plan") }
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Open plan" }.performClick()
+            waitForText(activity, decor, 720, 1600) { it.any { t -> t.startsWith("Review & apply") } }
+
+            // Attempt 1: Confirm apply -> Drive destination browser opens -> user CANCELS!
+            collectViews(decor).filterIsInstance<Button>().first { it.text.startsWith("Review & apply") }.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            val confirmDlg1 = ShadowAlertDialog.getLatestAlertDialog()!!
+            confirmDlg1.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+
+            var driveDlg1: AlertDialog? = null
+            val deadline1 = System.currentTimeMillis() + 5_000L
+            while (System.currentTimeMillis() < deadline1) {
+                Shadows.shadowOf(activity.mainLooper).idle()
+                val latest = ShadowAlertDialog.getLatestAlertDialog()
+                if (latest != null && latest != confirmDlg1 && latest.isShowing && visibleTexts(latest.window!!.decorView).contains("Media Vault")) {
+                    driveDlg1 = latest
+                    break
+                }
+                Thread.sleep(25)
+            }
+            assertNotNull("Drive folder browser should open for Drive offload action", driveDlg1)
+            driveDlg1!!.getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+
+            // Action MUST still be PENDING (retryable) after cancelling Drive destination selection!
+            val checkStore1 = GoalPlanStore(ctx)
+            try {
+                val afterCancel = checkStore1.getPlan(planId)!!
+                assertEquals(
+                    "Cancelled Drive picker must leave action PENDING, not QUEUED_DRIVE",
+                    GoalPlanStore.ExecStatus.PENDING,
+                    afterCancel.actions.first().execStatus
+                )
+                assertTrue("Action must remain actionable for retry", afterCancel.actions.first().isActionable)
+            } finally {
+                checkStore1.close()
+            }
+
+            // Attempt 2: Retry apply -> Drive browser opens -> user confirms Upload now!
+            waitForText(activity, decor, 720, 1600) { it.any { t -> t.startsWith("Review & apply") || t.startsWith("Resume remaining") } }
+            collectViews(decor).filterIsInstance<Button>().first {
+                it.text.startsWith("Review & apply") || it.text.startsWith("Resume remaining")
+            }.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            val confirmDlg2 = ShadowAlertDialog.getLatestAlertDialog()!!
+            confirmDlg2.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+
+            var driveDlg2: AlertDialog? = null
+            val deadline2 = System.currentTimeMillis() + 5_000L
+            while (System.currentTimeMillis() < deadline2) {
+                Shadows.shadowOf(activity.mainLooper).idle()
+                val latest = ShadowAlertDialog.getLatestAlertDialog()
+                if (latest != null && latest != confirmDlg2 && latest.isShowing && visibleTexts(latest.window!!.decorView).contains("Media Vault")) {
+                    driveDlg2 = latest
+                    break
+                }
+                Thread.sleep(25)
+            }
+            assertNotNull("Drive folder browser should open on retry", driveDlg2)
+            driveDlg2!!.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+
+            // Android accepted an in-memory service request, but no journal write has happened yet.
+            GoalPlanStore(ctx).use { checkStore ->
+                val beforeQueue = checkStore.getPlan(planId)!!
+                assertEquals(GoalPlanStore.ExecStatus.PENDING, beforeQueue.actions.first().execStatus)
+                assertTrue(beforeQueue.actions.first().isActionable)
+            }
+            OffloadJournal(ctx).use { serviceJournal ->
+                assertFalse(serviceJournal.allReceipts().any { it.path == "DCIM/archive_clip.mp4" })
+            }
+
+            val startIntent = Shadows.shadowOf(activity.application).nextStartedService
+            assertNotNull("Expected DriveTransferService start intent", startIntent)
+            val svcController = Robolectric.buildService(DriveTransferService::class.java, startIntent)
+                .create()
+                .startCommand(0, 1)
+            try {
+                val runDeadline = System.currentTimeMillis() + 10_000L
+                while (DriveTransferService.isRunning() && System.currentTimeMillis() < runDeadline) {
+                    Thread.sleep(20)
+                }
+                assertFalse("Transfer service did not finish", DriveTransferService.isRunning())
+                OffloadJournal(ctx).use { serviceJournal ->
+                    val receipt = serviceJournal.allReceipts().first { it.path == "DCIM/archive_clip.mp4" }
+                    assertEquals(clip.length(), receipt.bytes)
+                    assertEquals(clip.lastModified(), receipt.modified)
+                    assertFalse(receipt.removed)
+                }
+                GoalPlanStore(ctx).use { checkStore ->
+                    val afterQueue = checkStore.getPlan(planId)!!
+                    assertEquals(GoalPlanStore.ExecStatus.QUEUED_DRIVE, afterQueue.actions.first().execStatus)
+                    assertEquals(GoalPlanStore.PlanStatus.COMPLETED, afterQueue.status)
+                }
+                assertTrue("Local original must remain untouched", clip.exists())
+            } finally {
                 svcController.destroy()
             }
         } finally {

@@ -1,0 +1,776 @@
+package com.issisx.filemanager
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.io.File
+import java.nio.file.Files
+import java.util.UUID
+
+/**
+ * End-to-end regression tests for goal-driven file management:
+ * - Selectable Claude Haiku (default), Sonnet, and Opus models with cost transparency
+ * - Local-first cross-directory discovery & duplicate detection at $0
+ * - Reusable file intelligence persistence & automatic invalidation on file mutation
+ * - Multi-batch Claude analysis & cross-batch consolidation + strict safety validation
+ * - Safe plan execution (move, rename, delete, Drive handoff) & restart recovery
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class GoalDrivenManagementTest {
+
+    private lateinit var context: Context
+    private lateinit var rootDir: File
+    private lateinit var dbName: String
+    private lateinit var store: GoalPlanStore
+
+    @Before
+    fun setUp() {
+        context = ApplicationProvider.getApplicationContext()
+        rootDir = Files.createTempDirectory("goal-mgr-test-").toFile().canonicalFile
+        dbName = "goal-test-${UUID.randomUUID()}.db"
+        store = GoalPlanStore(context, dbName)
+        context.getSharedPreferences("anthropic_key", Context.MODE_PRIVATE).edit().clear().apply()
+    }
+
+    @After
+    fun tearDown() {
+        store.close()
+        context.deleteDatabase(dbName)
+        rootDir.deleteRecursively()
+        context.getSharedPreferences("anthropic_key", Context.MODE_PRIVATE).edit().clear().apply()
+    }
+
+    private fun writeFile(relPath: String, content: String): Recovery.Item {
+        val f = File(rootDir, relPath)
+        f.parentFile?.mkdirs()
+        f.writeText(content)
+        return Recovery.Item(f, relPath, f.length(), f.lastModified())
+    }
+
+    private fun fakeClaudeEnvelope(summary: String, proposals: List<JSONObject>, inTok: Int = 600, outTok: Int = 250): String {
+        val inner = JSONObject()
+            .put("summary", summary)
+            .put("proposals", JSONArray(proposals))
+            .toString()
+        return JSONObject()
+            .put("stop_reason", "end_turn")
+            .put("content", JSONArray().put(JSONObject().put("type", "text").put("text", inner)))
+            .put("usage", JSONObject().put("input_tokens", inTok).put("output_tokens", outTok))
+            .toString()
+    }
+
+    @Test
+    fun claudeModelSelectionDefaultsToHaikuPersistsAndShowsClearCostScaling() {
+        val keys = ApiKeyStore(context)
+        assertEquals(Haiku.ClaudeModel.HAIKU, keys.selectedModel())
+
+        keys.saveModel(Haiku.ClaudeModel.SONNET)
+        assertEquals(Haiku.ClaudeModel.SONNET, ApiKeyStore(context).selectedModel())
+
+        keys.saveModel(Haiku.ClaudeModel.OPUS)
+        assertEquals(Haiku.ClaudeModel.OPUS, ApiKeyStore(context).selectedModel())
+
+        // Clearing API key must preserve the user's selected model preference.
+        keys.clear()
+        assertEquals(Haiku.ClaudeModel.OPUS, ApiKeyStore(context).selectedModel())
+
+        val haikuEst = Haiku.estimateCost(Haiku.ClaudeModel.HAIKU, 12_000, 1_000)
+        val sonnetEst = Haiku.estimateCost(Haiku.ClaudeModel.SONNET, 12_000, 1_000)
+        val opusEst = Haiku.estimateCost(Haiku.ClaudeModel.OPUS, 12_000, 1_000)
+        assertTrue("Haiku should be much cheaper than Sonnet", haikuEst.estimatedUsd < sonnetEst.estimatedUsd)
+        assertTrue("Sonnet should be cheaper than Opus", sonnetEst.estimatedUsd < opusEst.estimatedUsd)
+        assertTrue(haikuEst.summaryLine().contains("Claude Haiku 5.5"))
+        assertTrue(sonnetEst.summaryLine().contains("~20× Haiku"))
+        assertTrue(opusEst.summaryLine().contains("~40× Haiku"))
+
+        val req = Haiku.prepareGoalPlan(
+            goal = "Organize taxes",
+            candidates = listOf(Haiku.Candidate("Download/w2.txt", "W2 form", 100L, 1000L)),
+            model = Haiku.ClaudeModel.SONNET
+        )
+        assertEquals("claude-sonnet-5-5", JSONObject(req.payload).getString("model"))
+    }
+
+    @Test
+    fun localFirstGoalPlanIdentifiesCrossDirectoryFilesAndExactDuplicatesAtZeroCost() {
+        writeFile("Download/tax_w2_2026.txt", "IRS W2 Wage and Tax Statement for 2026")
+        writeFile("Documents/office_receipt_2026.txt", "Tax deductible office supplies receipt 2026")
+        writeFile("Pictures/office_receipt_copy.txt", "Tax deductible office supplies receipt 2026")
+        writeFile("Download/old_app.apk", "fake-apk-binary-payload-for-test")
+
+        val snap = Recovery.scan(rootDir)
+        val plan = GoalPlanner.buildLocalPlan(
+            goalText = "Organize tax documents into Documents/Taxes 2026 and find duplicate copies",
+            scopeFolder = "",
+            storageRoot = rootDir,
+            snapshot = snap,
+            index = null,
+            store = store,
+            selectedModel = Haiku.ClaudeModel.HAIKU
+        )
+
+        assertFalse("Local-first plan must not use Claude API", plan.usedAi)
+        assertTrue("Usage summary should show $0 local processing", plan.aiUsageSummary.contains("$0"))
+        assertTrue("Plan should span multiple directories", plan.distinctDirectories >= 2)
+        assertEquals(4, plan.totalCatalogFiles)
+
+        val moveActions = plan.actions.filter { it.actionType == GoalPlanStore.ActionType.MOVE }
+        assertTrue("Expected MOVE actions to Documents/Taxes 2026", moveActions.any { it.targetDir == "Documents/Taxes 2026" })
+        assertTrue(
+            "Expected tax W2 in Download to be planned for Documents/Taxes 2026",
+            moveActions.any { it.sourcePath == "Download/tax_w2_2026.txt" && it.targetDir == "Documents/Taxes 2026" }
+        )
+        assertTrue("Evidence must be present on every action", plan.actions.all { it.evidence.isNotBlank() })
+        assertTrue("Uncertainty must be present on every action", plan.actions.all { it.uncertainty.isNotBlank() })
+
+        val duplicateDeletes = plan.actions.filter { it.actionType == GoalPlanStore.ActionType.DELETE && it.topic == "Duplicate copies" }
+        assertEquals("Expected 1 exact duplicate deletion candidate", 1, duplicateDeletes.size)
+        assertTrue("Duplicate evidence must cite SHA-256 match", duplicateDeletes.first().evidence.contains("SHA-256"))
+    }
+
+    @Test
+    fun quotedDestinationsAndCategoryListsPreserveRequestedSubjects() {
+        val tax = writeFile("Download/tax_statement.txt", "annual tax statement")
+        val invoice = writeFile("Documents/invoice.txt", "client invoice")
+        val receipt = writeFile("Notes/receipt.txt", "office receipt")
+        val unrelated = writeFile("Download/unrelated.txt", "a personal note")
+        val named = writeFile("Download/Backup Copies/source.kt", "project source")
+        val snap = Recovery.scan(rootDir)
+
+        val quoted = """Organize tax documents into "Documents/Taxes 2026" """
+        val plan = GoalPlanner.buildLocalPlan(quoted, "", rootDir, snap, null, store, Haiku.ClaudeModel.HAIKU)
+        assertTrue(GoalPlanner.parseIntent(quoted).namedSubjects.isEmpty())
+        assertEquals(setOf(tax.path), plan.actions.map { it.sourcePath }.toSet())
+        assertEquals("Documents/Taxes 2026", plan.actions.single().targetDir)
+        assertEquals(GoalPlanStore.ActionType.MOVE, plan.actions.single().actionType)
+        val batch = GoalPlanner.prepareNextAiBatch(plan.id, rootDir, snap, null, store, Haiku.ClaudeModel.SONNET, batchSize = 1)
+        assertEquals(tax.path, batch.batchItems.single().path)
+
+        val list = GoalPlanner.buildLocalPlan("Organize tax, invoice, and receipt documents across folders",
+            "", rootDir, snap, null, store, Haiku.ClaudeModel.HAIKU)
+        assertEquals(setOf(tax.path, invoice.path, receipt.path), list.actions.map { it.sourcePath }.toSet())
+        assertFalse(list.actions.any { it.sourcePath == unrelated.path })
+
+        val namedGoal = """Organize "Backup Copies" into "Documents/Project Archive" """
+        val namedPlan = GoalPlanner.buildLocalPlan(namedGoal, "", rootDir, snap, null, store, Haiku.ClaudeModel.HAIKU)
+        assertEquals(listOf("Backup Copies"), GoalPlanner.parseIntent(namedGoal).namedSubjects)
+        assertEquals(listOf(named.path), namedPlan.actions.map { it.sourcePath })
+        assertEquals(GoalPlanStore.ActionType.MOVE, namedPlan.actions.single().actionType)
+        assertEquals("Documents/Project Archive", namedPlan.actions.single().targetDir)
+        assertFalse(GoalPlanner.matchesNamedSubject(GoalPlanner.parseIntent(namedGoal), "Backup", "Copies"))
+    }
+
+    @Test
+    fun projectScopeAndExclusionsSurviveLocalAiAndSavedPlanExecution() {
+        val source = writeFile("Download/Financial-Watchdog/source.kt", "project source")
+        val backup = writeFile("Download/Financial-Watchdog/backup.zip", "backup archive")
+        val namedFolder = writeFile("Download/Financial-Watchdog/Keep This/notes.txt", "keep notes")
+        val other = writeFile("Download/OtherProject/private.txt", "unrelated private")
+        val snap = Recovery.scan(rootDir)
+        val goals = listOf(
+            """Gather my old "Financial Watchdog" project files and get rid of them. No other projects.""",
+            "Gather my old Financial Watchdog project files and get rid of them. No other projects.",
+            """Delete files from 'Financial Watchdog' except backups without touching "Keep This"."""
+        )
+        for ((idx, goal) in goals.withIndex()) {
+            val model = Haiku.ClaudeModel.entries[idx]
+            val plan = GoalPlanner.buildLocalPlan(goal, "", rootDir, snap, null, store, model)
+            val expected = if (idx == 2) setOf(source.path) else setOf(source.path, backup.path, namedFolder.path)
+            assertEquals(expected, plan.actions.map { it.sourcePath }.toSet())
+            val batch = GoalPlanner.prepareNextAiBatch(plan.id, rootDir, snap, null, store, model)
+            assertEquals(expected, batch.request.candidates.map { it.path }.toSet())
+            assertFalse(batch.request.payload.contains("OtherProject"))
+            if (idx == 2) {
+                assertFalse(batch.request.payload.contains("backup.zip"))
+                assertFalse(batch.request.payload.contains("Keep This/notes.txt"))
+                val action = plan.actions.single()
+                store.updateAction(action.copy(included = true, userEdited = true))
+                for ((n, item) in listOf(backup, namedFolder, other).withIndex()) {
+                    store.updateAction(action.copy(id = "old-outside-$n", ordinal = n + 1,
+                        sourcePath = item.path, sourceBytes = item.bytes, sourceModified = item.modified, included = true))
+                }
+                val result = GoalPlanExecutor.executeApproved(rootDir, plan.id, store)
+                assertEquals(1, result.deleted)
+                assertEquals(3, result.failed)
+                assertFalse(source.file.exists())
+                assertTrue(backup.file.exists() && namedFolder.file.exists() && other.file.exists())
+            }
+        }
+    }
+
+    @Test
+    fun namedProjectRemovalNeverBecomesGlobalCleanup() {
+        val source = writeFile("Download/Financial-Watchdog/src/main.kt", "unique project source")
+        val archive = writeFile("Documents/FinancialWatchdog.zip", "project backup")
+        val other = writeFile("Download/HealthPlatform/app.apk", "same binary")
+        val otherCopy = writeFile("Documents/Brave/app.apk", "same binary")
+        val unrelated = writeFile("Download/random_project.txt", "unrelated project")
+        val snap = Recovery.scan(rootDir)
+        val goal = """Gather up my old "financial Watchdog" project files and get rid of them. No other projects."""
+        // Warm unrelated cached categories first.
+        GoalPlanner.buildLocalPlan("Organize project files", "", rootDir, snap, null, store, Haiku.ClaudeModel.HAIKU)
+        for (model in Haiku.ClaudeModel.entries) {
+            val plan = GoalPlanner.buildLocalPlan(goal, "", rootDir, snap, null, store, model)
+            assertEquals(setOf(source.path, archive.path), plan.actions.map { it.sourcePath }.toSet())
+            assertTrue(plan.actions.all { it.actionType == GoalPlanStore.ActionType.DELETE && !it.included })
+            assertFalse(plan.usedAi)
+            val batch = GoalPlanner.prepareNextAiBatch(plan.id, rootDir, snap, null, store, model)
+            assertEquals(setOf(source.path, archive.path), batch.batchItems.map { it.path }.toSet())
+        }
+        val noMatches = GoalPlanner.buildLocalPlan("""Gather "missing project name" and delete it. No other projects.""",
+            "", rootDir, snap, null, store, Haiku.ClaudeModel.HAIKU)
+        assertTrue(noMatches.actions.isEmpty())
+
+        val plan = GoalPlanner.buildLocalPlan(goal, "", rootDir, snap, null, store, Haiku.ClaudeModel.HAIKU)
+        val first = plan.actions.first { it.sourcePath == source.path }
+        store.updateAction(first.copy(included = true, userEdited = true))
+        // Simulate a bad action saved by the previous planner.
+        store.updateAction(first.copy(id = "legacy-unrelated", ordinal = 9, sourcePath = other.path,
+            sourceBytes = other.bytes, sourceModified = other.modified, included = true))
+        val result = GoalPlanExecutor.executeApproved(rootDir, plan.id, store)
+        assertEquals(1, result.deleted)
+        assertEquals(1, result.failed)
+        assertFalse(source.file.exists())
+        assertTrue(archive.file.exists() && other.file.exists() && otherCopy.file.exists() && unrelated.file.exists())
+    }
+
+    @Test
+    fun reusableIntelligencePersistsAcrossGoalsAndInvalidatesWhenFileChanges() {
+        val w2 = writeFile("Download/tax_w2_2026.txt", "IRS W2 2026 income tax statement")
+        val note = writeFile("Notes/quarterly_taxes.txt", "Quarterly estimated tax payment summary")
+
+        val snap1 = Recovery.scan(rootDir)
+        val plan1 = GoalPlanner.buildLocalPlan(
+            goalText = "Organize tax files",
+            scopeFolder = "",
+            storageRoot = rootDir,
+            snapshot = snap1,
+            index = null,
+            store = store,
+            selectedModel = Haiku.ClaudeModel.HAIKU
+        )
+        assertTrue("First plan should persist reusable intelligence", store.intelCount() >= 2)
+        assertEquals(0, plan1.reusedIntelFiles)
+
+        // Second goal reuses stored intelligence for unchanged files.
+        val plan2 = GoalPlanner.buildLocalPlan(
+            goalText = "Review tax documents for archival",
+            scopeFolder = "",
+            storageRoot = rootDir,
+            snapshot = snap1,
+            index = null,
+            store = store,
+            selectedModel = Haiku.ClaudeModel.HAIKU
+        )
+        assertTrue("Second plan should reuse persisted file intelligence", plan2.reusedIntelFiles >= 2)
+
+        // Mutate w2 on disk -> exact (path, bytes, modified) lookup must invalidate stale intel.
+        w2.file.writeText("Completely updated content with different length for invalidation check")
+        w2.file.setLastModified(w2.modified + 10_000L)
+        val updatedW2 = Recovery.Item(w2.file, w2.path, w2.file.length(), w2.file.lastModified())
+
+        val intelMap = store.getIntelForItems(listOf(updatedW2, note))
+        assertNull("Modified file must not match stale intelligence", intelMap[updatedW2.path])
+        assertNotNull("Unchanged file must still hit cached intelligence", intelMap[note.path])
+    }
+
+    @Test
+    fun multiBatchClaudeRefinementConsolidatesBatchesPreservesUserEditsAndBlocksUnsafeTargets() {
+        val f1 = writeFile("Download/q1_invoice.txt", "Client Acme Q1 invoice 2026")
+        val f2 = writeFile("Documents/q2_invoice.txt", "Client Acme Q2 invoice 2026")
+        val f3 = writeFile("Download/q3_invoice.txt", "Client Acme Q3 invoice 2026")
+        val f4 = writeFile("Pictures/q4_invoice.txt", "Client Acme Q4 invoice 2026")
+        val f5 = writeFile("Download/random_notes.txt", "Unrelated scratchpad")
+
+        val snap = Recovery.scan(rootDir)
+        val localPlan = GoalPlanner.buildLocalPlan(
+            goalText = "Consolidate Client Acme invoices into Documents/Acme 2026",
+            scopeFolder = "",
+            storageRoot = rootDir,
+            snapshot = snap,
+            index = null,
+            store = store,
+            selectedModel = Haiku.ClaudeModel.SONNET
+        )
+
+        // User unchecks f1 before AI refinement -> consolidation must preserve user's exclusion.
+        val f1Action = localPlan.actions.first { it.sourcePath == f1.path }
+        store.updateAction(f1Action.copy(included = false))
+
+        val capturedPayloads = ArrayList<String>()
+        val fakeTransport = object : Haiku.Transport {
+            var call = 0
+            override fun post(url: String, apiKey: String, payload: String): Pair<Int, String> {
+                capturedPayloads.add(payload)
+                call++
+                val body = if (call == 1) {
+                    fakeClaudeEnvelope(
+                        summary = "Batch 1 grouped Acme invoices and blocked unsafe path.",
+                        proposals = listOf(
+                            JSONObject()
+                                .put("title", "Client Acme Invoices")
+                                .put("action", "MOVE")
+                                .put("targetDir", "Documents/Acme 2026")
+                                .put("newName", "")
+                                .put("topic", "Client Acme")
+                                .put("projectTag", "acme-2026")
+                                .put("evidence", "Inside-file text references Client Acme invoices.")
+                                .put("uncertainty", "Confirm no accounting tool links original path.")
+                                .put("confidence", "HIGH")
+                                .put("refs", JSONArray(listOf(1, 2))),
+                            JSONObject()
+                                .put("title", "Unsafe target test")
+                                .put("action", "MOVE")
+                                .put("targetDir", "../Android/data/escape")
+                                .put("newName", "")
+                                .put("topic", "Other")
+                                .put("projectTag", "other")
+                                .put("evidence", "Metadata heuristic.")
+                                .put("uncertainty", "Needs manual check.")
+                                .put("confidence", "LOW")
+                                .put("refs", JSONArray(listOf(3)))
+                        )
+                    )
+                } else {
+                    fakeClaudeEnvelope(
+                        summary = "Batch 2 consolidated remaining files into Client Acme.",
+                        proposals = listOf(
+                            JSONObject()
+                                .put("title", "Client Acme Invoices")
+                                .put("action", "MOVE")
+                                .put("targetDir", "Documents/Acme 2026")
+                                .put("newName", "")
+                                .put("topic", "Client Acme")
+                                .put("projectTag", "acme-2026")
+                                .put("evidence", "Inside-file text references Client Acme Q4 invoice.")
+                                .put("uncertainty", "Verify receipt image legibility.")
+                                .put("confidence", "HIGH")
+                                .put("refs", JSONArray(listOf(1))),
+                            JSONObject()
+                                .put("title", "Keep for review")
+                                .put("action", "REVIEW_ONLY")
+                                .put("targetDir", "")
+                                .put("newName", "")
+                                .put("topic", "Scratchpad")
+                                .put("projectTag", "scratch")
+                                .put("evidence", "Unrelated personal note.")
+                                .put("uncertainty", "Not part of Acme goal.")
+                                .put("confidence", "MEDIUM")
+                                .put("refs", JSONArray(listOf(2)))
+                        )
+                    )
+                }
+                return 200 to body
+            }
+        }
+
+        // Batch 1 (3 files)
+        val batch1 = GoalPlanner.prepareNextAiBatch(
+            planId = localPlan.id,
+            storageRoot = rootDir,
+            snapshot = snap,
+            index = null,
+            store = store,
+            model = Haiku.ClaudeModel.SONNET,
+            batchSize = 3
+        )
+        assertEquals(1, batch1.batchIndex)
+        assertEquals(3, batch1.batchItems.size)
+        val resp1 = Haiku.executeGoalPlan(batch1.request, "sk-ant-test", fakeTransport)
+        val afterB1 = GoalPlanner.applyAiBatch(batch1, resp1, store)
+        assertTrue(afterB1.usedAi)
+        assertEquals(1, afterB1.batchesCompleted)
+        // Unsafe ../Android/data target must be sanitized/downgraded to REVIEW_ONLY!
+        val unsafeItem = batch1.batchItems[2]
+        assertEquals(
+            GoalPlanStore.ActionType.REVIEW_ONLY,
+            afterB1.actions.first { it.sourcePath == unsafeItem.path }.actionType
+        )
+        // User's exclusion on f1 must be preserved across batch consolidation!
+        assertFalse(
+            "User-unchecked action must remain excluded after Claude consolidation",
+            afterB1.actions.first { it.sourcePath == f1.path }.included
+        )
+
+        // Batch 2 (remaining 2 files) -> must receive priorBatchTopics from Batch 1!
+        val batch2 = GoalPlanner.prepareNextAiBatch(
+            planId = localPlan.id,
+            storageRoot = rootDir,
+            snapshot = snap,
+            index = null,
+            store = store,
+            model = Haiku.ClaudeModel.SONNET,
+            batchSize = 3
+        )
+        assertEquals(2, batch2.batchIndex)
+        assertEquals(2, batch2.batchItems.size)
+        assertTrue(
+            "Batch 2 prompt must carry priorBatchTopics for cross-batch consolidation",
+            batch2.request.payload.contains("Client Acme")
+        )
+        val resp2 = Haiku.executeGoalPlan(batch2.request, "sk-ant-test", fakeTransport)
+        val consolidated = GoalPlanner.applyAiBatch(batch2, resp2, store)
+
+        assertEquals(2, consolidated.batchesCompleted)
+        assertEquals(5, consolidated.actions.map { it.sourcePath }.toSet().size)
+        assertEquals(Haiku.ClaudeModel.SONNET.id, consolidated.modelId)
+        assertTrue("Persisted intel must record Claude Sonnet model", store.getIntelForItems(listOf(f4))[f4.path]?.modelUsed == Haiku.ClaudeModel.SONNET.id)
+        assertEquals(2, capturedPayloads.size)
+        // Verify f2, f3, f5 all represented
+        assertTrue(consolidated.actions.any { it.sourcePath == f2.path })
+        assertTrue(consolidated.actions.any { it.sourcePath == f3.path })
+        assertTrue(consolidated.actions.any { it.sourcePath == f5.path })
+    }
+
+    @Test
+    fun executorEnforcesSafetyGuaranteesHandlesDriveHandoffAndResumesAcrossRestart() {
+        val moveItem = writeFile("Download/tax_2026.txt", "tax document")
+        val renameItem = writeFile("Documents/IMG_001.txt", "rename target")
+        val deleteItem = writeFile("Download/dup_copy.txt", "duplicate content")
+        val driveItem = writeFile("DCIM/big_clip.mp4", "video-bytes-for-drive")
+        val changedItem = writeFile("Download/edited_after_plan.txt", "original")
+        val collisionItem = writeFile("Download/collision.txt", "source collision")
+        writeFile("Documents/Organized/collision.txt", "existing destination must never be overwritten")
+
+        val planId = "plan-exec-test"
+        val plan = GoalPlanStore.PlanRecord(
+            id = planId,
+            goalText = "Execute mixed actions safely",
+            scopeFolder = "",
+            modelId = Haiku.ClaudeModel.HAIKU.id,
+            usedAi = false,
+            status = GoalPlanStore.PlanStatus.READY,
+            totalCatalogFiles = 6,
+            candidateFiles = 6,
+            analyzedFiles = 6,
+            indexedFiles = 0,
+            reusedIntelFiles = 0,
+            batchCount = 1,
+            batchesCompleted = 0,
+            coverageSummary = "6 files",
+            aiSummary = "Test plan",
+            aiUsageSummary = "Local ($0)",
+            actions = listOf(
+                GoalPlanStore.PlanAction(
+                    id = "a-move", planId = planId, ordinal = 0, title = "Move",
+                    actionType = GoalPlanStore.ActionType.MOVE, targetDir = "Documents/Taxes 2026/Receipts", newName = "",
+                    topic = "Taxes", projectTag = "taxes",
+                    sourcePath = moveItem.path, sourceBytes = moveItem.bytes, sourceModified = moveItem.modified,
+                    evidence = "Content match", uncertainty = "Verify", confidence = GoalPlanStore.Confidence.HIGH, sourceBatch = 0
+                ),
+                GoalPlanStore.PlanAction(
+                    id = "a-rename", planId = planId, ordinal = 1, title = "Rename",
+                    actionType = GoalPlanStore.ActionType.RENAME, targetDir = "", newName = "Receipt_2026.txt",
+                    topic = "Taxes", projectTag = "taxes",
+                    sourcePath = renameItem.path, sourceBytes = renameItem.bytes, sourceModified = renameItem.modified,
+                    evidence = "Clearer name", uncertainty = "Verify", confidence = GoalPlanStore.Confidence.MEDIUM, sourceBatch = 0
+                ),
+                GoalPlanStore.PlanAction(
+                    id = "a-delete", planId = planId, ordinal = 2, title = "Delete duplicate",
+                    actionType = GoalPlanStore.ActionType.DELETE, targetDir = "", newName = "",
+                    topic = "Duplicates", projectTag = "dup",
+                    sourcePath = deleteItem.path, sourceBytes = deleteItem.bytes, sourceModified = deleteItem.modified,
+                    evidence = "SHA-256 match", uncertainty = "Verify", confidence = GoalPlanStore.Confidence.HIGH, sourceBatch = 0
+                ),
+                GoalPlanStore.PlanAction(
+                    id = "a-drive", planId = planId, ordinal = 3, title = "Archive media",
+                    actionType = GoalPlanStore.ActionType.OFFLOAD_DRIVE, targetDir = "Video Archive", newName = "",
+                    topic = "Media", projectTag = "media",
+                    sourcePath = driveItem.path, sourceBytes = driveItem.bytes, sourceModified = driveItem.modified,
+                    evidence = "Large video", uncertainty = "Verify", confidence = GoalPlanStore.Confidence.MEDIUM, sourceBatch = 0
+                ),
+                GoalPlanStore.PlanAction(
+                    id = "a-changed", planId = planId, ordinal = 4, title = "Changed source",
+                    actionType = GoalPlanStore.ActionType.DELETE, targetDir = "", newName = "",
+                    topic = "Changed", projectTag = "chg",
+                    sourcePath = changedItem.path, sourceBytes = changedItem.bytes, sourceModified = changedItem.modified,
+                    evidence = "Heuristic", uncertainty = "Verify", confidence = GoalPlanStore.Confidence.LOW, sourceBatch = 0
+                ),
+                GoalPlanStore.PlanAction(
+                    id = "a-collision", planId = planId, ordinal = 5, title = "No overwrite",
+                    actionType = GoalPlanStore.ActionType.MOVE, targetDir = "Documents/Organized", newName = "",
+                    topic = "Collision", projectTag = "col",
+                    sourcePath = collisionItem.path, sourceBytes = collisionItem.bytes, sourceModified = collisionItem.modified,
+                    evidence = "Heuristic", uncertainty = "Verify", confidence = GoalPlanStore.Confidence.LOW, sourceBatch = 0
+                )
+            )
+        )
+        store.savePlan(plan)
+
+        // Mutate changedItem AFTER planning to verify safety check blocks deleting a changed file!
+        changedItem.file.writeText("user edited this file after planning!")
+        changedItem.file.setLastModified(changedItem.modified + 5_000L)
+
+        val report = GoalPlanExecutor.executeApproved(rootDir, planId, store)
+        assertEquals(1, report.moved)
+        assertEquals(1, report.renamed)
+        assertEquals(1, report.deleted)
+        assertEquals(1, report.pendingDriveHandoff)
+        assertEquals(2, report.failed)
+        assertEquals(GoalPlanStore.PlanStatus.FAILED, report.planStatus)
+
+        assertTrue(File(rootDir, "Documents/Taxes 2026/Receipts/tax_2026.txt").isFile)
+        assertFalse(moveItem.file.exists())
+        assertTrue(File(rootDir, "Documents/Receipt_2026.txt").isFile)
+        assertFalse(renameItem.file.exists())
+        assertFalse(deleteItem.file.exists())
+        // Drive offload MUST keep local file untouched AND stay PENDING until durable DriveTransferService handoff!
+        assertTrue("Drive offload must not delete local copy", driveItem.file.exists())
+        assertEquals(listOf(driveItem.path), report.driveItems.map { it.path })
+        assertEquals(
+            GoalPlanStore.ExecStatus.PENDING,
+            store.getPlan(planId)!!.actions.first { it.id == "a-drive" }.execStatus
+        )
+        val ids = report.driveHandoffs.associate { it.item.path to it.actionId }
+        val stillPending = GoalPlanExecutor.markDriveBatchQueued(planId, ids, emptyList(), store)!!
+        assertEquals(GoalPlanStore.ExecStatus.PENDING, stillPending.actions.first { it.id == "a-drive" }.execStatus)
+        val journalName = "goal-drive-${UUID.randomUUID()}.db"
+        val afterQueued = try {
+            OffloadJournal(context, journalName).use { journal ->
+                val targets = report.driveItems.map {
+                    DriveOffload.TransferTarget(it, "video-folder-id", "Video Archive", false)
+                }
+                val entries = journal.enqueueTargets(DriveOffload.Account("account-id", "owner@example.com"), targets)
+                GoalPlanExecutor.markDriveBatchQueued(planId, ids, entries, store)!!
+            }
+        } finally {
+            context.deleteDatabase(journalName)
+        }
+        val queuedDriveAction = afterQueued.actions.first { it.id == "a-drive" }
+        assertEquals(GoalPlanStore.ExecStatus.QUEUED_DRIVE, queuedDriveAction.execStatus)
+        assertEquals("Video Archive", queuedDriveAction.execResultPath)
+        // Changed file MUST remain untouched!
+        assertTrue("Changed file must never be deleted", changedItem.file.exists())
+        // Existing file at destination MUST NOT be overwritten!
+        assertEquals("existing destination must never be overwritten", File(rootDir, "Documents/Organized/collision.txt").readText())
+        assertTrue("Source collision file must remain untouched", collisionItem.file.exists())
+
+        // Now test restart recovery: simulate interrupted RUNNING state on a new plan, reopen DB, reconcile & resume.
+        val r1 = writeFile("Download/part1.txt", "one")
+        val r2 = writeFile("Download/part2.txt", "two")
+        val r3 = writeFile("Download/part3.txt", "three")
+        val resumePlanId = "plan-resume-test"
+        store.savePlan(
+            GoalPlanStore.PlanRecord(
+                id = resumePlanId,
+                goalText = "Resume across restart",
+                scopeFolder = "",
+                modelId = Haiku.ClaudeModel.HAIKU.id,
+                usedAi = false,
+                status = GoalPlanStore.PlanStatus.RUNNING,
+                totalCatalogFiles = 3,
+                candidateFiles = 3,
+                analyzedFiles = 3,
+                indexedFiles = 0,
+                reusedIntelFiles = 0,
+                batchCount = 1,
+                batchesCompleted = 0,
+                coverageSummary = "3 files",
+                aiSummary = "Resume test",
+                aiUsageSummary = "Local ($0)",
+                actions = listOf(
+                    GoalPlanStore.PlanAction(
+                        id = "r1", planId = resumePlanId, ordinal = 0, title = "Move",
+                        actionType = GoalPlanStore.ActionType.MOVE, targetDir = "Documents/Done", newName = "",
+                        topic = "Done", projectTag = "done",
+                        sourcePath = r1.path, sourceBytes = r1.bytes, sourceModified = r1.modified,
+                        evidence = "Test", uncertainty = "Test", confidence = GoalPlanStore.Confidence.HIGH, sourceBatch = 0,
+                        execStatus = GoalPlanStore.ExecStatus.DONE, execResultPath = "Documents/Done/part1.txt"
+                    ),
+                    GoalPlanStore.PlanAction(
+                        id = "r2", planId = resumePlanId, ordinal = 1, title = "Move",
+                        actionType = GoalPlanStore.ActionType.MOVE, targetDir = "Documents/Done", newName = "",
+                        topic = "Done", projectTag = "done",
+                        sourcePath = r2.path, sourceBytes = r2.bytes, sourceModified = r2.modified,
+                        evidence = "Test", uncertainty = "Test", confidence = GoalPlanStore.Confidence.HIGH, sourceBatch = 0,
+                        execStatus = GoalPlanStore.ExecStatus.RUNNING
+                    ),
+                    GoalPlanStore.PlanAction(
+                        id = "r3", planId = resumePlanId, ordinal = 2, title = "Move",
+                        actionType = GoalPlanStore.ActionType.MOVE, targetDir = "Documents/Done", newName = "",
+                        topic = "Done", projectTag = "done",
+                        sourcePath = r3.path, sourceBytes = r3.bytes, sourceModified = r3.modified,
+                        evidence = "Test", uncertainty = "Test", confidence = GoalPlanStore.Confidence.HIGH, sourceBatch = 0,
+                        execStatus = GoalPlanStore.ExecStatus.PENDING
+                    )
+                )
+            )
+        )
+
+        // Close and reopen store (simulating full app restart)
+        store.close()
+        store = GoalPlanStore(context, dbName)
+        store.reconcileInterrupted()
+
+        val reconciled = store.getPlan(resumePlanId)!!
+        assertEquals(GoalPlanStore.PlanStatus.PAUSED, reconciled.status)
+        assertEquals(GoalPlanStore.ExecStatus.DONE, reconciled.actions[0].execStatus)
+        assertEquals(GoalPlanStore.ExecStatus.PENDING, reconciled.actions[1].execStatus)
+        assertEquals(GoalPlanStore.ExecStatus.PENDING, reconciled.actions[2].execStatus)
+
+        val resumeReport = GoalPlanExecutor.executeApproved(rootDir, resumePlanId, store)
+        assertEquals(1, resumeReport.skippedAlreadyDone)
+        assertEquals(2, resumeReport.moved)
+        assertEquals(0, resumeReport.failed)
+        assertEquals(GoalPlanStore.PlanStatus.COMPLETED, resumeReport.planStatus)
+        assertTrue(File(rootDir, "Documents/Done/part2.txt").isFile)
+        assertTrue(File(rootDir, "Documents/Done/part3.txt").isFile)
+    }
+
+    @Test
+    fun duplicateCleanupReservesKeeperApkAndRefusesDeleteIfKeeperIsMissingOrEdited() {
+        val keeper = writeFile("Documents/app_v1.apk", "identical-apk-binary-bytes-12345")
+        val dup = writeFile("Download/app_v1_copy.apk", "identical-apk-binary-bytes-12345")
+        val unique = writeFile("Download/unrelated.apk", "unique-installer-bytes")
+
+        val snap = Recovery.scan(rootDir)
+        val plan = GoalPlanner.buildLocalPlan(
+            goalText = "Find exact duplicate copies across folders",
+            scopeFolder = "",
+            storageRoot = rootDir,
+            snapshot = snap,
+            index = null,
+            store = store,
+            selectedModel = Haiku.ClaudeModel.HAIKU
+        )
+
+        // Keeper APK must NOT receive a DELETE action even though it is an installation package!
+        val deleteActions = plan.actions.filter { it.actionType == GoalPlanStore.ActionType.DELETE }
+        assertEquals("Only the duplicate copy should be proposed for deletion", 1, deleteActions.size)
+        assertFalse("Unrelated installer must not be proposed for any operation", plan.actions.any { it.sourcePath == unique.path })
+        assertEquals(0, plan.batchCount)
+        val dupAction = deleteActions.first()
+        assertEquals(dup.path, dupAction.sourcePath)
+        assertEquals(keeper.path, dupAction.keepPath)
+        assertTrue("Duplicate keeper SHA-256 must be recorded", dupAction.keepSha256.isNotBlank())
+        assertFalse("Keeper must never be scheduled for deletion", plan.actions.any { it.sourcePath == keeper.path && it.actionType == GoalPlanStore.ActionType.DELETE })
+
+        // Coordinated natural-language clauses must not imply unrelated deletion permission.
+        val phrasedPlan = GoalPlanner.buildLocalPlan(
+            "Find duplicates and remove the extras", "", rootDir, snap, null, store, Haiku.ClaudeModel.HAIKU
+        )
+        assertEquals(listOf(dup.path), phrasedPlan.actions.map { it.sourcePath })
+        assertTrue(phrasedPlan.actions.single().included)
+        val mixedPlan = GoalPlanner.buildLocalPlan(
+            "Find duplicates and organize installers", "", rootDir, snap, null, store, Haiku.ClaudeModel.HAIKU
+        )
+        assertFalse("Only SHA-256-backed duplicate deletions may be preselected",
+            mixedPlan.actions.any { it.actionType == GoalPlanStore.ActionType.DELETE && it.included && it.keepSha256.isBlank() })
+
+        // Case 1: Keeper is edited after planning -> executor MUST refuse to delete the duplicate!
+        keeper.file.writeText("edited-different-bytes-now-unique")
+        keeper.file.setLastModified(keeper.modified + 2_000L)
+        val blockedEditReport = GoalPlanExecutor.executeApproved(rootDir, plan.id, store)
+        assertEquals(0, blockedEditReport.deleted)
+        assertEquals(1, blockedEditReport.failed)
+        assertTrue("Duplicate must survive when keeper changed", dup.file.exists())
+        val failedAfterEdit = store.getPlan(plan.id)!!.actions.first { it.id == dupAction.id }
+        assertTrue("Error should explain last-copy protection: ${failedAfterEdit.execError}", failedAfterEdit.execError.contains("last copy"))
+
+        // Case 2: Keeper is removed after planning -> executor MUST refuse to delete the last copy!
+        keeper.file.delete()
+        val blockedMissingReport = GoalPlanExecutor.executeApproved(rootDir, plan.id, store)
+        assertEquals(0, blockedMissingReport.deleted)
+        assertEquals(1, blockedMissingReport.failed)
+        assertTrue("Duplicate must survive when keeper was deleted", dup.file.exists())
+
+        // Case 3: Restore exact keeper bytes & timestamp -> deletion now safely removes only the duplicate!
+        keeper.file.writeText("identical-apk-binary-bytes-12345")
+        keeper.file.setLastModified(keeper.modified)
+        val okReport = GoalPlanExecutor.executeApproved(rootDir, phrasedPlan.id, store)
+        assertEquals(1, okReport.deleted)
+        assertEquals(0, okReport.failed)
+        assertFalse("Duplicate copy deleted once keeper verified intact", dup.file.exists())
+        assertTrue("Retained keeper copy must remain intact", keeper.file.exists())
+        assertTrue("Unrelated installer must remain intact", unique.file.exists())
+        val noDuplicates = GoalPlanner.buildLocalPlan("Remove duplicate APKs to free space", "", rootDir, Recovery.scan(rootDir), null, store, Haiku.ClaudeModel.HAIKU)
+        assertTrue("No exact duplicates means no proposed actions", noDuplicates.actions.isEmpty())
+    }
+
+    @Test
+    fun refinementPreservesUserEditedActionsAndRequiresFreshSelectionForDestructiveEscalation() {
+        val editedFile = writeFile("Download/tax_a.txt", "IRS tax document A")
+        val uneditedFile = writeFile("Download/tax_b.txt", "IRS tax document B")
+
+        val snap = Recovery.scan(rootDir)
+        val localPlan = GoalPlanner.buildLocalPlan(
+            goalText = "Organize tax documents into Documents/Taxes 2026",
+            scopeFolder = "",
+            storageRoot = rootDir,
+            snapshot = snap,
+            index = null,
+            store = store,
+            selectedModel = Haiku.ClaudeModel.HAIKU
+        )
+
+        val a1 = localPlan.actions.first { it.sourcePath == editedFile.path }
+        val a2 = localPlan.actions.first { it.sourcePath == uneditedFile.path }
+        assertEquals(GoalPlanStore.ActionType.MOVE, a1.actionType)
+        assertEquals(GoalPlanStore.ActionType.MOVE, a2.actionType)
+        assertTrue(a1.included)
+        assertTrue(a2.included)
+
+        // User explicitly edits a1's destination (userEdited = true); leaves a2 untouched (userEdited = false).
+        store.updateAction(a1.copy(targetDir = "Documents/Custom Vault", userEdited = true))
+
+        val destructiveTransport = object : Haiku.Transport {
+            override fun post(url: String, apiKey: String, payload: String): Pair<Int, String> {
+                val body = fakeClaudeEnvelope(
+                    summary = "Model proposes deleting both files.",
+                    proposals = listOf(
+                        JSONObject()
+                            .put("title", "Delete suggested")
+                            .put("action", "DELETE")
+                            .put("targetDir", "")
+                            .put("newName", "")
+                            .put("topic", "Cleanup")
+                            .put("projectTag", "cleanup")
+                            .put("evidence", "Model guessed redundant.")
+                            .put("uncertainty", "Verify before deleting.")
+                            .put("confidence", "LOW")
+                            .put("refs", JSONArray(listOf(1, 2)))
+                    )
+                )
+                return 200 to body
+            }
+        }
+
+        val batch = GoalPlanner.prepareNextAiBatch(
+            planId = localPlan.id,
+            storageRoot = rootDir,
+            snapshot = snap,
+            index = null,
+            store = store,
+            model = Haiku.ClaudeModel.HAIKU,
+            batchSize = 10
+        )
+        val resp = Haiku.executeGoalPlan(batch.request, "sk-ant-test", destructiveTransport)
+        val refined = GoalPlanner.applyAiBatch(batch, resp, store)
+
+        val refinedA1 = refined.actions.first { it.sourcePath == editedFile.path }
+        assertEquals("User-edited action type must be preserved", GoalPlanStore.ActionType.MOVE, refinedA1.actionType)
+        assertEquals("User-edited targetDir must be preserved", "Documents/Custom Vault", refinedA1.targetDir)
+        assertTrue("User-edited checked state must be preserved", refinedA1.included)
+        assertTrue("userEdited flag must remain true", refinedA1.userEdited)
+
+        val refinedA2 = refined.actions.first { it.sourcePath == uneditedFile.path }
+        assertEquals(GoalPlanStore.ActionType.DELETE, refinedA2.actionType)
+        assertFalse(
+            "Escalating a checked MOVE to destructive DELETE must require fresh selection (included = false)",
+            refinedA2.included
+        )
+    }
+}

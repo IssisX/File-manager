@@ -9,6 +9,7 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
@@ -79,6 +80,8 @@ class RecoveryActivity : Activity() {
     private lateinit var searchIndex: Index
     private lateinit var keys: ApiKeyStore
     private lateinit var offloadJournal: OffloadJournal
+    private lateinit var goalStore: GoalPlanStore
+    internal var haikuTransportForTest: Haiku.Transport? = null
 
     private var initializedCatalog = false
     private var catalogSummary: FileCatalog.Summary? = null
@@ -193,6 +196,12 @@ class RecoveryActivity : Activity() {
     private var uiReady = false
     private var draftQuery = ""
     private var resumeScan = false
+    private var activeGoalPlanId: String? = null
+    private var activeGoalPlan: GoalPlanStore.PlanRecord? = null
+    private var savedGoalPlans: List<GoalPlanStore.PlanRecord> = emptyList()
+    private var goalIntelCount: Int = 0
+    private var draftGoalText: String = ""
+    private var goalScopeFolder: String = ""
 
     private data class Match(
         val item: Recovery.Item,
@@ -218,6 +227,9 @@ class RecoveryActivity : Activity() {
         keys = ApiKeyStore(this)
         files = FileCatalog.get(applicationContext)
         offloadJournal = OffloadJournal(applicationContext)
+        goalStore = GoalPlanStore(applicationContext)
+        goalStore.reconcileInterrupted()
+        reloadGoalPlans()
         permissionPrompted = savedInstanceState?.getBoolean("permissionPrompted") ?: false
         gridMode = getSharedPreferences("file_presentation", MODE_PRIVATE).getBoolean("grid", false)
 
@@ -516,8 +528,11 @@ class RecoveryActivity : Activity() {
         if (state == null) return
         safTreeUri = state.getString("safTreeUri")?.let(Uri::parse)
         val restoredPage = state.getString("page") ?: "Home"
-        page = if (restoredPage in setOf("Files", "Search", "Largest", "Drive", "Index")) restoredPage else "Home"
+        page = if (restoredPage in setOf("Files", "Search", "Largest", "Drive", "Index", "Goals")) restoredPage else "Home"
         folder = state.getString("folder") ?: ""
+        activeGoalPlanId = state.getString("activeGoalPlanId")
+        draftGoalText = state.getString("draftGoalText") ?: ""
+        goalScopeFolder = state.getString("goalScopeFolder") ?: ""
         sizeSort = state.getBoolean("sizeSort")
         folderSort = Recovery.SortOrder.entries.firstOrNull { it.name == state.getString("folderSort") }
             ?: if (sizeSort) Recovery.SortOrder.SIZE_DESC else Recovery.SortOrder.NAME_ASC
@@ -638,6 +653,9 @@ class RecoveryActivity : Activity() {
         outState.putBoolean("resultRecursive", resultScope.recursive)
         outState.putString("searchSort", searchSort.name)
         outState.putString("safTreeUri", safTreeUri?.toString())
+        outState.putString("activeGoalPlanId", activeGoalPlanId)
+        outState.putString("draftGoalText", draftGoalText)
+        outState.putString("goalScopeFolder", goalScopeFolder)
         saveSelection()
         if (uiReady) {
             val active = activeFileView()
@@ -844,9 +862,10 @@ class RecoveryActivity : Activity() {
             "Cleanup" -> "Cleanup"
             "Drive" -> "Transfers"
             "Index" -> "Search inside files"
+            "Goals" -> "Goal planner"
             else -> "Storage"
         }
-        searchBar.visibility = if (openedGroup == null && page !in setOf("Drive", "Index")) View.VISIBLE else View.GONE
+        searchBar.visibility = if (openedGroup == null && page !in setOf("Drive", "Index", "Goals")) View.VISIBLE else View.GONE
         query.hint = when {
             page == "Files" && folder.isNotEmpty() -> "Search ${folder.substringAfterLast('/')}"
             page == "Groups" -> "Describe files to organize"
@@ -905,6 +924,7 @@ class RecoveryActivity : Activity() {
                 "Cleanup" -> cleanupPage()
                 "Drive" -> drivePage()
                 "Index" -> indexPage()
+                "Goals" -> goalsPage()
                 else -> home()
             }
         }
@@ -1020,6 +1040,16 @@ class RecoveryActivity : Activity() {
             setPadding(dp(12), dp(4), dp(12), dp(4))
         }
         content.addView(recovery, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+        recoveryRow(
+            recovery,
+            R.drawable.ic_ai_outline,
+            "Goal planner",
+            "Organize files or recover space from a plain-language goal",
+            if (savedGoalPlans.isEmpty()) "" else "${savedGoalPlans.size} saved"
+        ) {
+            reloadGoalPlans()
+            switch("Goals")
+        }
         recoveryRow(
             recovery,
             R.drawable.ic_file_outline,
@@ -1728,7 +1758,7 @@ class RecoveryActivity : Activity() {
             listEntries = g.members.map { ListEntry.Entry(Match(it)) }
             return
         }
-        row("Organize with AI" to { group() }, primary = true)
+        row("Organize with AI" to { group() }, "Goal planner" to { reloadGoalPlans(); switch("Goals") }, primary = true)
         if (aiGroups.isEmpty()) {
             content.addView(
                 UiKit.emptyCard(
@@ -2258,35 +2288,37 @@ class RecoveryActivity : Activity() {
                 Haiku.Candidate(item.path, excerpt, item.bytes, item.modified)
             }
             val goal = if (term.isBlank() || folderScope || explicit.isNotEmpty()) "Group related files to recover storage" else term
-            val plan = Haiku.prepare(goal, modelCandidates)
+            val plan = Haiku.prepare(goal, modelCandidates, keys.selectedModel())
             ui { approve(plan, items, available.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()) }
         }
     }
 
     private fun approve(plan: Haiku.Plan, items: List<Recovery.Item>, available: Int, onGroups: ((List<ReviewGroup>) -> Unit)? = null) {
-        val summary = "${items.size} of $available files (${bytes(items.sumOf { it.bytes })})\n\n" +
+        val est = Haiku.estimateCost(plan.model, plan.payload.length, (items.size * 30 + 250).coerceIn(300, 3500))
+        val summary = "${items.size} of $available files (${bytes(items.sumOf { it.bytes })})\n" +
+            "${est.summaryLine()}\n\n" +
             "File paths, sizes, and short text excerpts will be sent to Anthropic to suggest groups. No files will be moved or deleted."
         UiKit.showPlainDialog(
             context = this,
-            title = "Organize with AI",
+            title = "Organize with ${plan.model.shortName}",
             summary = summary,
             details = plan.payload,
-            positiveLabel = "Run AI",
+            positiveLabel = "Run ${plan.model.shortName}",
             onPositive = {
-                runTask("Organizing with AI…", ai = true) {
+                runTask("Organizing with ${plan.model.shortName}…", ai = true) {
                     check(granted() && items.all(Recovery::unchanged)) { "Files changed; refresh and try again" }
                     val key = keys.read() ?: error("Add your Anthropic API key in Settings")
-                    val response = Haiku.execute(plan, key)
+                    val response = Haiku.execute(plan, key, haikuTransportForTest ?: Haiku.HttpsTransport)
                     check(granted())
                     val groups = response.groups
                         .map { g -> ReviewGroup(g.title, g.reason, g.refs.map { items[it - 1] }, ai = true) }
                         .sortedByDescending { g -> g.members.sumOf { it.bytes } }
                     ui {
-                        setStatus("Organized into ${groups.size} suggested groups", ai = true)
+                        setStatus("Organized into ${groups.size} suggested groups · ${response.usage}", ai = true)
                         if (onGroups != null) onGroups(groups) else {
                             aiGroups = groups
                             openedGroup = null
-                            groupDetail = "${items.size} files reviewed · AI suggestions only"
+                            groupDetail = "${items.size} files reviewed · ${response.usage}"
                             page = "Groups"
                             limit = 80
                             render()
@@ -2296,6 +2328,251 @@ class RecoveryActivity : Activity() {
             },
             negativeLabel = "Cancel"
         )
+    }
+
+    private fun reloadGoalPlans() {
+        savedGoalPlans = goalStore.listPlans(20)
+        goalIntelCount = goalStore.intelCount()
+        activeGoalPlan = activeGoalPlanId?.let { goalStore.getPlan(it) }
+        if (activeGoalPlanId != null && activeGoalPlan == null) {
+            activeGoalPlanId = null
+        }
+    }
+
+    private fun goalsPage() {
+        reloadGoalPlans()
+        val knownFolders = (homeFolders.map { it.path } + listOf("Documents", "Download", "Pictures", "DCIM", "Movies", "Music"))
+            .filter { it.isNotBlank() }
+            .distinct()
+        GoalPlanUi.render(
+            activity = this,
+            container = content,
+            activePlan = activeGoalPlan,
+            savedPlans = savedGoalPlans,
+            draftGoal = draftGoalText,
+            scopeFolder = goalScopeFolder,
+            knownFolders = knownFolders,
+            selectedModel = keys.selectedModel(),
+            apiKeyConfigured = keys.configured(),
+            intelCount = goalIntelCount,
+            busy = busy,
+            callbacks = GoalPlanUi.Callbacks(
+                onDraftGoalChanged = { draftGoalText = it },
+                onScopeChanged = {
+                    goalScopeFolder = it
+                    render(false)
+                },
+                onModelChanged = { model ->
+                    keys.saveModel(model)
+                    setStatus("Claude model set to ${model.displayName}")
+                    render(false)
+                },
+                onBuildLocalPlan = { goalText, scope ->
+                    draftGoalText = goalText
+                    goalScopeFolder = scope
+                    buildLocalGoalPlan(goalText, scope)
+                },
+                onOpenPlan = { planId ->
+                    activeGoalPlanId = planId
+                    reloadGoalPlans()
+                    render()
+                },
+                onClosePlan = {
+                    activeGoalPlanId = null
+                    activeGoalPlan = null
+                    reloadGoalPlans()
+                    render()
+                },
+                onDeletePlan = { planId ->
+                    goalStore.deletePlan(planId)
+                    if (activeGoalPlanId == planId) {
+                        activeGoalPlanId = null
+                        activeGoalPlan = null
+                    }
+                    reloadGoalPlans()
+                    setStatus("Removed saved goal plan")
+                    render(false)
+                },
+                onRefineWithClaude = { planId, model ->
+                    refineGoalPlanWithClaude(planId, model)
+                },
+                onUpdateAction = { updated ->
+                    goalStore.updateAction(updated)
+                    reloadGoalPlans()
+                    render(false)
+                },
+                onToggleGroup = { planId, actionIds, included ->
+                    val current = goalStore.getPlan(planId)
+                    if (current != null) {
+                        val idSet = actionIds.toSet()
+                        current.actions.filter { it.id in idSet }.forEach { a ->
+                            goalStore.updateAction(a.copy(included = included, userEdited = true))
+                        }
+                        reloadGoalPlans()
+                        render(false)
+                    }
+                },
+                onApplyApproved = { planId ->
+                    confirmAndApplyGoalPlan(planId)
+                },
+                onOpenSettings = { preferences() }
+            )
+        )
+    }
+
+    private fun buildLocalGoalPlan(goalText: String, scopeFolder: String) {
+        if (busy || !allowed()) return
+        runTaskWithNext("Building local plan ($0)…") {
+            val rootDir = storageRoot()
+            val scope = Recovery.SearchScope(scopeFolder, recursive = true)
+            var snap = files.snapshot(scope)
+            if (snap.items.isEmpty() || files.pending(scope) > 0L) {
+                snap = Recovery.scan(rootDir) { msg -> update(msg) }
+            }
+            val plan = GoalPlanner.buildLocalPlan(
+                goalText = goalText,
+                scopeFolder = scopeFolder,
+                storageRoot = rootDir,
+                snapshot = snap,
+                index = index,
+                store = goalStore,
+                selectedModel = keys.selectedModel(),
+                progress = { msg -> update(msg) }
+            )
+            return@runTaskWithNext {
+                activeGoalPlanId = plan.id
+                reloadGoalPlans()
+                setStatus("Local plan ready ($0) · ${plan.actions.size} item(s) across ${plan.distinctDirectories} folder(s)")
+                page = "Goals"
+                render()
+            }
+        }
+    }
+
+    private fun refineGoalPlanWithClaude(planId: String, model: Haiku.ClaudeModel) {
+        if (busy || !allowed()) return
+        if (!keys.configured()) {
+            preferences()
+            return
+        }
+        runTaskWithNext("Preparing Claude batch…") {
+            val rootDir = storageRoot()
+            val plan = goalStore.getPlan(planId) ?: error("Goal plan not found")
+            val scope = Recovery.SearchScope(plan.scopeFolder, recursive = true)
+            var snap = files.snapshot(scope)
+            if (snap.items.isEmpty() || files.pending(scope) > 0L) {
+                snap = Recovery.scan(rootDir) { msg -> update(msg) }
+            }
+            val batch = GoalPlanner.prepareNextAiBatch(
+                planId = planId,
+                storageRoot = rootDir,
+                snapshot = snap,
+                index = index,
+                store = goalStore,
+                model = model
+            )
+            return@runTaskWithNext {
+                val summary = buildString {
+                    append("Batch ${batch.batchIndex} of ${batch.totalBatches} · ${batch.newlyAnalyzedCount} file(s)")
+                    if (batch.reusedIntelCount > 0) append(" (${batch.reusedIntelCount} with cached intelligence)")
+                    append("\n${batch.request.costEstimate.summaryLine()}\n\n")
+                    append("Only file paths, sizes, timestamps, and short text excerpts for this batch are sent to Anthropic. ")
+                    append("No files will be moved, renamed, uploaded, or deleted until you review and approve the updated plan.")
+                }
+                UiKit.showPlainDialog(
+                    context = this,
+                    title = "Refine with ${model.displayName}",
+                    summary = summary,
+                    details = batch.request.payload,
+                    positiveLabel = "Run ${model.shortName}",
+                    onPositive = {
+                        runTaskWithNext("Refining batch ${batch.batchIndex} with ${model.shortName}…", ai = true) {
+                            val key = keys.read() ?: error("Add your Anthropic API key in Settings")
+                            val response = Haiku.executeGoalPlan(
+                                request = batch.request,
+                                key = key,
+                                transport = haikuTransportForTest ?: Haiku.HttpsTransport
+                            )
+                            val updated = GoalPlanner.applyAiBatch(batch, response, goalStore)
+                            return@runTaskWithNext {
+                                activeGoalPlanId = updated.id
+                                reloadGoalPlans()
+                                setStatus("Consolidated batch ${batch.batchIndex} · ${response.usage}", ai = true)
+                                page = "Goals"
+                                render()
+                            }
+                        }
+                    },
+                    negativeLabel = "Cancel"
+                )
+            }
+        }
+    }
+
+    private fun confirmAndApplyGoalPlan(planId: String) {
+        if (busy || !allowed()) return
+        val plan = goalStore.getPlan(planId) ?: return
+        val actionable = plan.actions.filter { it.isActionable }
+        if (actionable.isEmpty()) {
+            setStatus("Select at least one action to apply")
+            return
+        }
+        val moveN = actionable.count { it.actionType == GoalPlanStore.ActionType.MOVE }
+        val renN = actionable.count { it.actionType == GoalPlanStore.ActionType.RENAME }
+        val driveN = actionable.count { it.actionType == GoalPlanStore.ActionType.OFFLOAD_DRIVE }
+        val delItems = actionable.filter { it.actionType == GoalPlanStore.ActionType.DELETE }
+        val delN = delItems.size
+        val delBytes = delItems.sumOf { it.sourceBytes }
+
+        val summary = buildString {
+            append("Apply ${actionable.size} approved action(s) for:\n\"${plan.goalText}\"\n\n")
+            if (moveN > 0) append("• Move $moveN file(s) (no existing files will be overwritten)\n")
+            if (renN > 0) append("• Rename $renN file(s)\n")
+            if (driveN > 0) append("• Queue $driveN file(s) for Google Drive upload (local copies are kept until backup is verified)\n")
+            if (delN > 0) append("• Permanently delete $delN file(s) (${bytes(delBytes)}) from this device\n")
+            append("\nProgress is saved after every file so you can resume safely if interrupted.")
+        }
+        val fileListDetails = actionable.joinToString("\n") { a ->
+            "[${a.actionType.label}] ${a.sourcePath} -> ${a.targetSummary()}"
+        }
+        UiKit.showPlainDialog(
+            context = this,
+            title = if (delN > 0) "Confirm file changes & deletions" else "Confirm file changes",
+            summary = summary,
+            details = fileListDetails,
+            positiveLabel = if (delN > 0) "Apply & delete $delN" else "Apply changes",
+            onPositive = { executeGoalPlan(planId) },
+            negativeLabel = "Cancel"
+        )
+    }
+
+    private fun executeGoalPlan(planId: String) {
+        if (busy || !allowed()) return
+        runTaskWithNext("Applying approved plan…") {
+            val report = GoalPlanExecutor.executeApproved(
+                storageRoot = storageRoot(),
+                planId = planId,
+                store = goalStore,
+                catalog = files,
+                storageAllowed = { granted() },
+                onProgress = { done, total, msg -> update("Step ${done + 1}/$total · $msg") }
+            )
+            if (report.mediaScanPaths.isNotEmpty()) {
+                MediaScannerConnection.scanFile(applicationContext, report.mediaScanPaths.toTypedArray(), null, null)
+            }
+            return@runTaskWithNext {
+                invalidateBrowse()
+                refreshCatalogView()
+                activeGoalPlanId = planId
+                reloadGoalPlans()
+                setStatus(report.summary)
+                render(false)
+                if (report.driveHandoffs.isNotEmpty()) {
+                    val actionIdByPath = report.driveHandoffs.associate { it.item.path to it.actionId }
+                    startOffload(report.driveItems, DriveTransferService.GoalHandoff(planId, actionIdByPath))
+                }
+            }
+        }
     }
 
     private fun preferences() {
@@ -2407,7 +2684,8 @@ class RecoveryActivity : Activity() {
             }
             val plan = Haiku.prepare(
                 "Analyze cleanup group ${g.name}. Identify related projects, likely archival candidates and files needing review. Distinguish evidence from uncertainty. Never assume backup, non-use or safe deletion.",
-                candidates
+                candidates,
+                keys.selectedModel()
             )
             ui {
                 approve(plan, items, g.members.size) { groups ->
@@ -2836,7 +3114,10 @@ class RecoveryActivity : Activity() {
         return Triple(valid, rejected, rounded)
     }
 
-    private fun startOffload(items: List<Recovery.Item>) {
+    private fun startOffload(
+        items: List<Recovery.Item>,
+        goalHandoff: DriveTransferService.GoalHandoff? = null
+    ) {
         if (!mutationReady() || items.isEmpty()) return
         if (DriveTransferService.isRunning()) {
             setStatus("An upload is already running")
@@ -2857,7 +3138,7 @@ class RecoveryActivity : Activity() {
                         )
                     } else {
                         driveAuthorize { token ->
-                            openDriveDestinationBrowser(token, valid, rejected)
+                            openDriveDestinationBrowser(token, valid, rejected, goalHandoff)
                         }
                     }
                 }
@@ -2868,7 +3149,8 @@ class RecoveryActivity : Activity() {
     private fun openDriveDestinationBrowser(
         token: String,
         items: List<Recovery.Item>,
-        extraNotes: List<String>
+        extraNotes: List<String>,
+        goalHandoff: DriveTransferService.GoalHandoff? = null
     ) {
         runTask("Checking Google Drive account…") {
             val client = driveClientFactoryForTest?.invoke(token)
@@ -2947,7 +3229,7 @@ class RecoveryActivity : Activity() {
                                 mirrorFolders = mirrorFolders
                             )
                         }
-                        uploadDriveTargets(activeToken, account, targets, extraNotes, promptDelete)
+                        uploadDriveTargets(activeToken, account, targets, extraNotes, promptDelete, goalHandoff)
                     }
                 }
             } catch (e: InterruptedException) {
@@ -2973,7 +3255,8 @@ class RecoveryActivity : Activity() {
         account: DriveOffload.Account,
         targets: List<DriveOffload.TransferTarget>,
         extraNotes: List<String> = emptyList(),
-        promptDelete: Boolean = DriveDestinationStore.promptDeleteAfterVerify(this)
+        promptDelete: Boolean = DriveDestinationStore.promptDeleteAfterVerify(this),
+        goalHandoff: DriveTransferService.GoalHandoff? = null
     ) {
         if (DriveTransferService.isRunning()) {
             setStatus("An upload is already running")
@@ -2983,7 +3266,7 @@ class RecoveryActivity : Activity() {
         if (isFinishing || isDestroyed) return
         if (!inForeground) {
             // Returning from OAuth consent can fire onActivityResult right before onResume.
-            pendingDriveStart = { uploadDriveTargets(token, account, targets, extraNotes, promptDelete) }
+            pendingDriveStart = { uploadDriveTargets(token, account, targets, extraNotes, promptDelete, goalHandoff) }
             return
         }
         requestNotificationPermissionIfNeeded()
@@ -2996,7 +3279,8 @@ class RecoveryActivity : Activity() {
                 targets = targets,
                 extraNotes = extraNotes,
                 tokenRefresher = { refreshDriveTokenSync() },
-                promptDeleteAfterVerify = promptDelete
+                promptDeleteAfterVerify = promptDelete,
+                goalHandoff = goalHandoff
             )
         )
         if (!started) {
@@ -3773,7 +4057,11 @@ class RecoveryActivity : Activity() {
                     busy = false
                     statusUsesAi = false
                     refreshWork()
-                    next?.invoke()
+                    if (next != null) {
+                        next.invoke()
+                    } else if (page == "Goals") {
+                        render(false)
+                    }
                     scheduleAutomaticIndex()
                 }
             }
@@ -3798,6 +4086,13 @@ class RecoveryActivity : Activity() {
             render()
             return
         }
+        if (page == "Goals" && activeGoalPlanId != null) {
+            activeGoalPlanId = null
+            activeGoalPlan = null
+            reloadGoalPlans()
+            render()
+            return
+        }
         if (page != "Home") {
             switch("Home")
             return
@@ -3816,6 +4111,7 @@ class RecoveryActivity : Activity() {
         worker.execute {
             index.dispose()
             offloadJournal.close()
+            goalStore.close()
         }
         worker.shutdown()
         super.onDestroy()

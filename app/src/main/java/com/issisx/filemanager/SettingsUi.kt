@@ -98,26 +98,36 @@ object SettingsUi {
         )
         idxCard.addView(idxBtns)
 
-        // 3. Optional AI organization
+        // 3. Optional AI organization & goal planning
         val aiCard = addCard()
-        aiCard.addView(UiKit.label(activity, "AI file grouping (optional)", 15f, UiKit.INK, bold = true))
+        aiCard.addView(UiKit.label(activity, "AI goal planner & grouping (optional)", 15f, UiKit.INK, bold = true))
         aiCard.addView(
             UiKit.label(
                 activity,
-                if (keys.configured()) "Anthropic API key saved securely on this device."
-                else "Add an Anthropic API key to enable optional AI-assisted file grouping.",
+                if (keys.configured()) "Anthropic API key saved securely on this device. Local analysis runs first at $0."
+                else "Local planning works at $0 without a key. Add an Anthropic API key for optional Claude refinement.",
                 12f,
                 UiKit.MUTED
-            ).apply { setPadding(0, UiKit.dp(activity, 3), 0, UiKit.dp(activity, 8)) }
+            ).apply { setPadding(0, UiKit.dp(activity, 3), 0, UiKit.dp(activity, 10)) }
         )
+        GoalPlanUi.addModelSelector(
+            activity = activity,
+            parent = aiCard,
+            selectedModel = keys.selectedModel(),
+            disabled = false
+        ) { chosen ->
+            keys.saveModel(chosen)
+            onStatus("Claude model set to ${chosen.displayName}")
+            onKeyChanged()
+        }
         val input = UiKit.styledInput(
             activity,
             if (keys.configured()) "Replace API key (optional)" else "Anthropic API key",
             password = true
         )
-        aiCard.addView(input, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 6) })
+        aiCard.addView(input, LinearLayout.LayoutParams(-1, -2).apply { topMargin = UiKit.dp(activity, 10); bottomMargin = UiKit.dp(activity, 6) })
         aiCard.addView(
-            UiKit.label(activity, "You always approve the exact request before anything leaves your device.", 11.5f, UiKit.MUTED).apply {
+            UiKit.label(activity, "You always approve the exact request and estimated cost before anything leaves your device.", 11.5f, UiKit.MUTED).apply {
                 setPadding(0, 0, 0, UiKit.dp(activity, 8))
             }
         )
