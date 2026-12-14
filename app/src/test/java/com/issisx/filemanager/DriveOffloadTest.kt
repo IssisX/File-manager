@@ -293,8 +293,13 @@ class DriveOffloadTest {
             val pending = entries.first { it.path == "Download/pending.zip" }
             assertEquals(OffloadJournal.Status.VERIFIED, verified.status)
             assertEquals(1024L, verified.bytesUploaded)
+            assertEquals(OffloadJournal.UNKNOWN_DEST_ID, verified.destFolderId)
+            assertTrue(verified.hasUnknownDestination)
+            assertEquals("Unknown folder", verified.destinationSummary())
             assertEquals(OffloadJournal.Status.PAUSED, pending.status)
             assertEquals("https://www.googleapis.com/upload/s1", pending.session)
+            assertEquals(OffloadJournal.UNKNOWN_DEST_ID, pending.destFolderId)
+            assertTrue(pending.hasUnknownDestination)
         } finally {
             migrated.close()
             context.deleteDatabase(v1DbName)
@@ -923,15 +928,28 @@ class DriveOffloadTest {
                 val verified = all.first { it.path == "Documents/legacy.pdf" }
                 assertEquals(OffloadJournal.Status.VERIFIED, verified.status)
                 assertEquals("rem_legacy_1", verified.remote)
-                assertEquals("", verified.destFolderId)
+                assertEquals(OffloadJournal.UNKNOWN_DEST_ID, verified.destFolderId)
+                assertTrue(verified.hasUnknownDestination)
+                assertEquals("Unknown folder", verified.destinationDisplayName())
+                assertEquals("Unknown folder", verified.destinationSummary())
                 assertEquals(false, verified.mirrorFolders)
 
                 val pending = all.first { it.path == "DCIM/pending.mp4" }
                 assertEquals(OffloadJournal.Status.UPLOADING, pending.status)
                 assertEquals(2048L, pending.bytesUploaded)
                 assertEquals("https://www.googleapis.com/upload/session/old", pending.session)
+                assertEquals(OffloadJournal.UNKNOWN_DEST_ID, pending.destFolderId)
+                assertTrue(pending.hasUnknownDestination)
 
-                // New destination-scoped insert for the same file coexists with the migrated v2 receipt!
+                // New My Drive and folder-scoped inserts for the same file coexist with the migrated v2 receipt!
+                migrated.save(
+                    verified.copy(
+                        remote = "rem_mydrive",
+                        destFolderId = "",
+                        destFolderName = "My Drive",
+                        mirrorFolders = false
+                    )
+                )
                 migrated.save(
                     verified.copy(
                         remote = "rem_new_dest",
@@ -940,7 +958,7 @@ class DriveOffloadTest {
                         mirrorFolders = true
                     )
                 )
-                assertEquals(3, migrated.allReceipts().size)
+                assertEquals(4, migrated.allReceipts().size)
             } finally {
                 migrated.close()
             }
@@ -1092,25 +1110,228 @@ class DriveOffloadTest {
         }
     }
 
+    @Test
+    fun listFoldersPaginatesAllPagesAndCreateFolderChecksDuplicatesAcrossPages() {
+        val client = newClient()
+        // Seed 125 folders directly under My Drive root (exceeds 100-item pageSize so Drive returns nextPageToken).
+        val expectedNames = (1..125).map { idx -> "Archive_%03d".format(idx) }
+        expectedNames.forEach { name -> transport.seedFolder(name, null) }
+
+        val listed = client.listFolders(null)
+        assertEquals(125, listed.size)
+        assertEquals(expectedNames, listed.map { it.name })
+        assertTrue("Expected multi-page folder listing requests", transport.listPageRequests.get() >= 2)
+
+        // Duplicate-name check must see folders beyond page 1 (item #120).
+        try {
+            client.createFolder("archive_120", null)
+            fail("Expected duplicate folder on page 2 to be rejected")
+        } catch (e: IllegalArgumentException) {
+            assertTrue(e.message.orEmpty().contains("already exists", ignoreCase = true))
+        }
+
+        // Non-duplicate folder creates cleanly and appears in paginated listing.
+        val created = client.createFolder("Archive_126", null)
+        assertEquals(126, client.listFolders(null).size)
+        assertTrue(client.listFolders(null).any { it.id == created.id && it.name == "Archive_126" })
+    }
+
+    @Test
+    fun legacyMigratedTransfersRemainUnknownAndNeverReuseOrAssumeMyDrive() {
+        val migDbName = "offload-legacy-unknown-${UUID.randomUUID()}.db"
+        val legacyFile = createFile("Documents/legacy_report.pdf", "legacy-pdf-payload".toByteArray())
+        val pendingFile = createFile("Documents/legacy_pending.bin", "pending-legacy-payload".toByteArray())
+        val legacySha = DriveOffload.hash(root, legacyFile)
+        val oldFolder = newClient().createFolder("Old Custom Folder", null)
+        transport.seedFile("rem_legacy_in_subfolder", legacyFile.file.name, legacyFile.file.readBytes(), oldFolder.id)
+
+        try {
+            val dbPath = context.getDatabasePath(migDbName)
+            dbPath.parentFile?.mkdirs()
+            SQLiteDatabase.openOrCreateDatabase(dbPath, null).use { db ->
+                db.execSQL(
+                    """
+                    CREATE TABLE transfers(
+                        account TEXT NOT NULL,
+                        path TEXT NOT NULL,
+                        bytes INTEGER NOT NULL,
+                        modified INTEGER NOT NULL,
+                        sha TEXT NOT NULL,
+                        remote TEXT NOT NULL,
+                        session TEXT NOT NULL,
+                        verified INTEGER NOT NULL,
+                        removed INTEGER NOT NULL,
+                        status TEXT NOT NULL DEFAULT 'PAUSED',
+                        bytes_uploaded INTEGER NOT NULL DEFAULT 0,
+                        last_error TEXT NOT NULL DEFAULT '',
+                        attempts INTEGER NOT NULL DEFAULT 0,
+                        updated_at INTEGER NOT NULL DEFAULT 0,
+                        account_email TEXT NOT NULL DEFAULT '',
+                        PRIMARY KEY(account,path,bytes,modified,sha)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE TABLE accounts(id TEXT PRIMARY KEY,email TEXT NOT NULL,updated_at INTEGER NOT NULL)")
+                db.execSQL(
+                    """
+                    INSERT INTO transfers
+                    (account, path, bytes, modified, sha, remote, session, verified, removed, status, bytes_uploaded, last_error, attempts, updated_at, account_email)
+                    VALUES
+                    ('acct-1', '${legacyFile.path}', ${legacyFile.bytes}, ${legacyFile.modified}, '$legacySha', 'rem_legacy_in_subfolder', '', 1, 0, 'VERIFIED', ${legacyFile.bytes}, '', 1, 1700000000000, 'tester@example.com'),
+                    ('acct-1', '${pendingFile.path}', ${pendingFile.bytes}, ${pendingFile.modified}, '', 'rem_legacy_pending', '', 0, 0, 'PAUSED', 0, 'Paused', 1, 1700000005000, 'tester@example.com')
+                    """.trimIndent()
+                )
+                db.version = 2
+            }
+
+            val migratedJournal = OffloadJournal(context, migDbName)
+            try {
+                val client = DriveOffload(
+                    initialToken = transport.validToken,
+                    journal = migratedJournal,
+                    transport = transport,
+                    storageAllowed = { true },
+                    sleepMillis = {}
+                )
+                val acct = client.account()
+
+                // 1. Migrated rows remain unknown, never labeled My Drive.
+                val legacyEntry = migratedJournal.allReceipts().first { it.path == legacyFile.path }
+                assertTrue(legacyEntry.hasUnknownDestination)
+                assertEquals("Unknown folder", legacyEntry.destinationSummary())
+
+                // 2. Uploading the same file explicitly to My Drive must NOT reuse the legacy unknown-destination copy.
+                val myDriveEntry = client.upload(
+                    root = root,
+                    item = legacyFile,
+                    account = acct,
+                    progress = { _, _ -> },
+                    mirrorFolders = false,
+                    destinationFolderId = "",
+                    destinationFolderName = "My Drive"
+                )
+                assertNotEquals("Must not reuse legacy unknown-destination copy for My Drive", legacyEntry.remote, myDriveEntry.remote)
+                assertEquals("", myDriveEntry.destFolderId)
+                assertNull("Fresh upload must land directly in My Drive root", transport.storedParent(myDriveEntry.remote))
+
+                // 3. Attempting to start/resume a sessionless legacy pending entry must refuse rather than assuming My Drive.
+                val uploadsBefore = transport.uploadCountForToken(transport.validToken)
+                val pendingEntry = migratedJournal.allReceipts().first { it.path == pendingFile.path }
+                val batchRes = client.uploadTargets(
+                    root = root,
+                    account = acct,
+                    targets = listOf(
+                        DriveOffload.TransferTarget(
+                            item = pendingFile,
+                            destinationFolderId = pendingEntry.destFolderId,
+                            destinationFolderName = pendingEntry.destFolderName,
+                            mirrorFolders = pendingEntry.mirrorFolders
+                        )
+                    )
+                )
+                assertEquals(0, batchRes.verified)
+                assertEquals(1, batchRes.failed)
+                assertEquals(uploadsBefore, transport.uploadCountForToken(transport.validToken))
+                assertTrue(batchRes.failures.single().message.contains("unknown", ignoreCase = true))
+
+                // 4. Verified legacy copy can still be verified & locally removed when explicitly approved.
+                val deleted = client.removeVerified(root, acct, legacyFile, legacyEntry)
+                assertEquals(legacyFile.path, deleted.source.path)
+                assertFalse(legacyFile.file.exists())
+            } finally {
+                migratedJournal.close()
+            }
+        } finally {
+            context.deleteDatabase(migDbName)
+        }
+    }
+
+    @Test
+    fun uploadVerifiesActualRemoteFolderPlacementBeforeReusingCopies() {
+        val item = createFile("DCIM/Camera/placement_test.jpg", ByteArray(64 * 1024) { (it * 19).toByte() })
+        val client = newClient()
+        val acct = client.account()
+        val folderA = client.createFolder("Folder A", null)
+        val folderB = client.createFolder("Folder B", null)
+
+        // 1. Explicit folder: reuse works while file stays in Folder A, but refuses reuse after file is moved to Folder B.
+        val inA1 = client.upload(root, item, acct, { _, _ -> }, mirrorFolders = false, destinationFolderId = folderA.id, destinationFolderName = folderA.name)
+        assertEquals(folderA.id, transport.storedParent(inA1.remote))
+
+        val uploadsBeforeReuseA = transport.uploadCountForToken(transport.validToken)
+        val inA1Reused = client.upload(root, item, acct, { _, _ -> }, mirrorFolders = false, destinationFolderId = folderA.id, destinationFolderName = folderA.name)
+        assertEquals(inA1.remote, inA1Reused.remote)
+        assertEquals(uploadsBeforeReuseA, transport.uploadCountForToken(transport.validToken))
+
+        // Move remote file from Folder A -> Folder B on Drive.
+        transport.moveFile(inA1.remote, folderB.id)
+        val inA2 = client.upload(root, item, acct, { _, _ -> }, mirrorFolders = false, destinationFolderId = folderA.id, destinationFolderName = folderA.name)
+        assertNotEquals("Moved remote copy must not be reused for Folder A", inA1.remote, inA2.remote)
+        assertEquals(folderA.id, transport.storedParent(inA2.remote))
+
+        // 2. My Drive root: verify placement works both when files/root succeeds AND under strict drive.file fallback (404 on files/root).
+        val inRoot1 = client.upload(root, item, acct, { _, _ -> }, mirrorFolders = false, destinationFolderId = "", destinationFolderName = "My Drive")
+        assertNull(transport.storedParent(inRoot1.remote))
+
+        // Move remote file out of My Drive root into Folder B.
+        transport.moveFile(inRoot1.remote, folderB.id)
+        transport.denyRootMetadataLookup.set(true)
+        try {
+            val strictClient = newClient()
+            val inRoot2 = strictClient.upload(root, item, acct, { _, _ -> }, mirrorFolders = false, destinationFolderId = "", destinationFolderName = "My Drive")
+            assertNotEquals("Moved root copy must not be reused for My Drive", inRoot1.remote, inRoot2.remote)
+            assertNull("Replacement copy must be placed in My Drive root", transport.storedParent(inRoot2.remote))
+
+            // When file actually remains in My Drive root, strict drive.file fallback still reuses it without re-uploading.
+            val uploadsBeforeStrictReuse = transport.uploadCountForToken(transport.validToken)
+            val inRoot2Reused = newClient().upload(root, item, acct, { _, _ -> }, mirrorFolders = false, destinationFolderId = "", destinationFolderName = "My Drive")
+            assertEquals(inRoot2.remote, inRoot2Reused.remote)
+            assertEquals(uploadsBeforeStrictReuse, transport.uploadCountForToken(transport.validToken))
+        } finally {
+            transport.denyRootMetadataLookup.set(false)
+        }
+
+        // 3. Mirrored subfolders: moving file out of mirrored leaf OR trashing leaf prevents stale reuse.
+        val mirrored1 = client.upload(root, item, acct, { _, _ -> }, mirrorFolders = true, destinationFolderId = folderA.id, destinationFolderName = folderA.name)
+        val leafFolderId = transport.storedParent(mirrored1.remote)!!
+        assertNotEquals(folderA.id, leafFolderId)
+
+        // Move file directly into Folder A (not in DCIM/Camera subfolder anymore).
+        transport.moveFile(mirrored1.remote, folderA.id)
+        val mirrored2 = client.upload(root, item, acct, { _, _ -> }, mirrorFolders = true, destinationFolderId = folderA.id, destinationFolderName = folderA.name)
+        assertNotEquals("File moved out of mirrored subfolder must not be reused", mirrored1.remote, mirrored2.remote)
+        assertEquals(leafFolderId, transport.storedParent(mirrored2.remote))
+
+        // Trash the mirrored leaf folder itself; even same client instance must not reuse stale folderCache or file.
+        transport.trashFolder(leafFolderId)
+        val mirrored3 = client.upload(root, item, acct, { _, _ -> }, mirrorFolders = true, destinationFolderId = folderA.id, destinationFolderName = folderA.name)
+        assertNotEquals("Copy in trashed mirrored folder must not be reused", mirrored2.remote, mirrored3.remote)
+        assertNotEquals("Must recreate a non-trashed mirrored folder", leafFolderId, transport.storedParent(mirrored3.remote))
+    }
+
     /** In-process Drive v3 resumable-upload protocol harness for deterministic JVM verification. */
     internal class LocalDriveTransport : DriveOffload.DriveTransport {
         val validToken = "valid-access-token"
         val otherAccountToken = "other-account-token"
         val unverifiableToken = "unverifiable-token"
+        val rootFolderId = "0AH_mydrive_root"
         private val idSeq = AtomicInteger(1)
         val probeRequests = AtomicInteger(0)
+        val listPageRequests = AtomicInteger(0)
         val failNextChunkResponses = ArrayDeque<Int>()
         val forceNextChunk401 = AtomicBoolean(false)
+        val denyRootMetadataLookup = AtomicBoolean(false)
         @Volatile var customAboutResponse: DriveOffload.Response? = null
         val loseNextFolderCreateResponse = AtomicBoolean(false)
         val folderCreateConflicts = AtomicInteger(0)
         @Volatile var onChunkHook: (() -> Unit)? = null
+        @Volatile var onFolderCreateHook: (() -> Unit)? = null
 
         private data class StoredFile(
             val id: String,
             val name: String,
             val bytes: ByteArray,
-            val parentId: String? = null,
+            var parentId: String? = null,
             var trashed: Boolean = false
         )
 
@@ -1118,7 +1339,8 @@ class DriveOffloadTest {
             val id: String,
             val name: String,
             val fmPath: String,
-            val parentId: String?
+            var parentId: String?,
+            var trashed: Boolean = false
         )
 
         private data class UploadSession(
@@ -1140,17 +1362,35 @@ class DriveOffloadTest {
 
         fun storedParent(remoteId: String): String? = files.getValue(remoteId).parentId
 
-        fun folderCount(): Int = folders.size
+        fun folderCount(): Int = folders.values.count { !it.trashed }
 
         fun folderIdByPath(rawPath: String): String? {
             val expectedProp = DriveOffload.folderPropertyValue(rawPath)
-            return folders.values.firstOrNull { it.fmPath == expectedProp }?.id
+            return folders.values.firstOrNull { !it.trashed && it.fmPath == expectedProp }?.id
         }
 
         fun uploadCountForToken(token: String): Int = uploadsByToken[token]?.get() ?: 0
 
         fun markTrashed(remoteId: String) {
             files.getValue(remoteId).trashed = true
+        }
+
+        fun moveFile(remoteId: String, newParentId: String?) {
+            files.getValue(remoteId).parentId = newParentId
+        }
+
+        fun trashFolder(folderId: String) {
+            folders.getValue(folderId).trashed = true
+        }
+
+        fun seedFolder(name: String, parentId: String? = null): String {
+            val id = "remote_folder_${idSeq.getAndIncrement()}"
+            folders[id] = StoredFolder(id, name, "", parentId)
+            return id
+        }
+
+        fun seedFile(id: String, name: String, bytes: ByteArray, parentId: String? = null) {
+            files[id] = StoredFile(id, name, bytes, parentId)
         }
 
         private fun sha256(bytes: ByteArray): String =
@@ -1163,8 +1403,15 @@ class DriveOffloadTest {
             .put("sha256Checksum", sha256(f.bytes))
             .put("trashed", f.trashed)
             .put("ownedByMe", true)
+            .put("parents", JSONArray().put(f.parentId ?: rootFolderId))
             .put("capabilities", JSONObject().put("canDownload", true))
             .toString()
+
+        private fun queryParam(rawQuery: String, key: String): String? =
+            rawQuery.split("&")
+                .firstOrNull { it.startsWith("$key=") }
+                ?.removePrefix("$key=")
+                ?.let { URLDecoder.decode(it, "UTF-8") }
 
         override fun execute(
             url: String,
@@ -1227,28 +1474,72 @@ class DriveOffloadTest {
                     val id = "remote_file_${idSeq.getAndIncrement()}"
                     DriveOffload.Response(200, JSONObject().put("ids", JSONArray().put(id)).toString(), null, null)
                 }
+                method == "GET" && path == "/drive/v3/files/root" -> {
+                    if (denyRootMetadataLookup.get()) {
+                        DriveOffload.Response(404, """{"error":{"code":404,"message":"File not found: root"}}""", null, null)
+                    } else {
+                        DriveOffload.Response(200, JSONObject().put("id", rootFolderId).toString(), null, null)
+                    }
+                }
                 method == "GET" && path == "/drive/v3/files" -> {
-                    val qParam = query.split("&").firstOrNull { it.startsWith("q=") }?.removePrefix("q=").orEmpty()
-                    val decodedQ = URLDecoder.decode(qParam, "UTF-8")
+                    val decodedQ = queryParam(query, "q").orEmpty()
+                    val pageSize = queryParam(query, "pageSize")?.toIntOrNull()?.coerceAtLeast(1) ?: 100
+                    val offset = queryParam(query, "pageToken")?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+                    val fieldsParam = queryParam(query, "fields").orEmpty()
                     val fmPathMatch = Regex("value='([^']*)'").find(decodedQ)?.groupValues?.get(1)
                     val parentMatch = Regex("'([^']+)' in parents").find(decodedQ)?.groupValues?.get(1)
-                    val matched = folders.values.filter { f ->
-                        val parentMatches = when (parentMatch) {
-                            null -> true
-                            "root" -> f.parentId == null || f.parentId == "root"
-                            else -> f.parentId == parentMatch
-                        }
-                        (fmPathMatch == null || f.fmPath == fmPathMatch) && parentMatches
+                    val nameMatch = Regex("name='((?:\\\\.|[^'\\\\])*)'").find(decodedQ)?.groupValues?.get(1)
+                        ?.replace("\\'", "'")?.replace("\\\\", "\\")
+                    val foldersOnly = decodedQ.contains("mimeType='application/vnd.google-apps.folder'")
+                    if (foldersOnly && fmPathMatch == null) {
+                        listPageRequests.incrementAndGet()
                     }
+                    val allMatched: List<JSONObject> = if (foldersOnly) {
+                        folders.values.filter { f ->
+                            val parentMatches = when (parentMatch) {
+                                null -> true
+                                "root" -> f.parentId == null || f.parentId == "root" || f.parentId == rootFolderId
+                                else -> f.parentId == parentMatch
+                            }
+                            !f.trashed &&
+                                (fmPathMatch == null || f.fmPath == fmPathMatch) &&
+                                (nameMatch == null || f.name == nameMatch) &&
+                                parentMatches
+                        }.sortedWith(compareBy<StoredFolder, String>(String.CASE_INSENSITIVE_ORDER) { it.name }.thenBy { it.id })
+                            .map { f ->
+                                JSONObject().put("id", f.id).put("name", f.name).apply {
+                                    if (f.parentId != null) put("parents", JSONArray().put(f.parentId))
+                                }
+                            }
+                    } else {
+                        files.values.filter { f ->
+                            val parentMatches = when (parentMatch) {
+                                null -> true
+                                "root" -> f.parentId == null || f.parentId == "root" || f.parentId == rootFolderId
+                                else -> f.parentId == parentMatch
+                            }
+                            !f.trashed &&
+                                (nameMatch == null || f.name == nameMatch) &&
+                                parentMatches
+                        }.sortedWith(compareBy<StoredFile, String>(String.CASE_INSENSITIVE_ORDER) { it.name }.thenBy { it.id })
+                            .map { f ->
+                                JSONObject()
+                                    .put("id", f.id)
+                                    .put("name", f.name)
+                                    .put("parents", JSONArray().put(f.parentId ?: rootFolderId))
+                            }
+                    }
+                    val pageSlice = if (offset >= allMatched.size) emptyList() else allMatched.subList(offset, minOf(offset + pageSize, allMatched.size))
                     val arr = JSONArray()
-                    matched.forEach {
-                        val obj = JSONObject().put("id", it.id).put("name", it.name)
-                        if (it.parentId != null) obj.put("parents", JSONArray().put(it.parentId))
-                        arr.put(obj)
+                    pageSlice.forEach { arr.put(it) }
+                    val resp = JSONObject().put("files", arr)
+                    if (offset + pageSlice.size < allMatched.size && fieldsParam.contains("nextPageToken")) {
+                        resp.put("nextPageToken", (offset + pageSlice.size).toString())
                     }
-                    DriveOffload.Response(200, JSONObject().put("files", arr).toString(), null, null)
+                    DriveOffload.Response(200, resp.toString(), null, null)
                 }
                 method == "POST" && path == "/drive/v3/files" -> {
+                    onFolderCreateHook?.invoke()
                     val reqJson = JSONObject(payload.toString(Charsets.UTF_8))
                     val props = reqJson.optJSONObject("appProperties")
                     if (props != null) {
@@ -1287,7 +1578,7 @@ class DriveOffloadTest {
                     if (folder != null) {
                         val meta = JSONObject().put("id", folder.id)
                             .put("mimeType", "application/vnd.google-apps.folder")
-                            .put("trashed", false)
+                            .put("trashed", folder.trashed)
                             .put("appProperties", JSONObject().put("fm_path", folder.fmPath))
                             .put("parents", JSONArray().apply { folder.parentId?.let { put(it) } })
                         return DriveOffload.Response(200, meta.toString(), null, null)

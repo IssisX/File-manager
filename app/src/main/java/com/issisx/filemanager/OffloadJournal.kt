@@ -14,6 +14,8 @@ class OffloadJournal(
 
     companion object {
         const val DB_VERSION = 3
+        /** Sentinel stored for v1/v2 migrated transfers whose Drive destination folder and mirror setting were not recorded. */
+        const val UNKNOWN_DEST_ID = "legacy:unknown"
     }
 
     enum class Status { QUEUED, UPLOADING, PAUSED, FAILED, VERIFIED, REMOVED }
@@ -44,8 +46,10 @@ class OffloadJournal(
     ) {
         val isPending: Boolean get() = !verified && !removed
         val isReadyForRemoval: Boolean get() = verified && !removed
+        val hasUnknownDestination: Boolean get() = destFolderId == UNKNOWN_DEST_ID
 
         fun destinationDisplayName(): String = when {
+            hasUnknownDestination -> "Unknown folder"
             destFolderName.isNotBlank() -> destFolderName
             destFolderId.isNotBlank() -> "Selected folder"
             mirrorFolders -> DriveOffload.OFFLOAD_ROOT_FOLDER
@@ -53,6 +57,7 @@ class OffloadJournal(
         }
 
         fun destinationSummary(): String {
+            if (hasUnknownDestination) return "Unknown folder"
             val base = destinationDisplayName()
             return if (mirrorFolders) "$base · keep subfolders" else base
         }
@@ -145,7 +150,7 @@ class OffloadJournal(
                 SELECT
                     account,path,bytes,modified,sha,remote,session,verified,removed,
                     status,bytes_uploaded,last_error,attempts,updated_at,account_email,
-                    '', '', 0
+                    '$UNKNOWN_DEST_ID', '', 0
                 FROM transfers"""
             )
             db.execSQL("DROP TABLE transfers")

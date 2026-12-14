@@ -29,7 +29,10 @@ import org.robolectric.shadows.ShadowEnvironment
 import java.io.File
 import java.nio.file.Files
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Rendered-screen inspection & regression tests for RecoveryActivity and DriveFlowUi
@@ -518,6 +521,208 @@ class RecoveryActivityUiTest {
             assertNotNull(recent)
             assertEquals(receipts.id, recent!!.id)
             assertEquals("Taxes 2026 / Receipts", recent.name)
+        } finally {
+            exec.shutdownNow()
+            journal.close()
+            controller.get().deleteDatabase(dbName)
+            rootDir.deleteRecursively()
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun uploadSelectionReleasesBusyBeforeAuthorizationAndOpensFolderBrowserRepeatedly() {
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().start().resume()
+        val dbName = "drive-auth-ui-${UUID.randomUUID()}.db"
+        val journal = OffloadJournal(controller.get(), dbName)
+        try {
+            val activity = controller.get()
+            val transport = DriveOffloadTest.LocalDriveTransport()
+            transport.seedFolder("Backups 2026", null)
+            val authCalls = AtomicInteger(0)
+
+            activity.driveAuthOverrideForTest = { deliverToken ->
+                authCalls.incrementAndGet()
+                deliverToken(transport.validToken)
+            }
+            activity.driveClientFactoryForTest = { token ->
+                DriveOffload(
+                    initialToken = token,
+                    journal = journal,
+                    transport = transport,
+                    storageAllowed = { true },
+                    sleepMillis = {}
+                )
+            }
+
+            val decor = activity.window.decorView
+            waitForText(activity, decor, 720, 1600) { it.contains("Files") }
+
+            // Navigate Files -> Documents -> select alpha_small.txt
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Files" }.performClick()
+            waitForText(activity, decor, 720, 1600) { it.contains("Documents") }
+            val docsLabel = collectViews(decor).filterIsInstance<TextView>().first { it.text == "Documents" }
+            var clickable: View? = docsLabel
+            while (clickable != null && !clickable.isClickable) clickable = clickable.parent as? View
+            clickable!!.performClick()
+            waitForText(activity, decor, 720, 1600) { it.contains("alpha_small.txt") }
+
+            val check = collectViews(decor).filterIsInstance<CheckBox>().first { it.contentDescription == "Select alpha_small.txt" }
+            check.isChecked = true
+            waitForText(activity, decor, 720, 1600) { it.contains("Upload") }
+
+            // Attempt 1: Tap Upload -> preflight finishes -> busy releases -> driveAuthorize runs -> folder browser opens.
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Upload" }.performClick()
+            val deadline1 = System.currentTimeMillis() + 5_000L
+            var browserDlg1: AlertDialog? = null
+            while (System.currentTimeMillis() < deadline1) {
+                Shadows.shadowOf(activity.mainLooper).idle()
+                val latest = ShadowAlertDialog.getLatestAlertDialog()
+                if (latest != null && latest.isShowing) {
+                    val t = visibleTexts(latest.window!!.decorView)
+                    if (t.contains("Backups 2026")) {
+                        browserDlg1 = latest
+                        break
+                    }
+                }
+                Thread.sleep(25)
+            }
+            assertEquals("Expected authorization to be reached on first upload attempt", 1, authCalls.get())
+            assertNotNull("Expected Google Drive destination browser dialog on first attempt", browserDlg1)
+            val statusAfter1 = visibleTexts(decor)
+            assertFalse("Must not stall with busy message: $statusAfter1", statusAfter1.any { it.contains("Wait for the current task") })
+            browserDlg1!!.dismiss()
+            Shadows.shadowOf(activity.mainLooper).idle()
+
+            // Attempt 2: Repeat Upload tap -> must also reach authorization and open the browser cleanly.
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Upload" }.performClick()
+            val deadline2 = System.currentTimeMillis() + 5_000L
+            var browserDlg2: AlertDialog? = null
+            while (System.currentTimeMillis() < deadline2) {
+                Shadows.shadowOf(activity.mainLooper).idle()
+                val latest = ShadowAlertDialog.getLatestAlertDialog()
+                if (latest != null && latest != browserDlg1 && latest.isShowing) {
+                    val t = visibleTexts(latest.window!!.decorView)
+                    if (t.contains("Backups 2026")) {
+                        browserDlg2 = latest
+                        break
+                    }
+                }
+                Thread.sleep(25)
+            }
+            assertEquals("Expected authorization to be reached on repeated upload attempt", 2, authCalls.get())
+            assertNotNull("Expected Google Drive destination browser dialog on repeated attempt", browserDlg2)
+            browserDlg2!!.dismiss()
+        } finally {
+            journal.close()
+            controller.get().deleteDatabase(dbName)
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun driveFolderBrowserPreventsQuickNavigationDuringFolderCreationAndReleasesControls() {
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().start().resume()
+        val rootDir = Files.createTempDirectory("drive-create-guard-").toFile().canonicalFile
+        val dbName = "drive-create-guard-${UUID.randomUUID()}.db"
+        val journal = OffloadJournal(controller.get(), dbName)
+        val exec = Executors.newCachedThreadPool()
+        try {
+            val activity = controller.get()
+            val transport = DriveOffloadTest.LocalDriveTransport()
+            val client = DriveOffload(
+                initialToken = transport.validToken,
+                journal = journal,
+                transport = transport,
+                storageAllowed = { true },
+                sleepMillis = {}
+            )
+            val account = client.account()
+            val recentFolder = client.createFolder("Recent Vault", null)
+            DriveDestinationStore.recordDestination(activity, account.id, recentFolder.id, recentFolder.name)
+
+            val f = File(rootDir, "Download/doc.pdf").apply {
+                parentFile?.mkdirs()
+                writeBytes("doc-bytes".toByteArray())
+            }
+            val item = Recovery.Item(f, "Download/doc.pdf", f.length(), f.lastModified())
+
+            val dialog = DriveFlowUi.showDestinationBrowserDialog(
+                activity = activity,
+                account = account,
+                items = listOf(item),
+                extraNotes = emptyList(),
+                client = client,
+                journal = journal,
+                ioExecutor = exec,
+                initialMirror = false,
+                initialPromptDelete = false
+            ) { _, _, _, _ -> }
+
+            val dlgRoot = dialog.window!!.decorView
+            val readyDeadline = System.currentTimeMillis() + 5_000L
+            while (System.currentTimeMillis() < readyDeadline) {
+                Shadows.shadowOf(activity.mainLooper).idle()
+                val newBtn = collectViews(dlgRoot).filterIsInstance<Button>().firstOrNull { it.text == "+ New folder" }
+                if (newBtn != null && newBtn.isEnabled) break
+                Thread.sleep(20)
+            }
+
+            // Pause folder creation mid-flight to simulate tapping My Drive / recent chip during creation.
+            val enteredCreate = CountDownLatch(1)
+            val releaseCreate = CountDownLatch(1)
+            transport.onFolderCreateHook = {
+                enteredCreate.countDown()
+                releaseCreate.await(5, TimeUnit.SECONDS)
+            }
+
+            // Open "+ New folder" dialog and submit "Photos 2026".
+            collectViews(dlgRoot).filterIsInstance<Button>().first { it.text == "+ New folder" }.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            val createDlg = ShadowAlertDialog.getLatestAlertDialog()
+            assertNotNull("Expected New Drive folder dialog", createDlg)
+            val createInput = collectViews(createDlg!!.window!!.decorView).filterIsInstance<EditText>().first()
+            createInput.setText("Photos 2026")
+            createDlg.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+
+            assertTrue("Expected folder creation API call to be in flight", enteredCreate.await(5, TimeUnit.SECONDS))
+            Shadows.shadowOf(activity.mainLooper).idle()
+
+            // While creating, Upload now, + New folder, Refresh, My Drive chip, and Recent Vault chip must be disabled/guarded.
+            val myDriveChip = collectViews(dlgRoot).filterIsInstance<Button>().first { it.text == "My Drive" }
+            val recentChip = collectViews(dlgRoot).filterIsInstance<Button>().first { it.text == "Recent Vault" }
+            val newFolderBtn = collectViews(dlgRoot).filterIsInstance<Button>().first { it.text == "+ New folder" }
+            val refreshBtn = collectViews(dlgRoot).filterIsInstance<Button>().first { it.text == "Refresh" }
+            val uploadBtn = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+
+            assertFalse("My Drive chip must be disabled during folder creation", myDriveChip.isEnabled)
+            assertFalse("Recent chip must be disabled during folder creation", recentChip.isEnabled)
+            assertFalse("New folder must be disabled during folder creation", newFolderBtn.isEnabled)
+            assertFalse("Refresh must be disabled during folder creation", refreshBtn.isEnabled)
+            assertFalse("Upload now must be disabled during folder creation", uploadBtn.isEnabled)
+
+            // Even a forced click on quick chips while creating must not supersede creation or wedge controls.
+            myDriveChip.callOnClick()
+            recentChip.callOnClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+
+            // Complete folder creation -> all controls must re-enable cleanly with the new folder selected!
+            releaseCreate.countDown()
+            val doneDeadline = System.currentTimeMillis() + 5_000L
+            while (System.currentTimeMillis() < doneDeadline) {
+                Shadows.shadowOf(activity.mainLooper).idle()
+                if (uploadBtn.isEnabled && visibleTexts(dlgRoot).any { it.contains("Photos 2026") }) break
+                Thread.sleep(20)
+            }
+            assertTrue("Upload now must be re-enabled after folder creation", uploadBtn.isEnabled)
+            assertTrue("New folder must be re-enabled after folder creation", newFolderBtn.isEnabled)
+            assertTrue("Refresh must be re-enabled after folder creation", refreshBtn.isEnabled)
+            assertTrue("My Drive chip must be re-enabled after folder creation", collectViews(dlgRoot).filterIsInstance<Button>().first { it.text == "My Drive" }.isEnabled)
+            assertTrue("Created folder should be selected", visibleTexts(dlgRoot).any { it.contains("Destination: Recent Vault / Photos 2026") })
+            dialog.dismiss()
         } finally {
             exec.shutdownNow()
             journal.close()

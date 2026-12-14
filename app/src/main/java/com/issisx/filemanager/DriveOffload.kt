@@ -35,7 +35,7 @@ class DriveOffload(
         private const val FOLDER_MIME = "application/vnd.google-apps.folder"
         private const val API = "https://www.googleapis.com/drive/v3"
         private const val UPLOAD = "https://www.googleapis.com/upload/drive/v3/files"
-        private const val FIELDS = "id,name,size,sha256Checksum,trashed,ownedByMe,capabilities(canDownload)"
+        private const val FIELDS = "id,name,size,sha256Checksum,trashed,ownedByMe,parents,capabilities(canDownload)"
         private const val CHUNK = 4 * 1024 * 1024 // 4 MiB (multiple of Drive's 256 KiB chunk requirement)
         private const val STREAM_BUF = 64 * 1024
         private val ALLOWED_HOSTS = setOf("www.googleapis.com", "upload.googleapis.com")
@@ -136,6 +136,7 @@ class DriveOffload(
         val mirrorFolders: Boolean = false
     ) {
         fun destinationDisplayName(): String = when {
+            destinationFolderId == OffloadJournal.UNKNOWN_DEST_ID -> "Unknown folder"
             destinationFolderName.isNotBlank() -> destinationFolderName
             destinationFolderId.isNotBlank() -> "Selected folder"
             mirrorFolders -> OFFLOAD_ROOT_FOLDER
@@ -500,14 +501,19 @@ class DriveOffload(
         id(ok(requestWithRetry("$API/files/generateIds?count=1&space=drive")).getJSONArray("ids").getString(0))
 
     private val folderCache = HashMap<String, String>()
+    @Volatile private var cachedRootFolderId: String? = null
 
-    private fun ensureFolder(name: String, pathKey: String, parentId: String?): String {
+    private fun escapeDriveQueryLiteral(value: String): String =
+        value.replace("\\", "\\\\").replace("'", "\\'")
+
+    private fun findFolder(pathKey: String, parentId: String?, useCache: Boolean = true): String? {
         val propValue = folderPropertyValue(pathKey)
-        folderCache[propValue]?.let { return it }
+        if (useCache) folderCache[propValue]?.let { return it }
         val q = buildString {
             append("mimeType='").append(FOLDER_MIME).append("' and trashed=false")
             append(" and appProperties has { key='fm_path' and value='").append(propValue).append("' }")
             if (parentId != null) append(" and '").append(id(parentId)).append("' in parents")
+            else append(" and 'root' in parents")
         }
         val encoded = URLEncoder.encode(q, "UTF-8")
         val found = ok(requestWithRetry("$API/files?q=$encoded&spaces=drive&fields=files(id)&pageSize=1"))
@@ -517,6 +523,13 @@ class DriveOffload(
             folderCache[propValue] = existingId
             return existingId
         }
+        folderCache.remove(propValue)
+        return null
+    }
+
+    private fun ensureFolder(name: String, pathKey: String, parentId: String?): String {
+        findFolder(pathKey, parentId)?.let { return it }
+        val propValue = folderPropertyValue(pathKey)
         // Drive accepts generated IDs for folders. Retry the same identity after an ambiguous response.
         val folderId = newId()
         val body = JSONObject()
@@ -551,21 +564,35 @@ class DriveOffload(
 
     fun listFolders(parentId: String? = null): List<DriveFolder> {
         checkActive()
-        val parentClause = if (parentId.isNullOrBlank()) "'root' in parents" else "'${id(parentId)}' in parents"
+        val normalizedParent = parentId?.trim()?.takeIf { it.isNotEmpty() }?.let { id(it) }
+        val parentClause = if (normalizedParent == null) "'root' in parents" else "'$normalizedParent' in parents"
         val q = "mimeType='$FOLDER_MIME' and trashed=false and $parentClause"
         val encoded = URLEncoder.encode(q, "UTF-8")
-        val json = ok(requestWithRetry("$API/files?q=$encoded&spaces=drive&fields=files(id,name,parents)&orderBy=name&pageSize=100"))
-        val arr = json.optJSONArray("files") ?: return emptyList()
-        return buildList {
-            for (i in 0 until arr.length()) {
-                val obj = arr.optJSONObject(i) ?: continue
-                val folderId = obj.optString("id").trim()
-                val folderName = obj.optString("name").trim()
-                if (folderId.isEmpty() || folderName.isEmpty()) continue
-                val pid = obj.optJSONArray("parents")?.optString(0)?.takeIf { it.isNotBlank() && it != "root" } ?: parentId
-                add(DriveFolder(id = folderId, name = folderName, parentId = pid))
+        val collected = ArrayList<DriveFolder>()
+        val seenIds = HashSet<String>()
+        val seenTokens = HashSet<String>()
+        var pageToken: String? = null
+        while (true) {
+            checkActive()
+            val tokenSuffix = if (pageToken != null) "&pageToken=${URLEncoder.encode(pageToken, "UTF-8")}" else ""
+            val url = "$API/files?q=$encoded&spaces=drive&fields=nextPageToken,files(id,name,parents)&orderBy=name&pageSize=100$tokenSuffix"
+            val json = ok(requestWithRetry(url))
+            val arr = json.optJSONArray("files")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val folderId = obj.optString("id").trim()
+                    val folderName = obj.optString("name").trim()
+                    if (folderId.isEmpty() || folderName.isEmpty() || !seenIds.add(folderId)) continue
+                    val pid = obj.optJSONArray("parents")?.optString(0)?.takeIf { it.isNotBlank() && it != "root" } ?: normalizedParent
+                    collected.add(DriveFolder(id = folderId, name = folderName, parentId = pid))
+                }
             }
-        }.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+            val next = json.optString("nextPageToken").trim()
+            if (next.isEmpty() || !seenTokens.add(next)) break
+            pageToken = next
+        }
+        return collected.sortedWith(compareBy<DriveFolder, String>(String.CASE_INSENSITIVE_ORDER) { it.name }.thenBy { it.id })
     }
 
     fun createFolder(rawName: String, parentId: String? = null): DriveFolder {
@@ -613,12 +640,131 @@ class DriveOffload(
         return DriveFolder(id = folderId, name = OFFLOAD_ROOT_FOLDER, parentId = null)
     }
 
+    private sealed class ExpectedPlacement {
+        data object Unknown : ExpectedPlacement()
+        data object MyDriveRoot : ExpectedPlacement()
+        data class Folder(val folderId: String) : ExpectedPlacement()
+        data object MissingFolder : ExpectedPlacement()
+    }
+
+    private fun hasParent(meta: JSONObject, expectedParentId: String): Boolean {
+        val parents = meta.optJSONArray("parents") ?: return false
+        for (i in 0 until parents.length()) {
+            if (parents.optString(i) == expectedParentId) return true
+        }
+        return false
+    }
+
+    private fun resolveMyDriveRootId(): String? {
+        cachedRootFolderId?.let { return it }
+        val r = requestWithRetry("$API/files/root?fields=id", acceptCodes = setOf(403, 404))
+        if (r.code !in 200..299) return null
+        val rootId = JSONObject(r.body).optString("id").trim()
+        if (rootId.isEmpty()) return null
+        val validated = id(rootId)
+        cachedRootFolderId = validated
+        return validated
+    }
+
+    private fun isInMyDriveRoot(meta: JSONObject): Boolean {
+        if (hasParent(meta, "root")) return true
+        val rootId = resolveMyDriveRootId()
+        if (rootId != null) return hasParent(meta, rootId)
+        // Strict drive.file fallback when files/root is inaccessible: verify via server-side 'root' in parents query.
+        val remoteId = meta.optString("id").trim()
+        if (remoteId.isEmpty()) return false
+        val remoteName = meta.optString("name").trim()
+        val q = buildString {
+            append("'root' in parents and trashed=false")
+            if (remoteName.isNotEmpty()) {
+                append(" and name='").append(escapeDriveQueryLiteral(remoteName)).append("'")
+            }
+        }
+        val encoded = URLEncoder.encode(q, "UTF-8")
+        val seenTokens = HashSet<String>()
+        var pageToken: String? = null
+        while (true) {
+            checkActive()
+            val tokenSuffix = if (pageToken != null) "&pageToken=${URLEncoder.encode(pageToken, "UTF-8")}" else ""
+            val url = "$API/files?q=$encoded&spaces=drive&fields=nextPageToken,files(id,parents)&pageSize=100$tokenSuffix"
+            val json = ok(requestWithRetry(url))
+            val arr = json.optJSONArray("files")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    if (obj.optString("id") == remoteId) {
+                        val discoveredRoot = obj.optJSONArray("parents")?.optString(0)?.trim().orEmpty()
+                        if (discoveredRoot.isNotEmpty() && discoveredRoot != "root") {
+                            cachedRootFolderId = discoveredRoot
+                        }
+                        return true
+                    }
+                }
+            }
+            val next = json.optString("nextPageToken").trim()
+            if (next.isEmpty() || !seenTokens.add(next)) break
+            pageToken = next
+        }
+        return false
+    }
+
+    private fun matchesPlacement(meta: JSONObject, placement: ExpectedPlacement): Boolean = when (placement) {
+        ExpectedPlacement.Unknown -> true
+        ExpectedPlacement.MissingFolder -> false
+        ExpectedPlacement.MyDriveRoot -> isInMyDriveRoot(meta)
+        is ExpectedPlacement.Folder -> hasParent(meta, placement.folderId)
+    }
+
+    private fun matchesTarget(
+        meta: JSONObject,
+        remoteId: String,
+        bytes: Long,
+        sha: String,
+        placement: ExpectedPlacement
+    ): Boolean = matches(meta, remoteId, bytes, sha) && matchesPlacement(meta, placement)
+
+    /** Look up expected target folder without creating missing folders on Drive. */
+    private fun resolveExpectedPlacement(
+        itemPath: String,
+        destinationFolderId: String,
+        mirrorFolders: Boolean
+    ): ExpectedPlacement {
+        val cleanDestId = destinationFolderId.trim()
+        if (cleanDestId == OffloadJournal.UNKNOWN_DEST_ID) return ExpectedPlacement.Unknown
+        if (!mirrorFolders) {
+            return if (cleanDestId.isEmpty()) ExpectedPlacement.MyDriveRoot
+            else ExpectedPlacement.Folder(id(cleanDestId))
+        }
+        var currentId = if (cleanDestId.isNotEmpty()) {
+            id(cleanDestId)
+        } else {
+            findFolder("", null, useCache = false) ?: return ExpectedPlacement.MissingFolder
+        }
+        val parentRel = itemPath.substringBeforeLast('/', "")
+        if (parentRel.isEmpty()) return ExpectedPlacement.Folder(currentId)
+        var prefix = ""
+        for (segment in parentRel.split('/').filter { it.isNotEmpty() }) {
+            prefix = if (prefix.isEmpty()) segment else "$prefix/$segment"
+            val pathKey = if (cleanDestId.isEmpty()) prefix else "$cleanDestId/$prefix"
+            currentId = findFolder(pathKey, currentId, useCache = false) ?: return ExpectedPlacement.MissingFolder
+        }
+        return ExpectedPlacement.Folder(currentId)
+    }
+
     private fun resolveDestinationFolder(
         itemPath: String,
         destinationFolderId: String,
         mirrorFolders: Boolean
     ): String? {
         val cleanDestId = destinationFolderId.trim()
+        if (cleanDestId == OffloadJournal.UNKNOWN_DEST_ID) {
+            throw DriveException(
+                kind = ErrorKind.INVALID_REQUEST,
+                httpCode = 400,
+                reason = "unknownDestination",
+                message = "The Drive folder for this earlier upload is unknown. Start a new upload to choose a folder."
+            )
+        }
         if (!mirrorFolders) {
             return cleanDestId.takeIf { it.isNotEmpty() }?.let { id(it) }
         }
@@ -690,12 +836,12 @@ class DriveOffload(
         checkActive()
         bindAccount(account)
         val normDestId = destinationFolderId.trim()
-        val normDestName = destinationFolderName.trim().ifEmpty {
-            when {
-                normDestId.isNotEmpty() -> "Selected folder"
-                mirrorFolders -> OFFLOAD_ROOT_FOLDER
-                else -> "My Drive"
-            }
+        val normDestName = when {
+            normDestId == OffloadJournal.UNKNOWN_DEST_ID -> ""
+            destinationFolderName.trim().isNotEmpty() -> destinationFolderName.trim()
+            normDestId.isNotEmpty() -> "Selected folder"
+            mirrorFolders -> OFFLOAD_ROOT_FOLDER
+            else -> "My Drive"
         }
         val sha = hash(root, item, { checkActive() }) { hashed, total ->
             val pct = if (total > 0L) ((hashed * 100L) / total).toInt().coerceIn(0, 100) else 100
@@ -739,8 +885,13 @@ class DriveOffload(
         journal.promoteWithSha(entry)
 
         var meta = metadata(entry.remote)
-        if (meta != null && !matches(meta, entry.remote, item.bytes, sha)) {
-            // Remote copy was trashed, corrupted, or replaced; allocate a fresh ID so retry succeeds cleanly.
+        var activePlacement: ExpectedPlacement = if (meta != null || entry.session.isNotEmpty()) {
+            resolveExpectedPlacement(item.path, normDestId, mirrorFolders)
+        } else {
+            ExpectedPlacement.Unknown
+        }
+        if (meta != null && !matchesTarget(meta, entry.remote, item.bytes, sha, activePlacement)) {
+            // Remote copy was trashed, corrupted, replaced, or moved out of the requested Drive folder; upload a fresh copy.
             entry = entry.copy(
                 remote = newId(),
                 session = "",
@@ -759,6 +910,14 @@ class DriveOffload(
             var position = 0L
             var completed = false
 
+            if (session.isNotEmpty() && activePlacement == ExpectedPlacement.MissingFolder) {
+                // Target mirrored folder no longer exists; discard stale session so begin() recreates the folder cleanly.
+                session = ""
+                position = 0L
+                entry = entry.copy(session = "", bytesUploaded = 0L)
+                journal.save(entry)
+            }
+
             if (session.isNotEmpty()) {
                 val probe = probeSession(session, item.bytes)
                 when (probe.code) {
@@ -773,9 +932,9 @@ class DriveOffload(
                         progress(position, item.bytes)
                     }
                     404, 410 -> {
-                        // Session may have expired or already finalized on Drive; check metadata before restarting.
+                        // Session may have expired or already finalized on Drive; check metadata and placement before restarting.
                         meta = metadata(entry.remote)
-                        if (meta != null && matches(meta, entry.remote, item.bytes, sha)) {
+                        if (meta != null && matchesTarget(meta, entry.remote, item.bytes, sha, activePlacement)) {
                             completed = true
                             position = item.bytes
                         } else {
@@ -784,6 +943,7 @@ class DriveOffload(
                             position = 0L
                             entry = entry.copy(session = "", bytesUploaded = 0L)
                             journal.save(entry)
+                            meta = null
                         }
                     }
                     else -> throw parseDriveError(probe.code, probe.body, probe.retryAfterSeconds)
@@ -796,12 +956,17 @@ class DriveOffload(
                     checkActive()
                     if (session.isEmpty()) {
                         val parentFolderId = resolveDestinationFolder(item.path, normDestId, mirrorFolders)
+                        activePlacement = if (parentFolderId != null) {
+                            ExpectedPlacement.Folder(parentFolderId)
+                        } else {
+                            ExpectedPlacement.MyDriveRoot
+                        }
                         session = try {
                             begin(item, entry.remote, parentFolderId)
                         } catch (e: DriveException) {
                             if (e.kind == ErrorKind.CONFLICT) {
                                 val existingMeta = metadata(entry.remote)
-                                if (existingMeta != null && matches(existingMeta, entry.remote, item.bytes, sha)) {
+                                if (existingMeta != null && matchesTarget(existingMeta, entry.remote, item.bytes, sha, activePlacement)) {
                                     meta = existingMeta
                                     completed = true
                                     break@uploadLoop
@@ -934,7 +1099,7 @@ class DriveOffload(
                                     }
                                     404, 410 -> {
                                         val checkMeta = metadata(entry.remote)
-                                        if (checkMeta != null && matches(checkMeta, entry.remote, item.bytes, sha)) {
+                                        if (checkMeta != null && matchesTarget(checkMeta, entry.remote, item.bytes, sha, activePlacement)) {
                                             meta = checkMeta
                                             position = item.bytes
                                             completed = true
@@ -990,8 +1155,8 @@ class DriveOffload(
             progress(item.bytes, item.bytes)
         }
 
-        require(meta != null && matches(meta, entry.remote, item.bytes, sha)) {
-            "Drive SHA-256, size or download access not verified; original retained"
+        require(meta != null && matchesTarget(meta, entry.remote, item.bytes, sha, activePlacement)) {
+            "Drive SHA-256, size, folder placement, or download access not verified; original retained"
         }
         val postSha = hash(root, item, { checkActive() }) { hashed, total ->
             val pct = if (total > 0L) ((hashed * 100L) / total).toInt().coerceIn(0, 100) else 100

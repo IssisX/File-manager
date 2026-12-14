@@ -2429,6 +2429,9 @@ class RecoveryActivity : Activity() {
         }
     }
 
+    internal var driveAuthOverrideForTest: (((String) -> Unit) -> Unit)? = null
+    internal var driveClientFactoryForTest: ((String) -> DriveOffload)? = null
+
     private fun driveAuthorize(next: (String) -> Unit) {
         if (!allowed()) return
         if (busy) {
@@ -2438,6 +2441,12 @@ class RecoveryActivity : Activity() {
         }
         if (driveContinuation != null) {
             setStatus("Connecting to Google Drive…")
+            return
+        }
+        driveAuthOverrideForTest?.let { override ->
+            driveContinuation = next
+            setStatus("Connecting to Google Drive…")
+            override { token -> acceptDrive(token) }
             return
         }
         driveContinuation = next
@@ -2592,22 +2601,23 @@ class RecoveryActivity : Activity() {
             openDrivePage()
             return
         }
-        runTask("Checking selected files…") {
+        runTaskWithNext("Checking selected files…") {
             val (valid, rejected, _) = preflightForDrive(items)
-            ui {
-                if (!granted()) return@ui
-                if (valid.isEmpty()) {
-                    UiKit.showPlainDialog(
-                        context = this,
-                        title = "No files ready to upload",
-                        summary = "The selected files changed or are no longer available.",
-                        details = rejected.take(25).joinToString("\n").ifBlank { null },
-                        positiveLabel = "OK"
-                    )
-                    return@ui
-                }
-                driveAuthorize { token ->
-                    openDriveDestinationBrowser(token, valid, rejected)
+            return@runTaskWithNext {
+                if (granted()) {
+                    if (valid.isEmpty()) {
+                        UiKit.showPlainDialog(
+                            context = this,
+                            title = "No files ready to upload",
+                            summary = "The selected files changed or are no longer available.",
+                            details = rejected.take(25).joinToString("\n").ifBlank { null },
+                            positiveLabel = "OK"
+                        )
+                    } else {
+                        driveAuthorize { token ->
+                            openDriveDestinationBrowser(token, valid, rejected)
+                        }
+                    }
                 }
             }
         }
@@ -2619,7 +2629,8 @@ class RecoveryActivity : Activity() {
         extraNotes: List<String>
     ) {
         runTask("Checking Google Drive account…") {
-            val client = DriveOffload(token, offloadJournal, tokenRefresher = { refreshDriveTokenSync() })
+            val client = driveClientFactoryForTest?.invoke(token)
+                ?: DriveOffload(token, offloadJournal, tokenRefresher = { refreshDriveTokenSync() })
             activeDriveClient = client
             try {
                 val account = client.account()
@@ -3142,7 +3153,11 @@ class RecoveryActivity : Activity() {
             append("Size: ").append(bytes(item.bytes)).append('\n')
             append("Modified: ").append(modStr)
             if (matchingReceipt != null) {
-                append("\nGoogle Drive: Backed up to ").append(matchingReceipt.destinationSummary())
+                if (matchingReceipt.hasUnknownDestination) {
+                    append("\nGoogle Drive: Backed up (folder unknown)")
+                } else {
+                    append("\nGoogle Drive: Backed up to ").append(matchingReceipt.destinationSummary())
+                }
             }
         }
         box.addView(UiKit.label(this, infoText, 13.5f, UiKit.INK).apply { setTextIsSelectable(true) })
@@ -3438,13 +3453,21 @@ class RecoveryActivity : Activity() {
     }
 
     private fun runTask(initialMessage: String = "Working…", ai: Boolean = false, action: () -> Unit) {
+        runTaskWithNext(initialMessage, ai) {
+            action()
+            null
+        }
+    }
+
+    private fun runTaskWithNext(initialMessage: String = "Working…", ai: Boolean = false, action: () -> (() -> Unit)?) {
         if (busy) return
         busy = true
         setStatus(initialMessage, ai = ai)
         worker.execute {
             running = Thread.currentThread()
+            var continuation: (() -> Unit)? = null
             try {
-                action()
+                continuation = action()
             } catch (_: InterruptedException) {
                 update("Stopped")
             } catch (e: Exception) {
@@ -3452,10 +3475,12 @@ class RecoveryActivity : Activity() {
             } finally {
                 running = null
                 Thread.interrupted()
+                val next = continuation
                 ui {
                     busy = false
                     statusUsesAi = false
                     refreshWork()
+                    next?.invoke()
                 }
             }
         }

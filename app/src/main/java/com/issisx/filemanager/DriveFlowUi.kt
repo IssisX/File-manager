@@ -248,6 +248,7 @@ object DriveFlowUi {
         var loading = true
         var creatingFolder = false
         var loadSeq = 0L
+        var createSeq = 0L
 
         val outer = UiKit.vertical(activity).apply {
             setPadding(UiKit.dp(activity, 16), UiKit.dp(activity, 10), UiKit.dp(activity, 16), UiKit.dp(activity, 10))
@@ -382,7 +383,9 @@ object DriveFlowUi {
                 "Destination: $baseDest"
             }
 
-            val matching = existingReceipts.filter { it.destFolderId == selectedDestId && it.mirrorFolders == mirror }
+            val matching = existingReceipts.filter {
+                !it.hasUnknownDestination && it.destFolderId == selectedDestId && it.mirrorFolders == mirror
+            }
                 .associateBy { Triple(it.path, it.bytes, it.modified) }
             val resumable = items.count {
                 val e = matching[Triple(it.path, it.bytes, it.modified)]
@@ -411,6 +414,9 @@ object DriveFlowUi {
             UiKit.applyEnabledState(upButton, pathStack.isNotEmpty() && !loading && !creatingFolder)
             UiKit.applyEnabledState(newFolderButton, !loading && !creatingFolder)
             UiKit.applyEnabledState(refreshButton, !loading && !creatingFolder)
+            for (i in 0 until quickRow.childCount) {
+                UiKit.applyEnabledState(quickRow.getChildAt(i), !creatingFolder)
+            }
             dialogHolder[0]?.getButton(AlertDialog.BUTTON_POSITIVE)?.let { pos ->
                 UiKit.applyEnabledState(pos, !creatingFolder)
             }
@@ -470,6 +476,7 @@ object DriveFlowUi {
                             setPadding(UiKit.dp(activity, 8), 0, UiKit.dp(activity, 4), 0)
                         })
                         row.setOnClickListener {
+                            if (loading || creatingFolder) return@setOnClickListener
                             pathStack.add(folder)
                             selectedDestId = folder.id
                             selectedDestName = pathStack.joinToString(" / ") { it.name }
@@ -493,7 +500,11 @@ object DriveFlowUi {
             quickRow.removeAllViews()
             var chipCount = 0
             fun addChip(label: String, isSelected: Boolean, onClick: () -> Unit) {
-                val c = UiKit.chip(activity, label, isSelected, onClick)
+                val c = UiKit.chip(activity, label, isSelected) {
+                    if (creatingFolder) return@chip
+                    onClick()
+                }
+                UiKit.applyEnabledState(c, !creatingFolder)
                 quickRow.addView(
                     c,
                     LinearLayout.LayoutParams(-2, UiKit.dp(activity, 44)).apply {
@@ -503,6 +514,7 @@ object DriveFlowUi {
                 chipCount++
             }
             addChip("My Drive", selectedDestId.isEmpty()) {
+                if (creatingFolder) return@addChip
                 pathStack.clear()
                 selectedDestId = ""
                 selectedDestName = "My Drive"
@@ -516,15 +528,20 @@ object DriveFlowUi {
                     if (loading || creatingFolder) return@addChip
                     creatingFolder = true
                     loading = true
-                    renderFolderList()
                     val seq = ++loadSeq
+                    createSeq = seq
+                    renderFolderList()
                     ioExecutor.execute {
                         try {
                             val rootFolder = client.ensureDefaultOffloadRoot()
                             val kids = client.listFolders(rootFolder.id)
                             activity.runOnUiThread {
-                                if (seq != loadSeq || activity.isFinishing || activity.isDestroyed) return@runOnUiThread
-                                creatingFolder = false
+                                if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+                                if (seq == createSeq) creatingFolder = false
+                                if (seq != loadSeq) {
+                                    renderFolderList()
+                                    return@runOnUiThread
+                                }
                                 loading = false
                                 loadError = null
                                 loadErrorDetail = null
@@ -539,8 +556,12 @@ object DriveFlowUi {
                             }
                         } catch (e: Exception) {
                             activity.runOnUiThread {
-                                if (seq != loadSeq || activity.isFinishing || activity.isDestroyed) return@runOnUiThread
-                                creatingFolder = false
+                                if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+                                if (seq == createSeq) creatingFolder = false
+                                if (seq != loadSeq) {
+                                    renderFolderList()
+                                    return@runOnUiThread
+                                }
                                 loading = false
                                 loadError = e.message ?: "Could not open ${DriveOffload.OFFLOAD_ROOT_FOLDER}"
                                 loadErrorDetail = (e as? DriveOffload.DriveException)?.technicalDetail
@@ -552,6 +573,7 @@ object DriveFlowUi {
             }
             recents.filter { !it.isRoot }.forEach { dest ->
                 addChip(dest.displayName(), selectedDestId == dest.id) {
+                    if (creatingFolder) return@addChip
                     pathStack.clear()
                     pathStack.add(DriveOffload.DriveFolder(dest.id, dest.displayName(), null))
                     selectedDestId = dest.id
@@ -640,16 +662,21 @@ object DriveFlowUi {
                 createDlg.dismiss()
                 creatingFolder = true
                 loading = true
-                renderFolderList()
                 val parentId = pathStack.lastOrNull()?.id
                 val seq = ++loadSeq
+                createSeq = seq
+                renderFolderList()
                 ioExecutor.execute {
                     try {
                         val created = client.createFolder(raw, parentId)
                         val kids = client.listFolders(created.id)
                         activity.runOnUiThread {
-                            if (seq != loadSeq || activity.isFinishing || activity.isDestroyed) return@runOnUiThread
-                            creatingFolder = false
+                            if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+                            if (seq == createSeq) creatingFolder = false
+                            if (seq != loadSeq) {
+                                renderFolderList()
+                                return@runOnUiThread
+                            }
                             loading = false
                             loadError = null
                             loadErrorDetail = null
@@ -663,8 +690,12 @@ object DriveFlowUi {
                         }
                     } catch (e: Exception) {
                         activity.runOnUiThread {
-                            if (seq != loadSeq || activity.isFinishing || activity.isDestroyed) return@runOnUiThread
-                            creatingFolder = false
+                            if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+                            if (seq == createSeq) creatingFolder = false
+                            if (seq != loadSeq) {
+                                renderFolderList()
+                                return@runOnUiThread
+                            }
                             loading = false
                             loadError = e.message ?: "Could not create folder"
                             loadErrorDetail = (e as? DriveOffload.DriveException)?.technicalDetail
@@ -893,7 +924,11 @@ object DriveFlowUi {
 
             val metaLine = buildString {
                 append(UiKit.formatBytes(activity, entry.bytes))
-                append(" · To ").append(entry.destinationSummary())
+                if (entry.hasUnknownDestination) {
+                    append(" · Folder unknown")
+                } else {
+                    append(" · To ").append(entry.destinationSummary())
+                }
                 if (entry.accountEmail.isNotBlank()) append(" · ").append(entry.accountEmail)
             }
             card.addView(
@@ -960,9 +995,19 @@ object DriveFlowUi {
             if (entry.sha.isNotBlank() || entry.remote.isNotBlank()) {
                 val tech = buildString {
                     if (entry.remote.isNotBlank()) append("Drive file ID: ").append(entry.remote).append('\n')
-                    if (entry.destFolderId.isNotBlank()) append("Destination folder ID: ").append(entry.destFolderId).append('\n')
+                    if (entry.hasUnknownDestination) {
+                        append("Destination: Unknown (earlier upload)\n")
+                    } else if (entry.destFolderId.isNotBlank()) {
+                        append("Destination folder ID: ").append(entry.destFolderId).append('\n')
+                    }
                     if (entry.sha.isNotBlank()) append("SHA-256: ").append(entry.sha).append('\n')
-                    append("Keep subfolders: ").append(if (entry.mirrorFolders) "Yes" else "No")
+                    append("Keep subfolders: ").append(
+                        when {
+                            entry.hasUnknownDestination -> "Unknown"
+                            entry.mirrorFolders -> "Yes"
+                            else -> "No"
+                        }
+                    )
                 }
                 card.addView(
                     UiKit.expandableDetails(activity, tech, copyLabel = entry.path),
