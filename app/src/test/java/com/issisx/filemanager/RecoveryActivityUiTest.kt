@@ -1014,7 +1014,7 @@ class RecoveryActivityUiTest {
 
     @Test
     @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
-    fun goalPlanDriveHandoffStaysPendingOnCancelAndMarksQueuedOnlyAfterUploadStarts() {
+    fun goalPlanDriveHandoffStaysPendingUntilServiceCommitsQueue() {
         val clip = File(tempStorageRoot, "DCIM/archive_clip.mp4").apply {
             parentFile?.mkdirs()
             writeBytes(ByteArray(2048) { it.toByte() })
@@ -1072,6 +1072,16 @@ class RecoveryActivityUiTest {
             val activity = controller.get()
             val transport = DriveOffloadTest.LocalDriveTransport()
             transport.seedFolder("Media Vault", null)
+            DriveTransferService.clientFactory = { req, serviceJournal ->
+                DriveOffload(
+                    initialToken = req.token,
+                    journal = serviceJournal,
+                    tokenRefresher = req.tokenRefresher,
+                    transport = transport,
+                    storageAllowed = { true },
+                    sleepMillis = {}
+                )
+            }
 
             activity.driveAuthOverrideForTest = { deliver -> deliver(transport.validToken) }
             activity.driveClientFactoryForTest = { token ->
@@ -1155,18 +1165,41 @@ class RecoveryActivityUiTest {
             driveDlg2!!.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
             Shadows.shadowOf(activity.mainLooper).idle()
 
-            // Now DriveTransferService.startBatch succeeded -> action MUST be QUEUED_DRIVE and plan COMPLETED!
-            val checkStore2 = GoalPlanStore(ctx)
+            // Android accepted an in-memory service request, but no journal write has happened yet.
+            GoalPlanStore(ctx).use { checkStore ->
+                val beforeQueue = checkStore.getPlan(planId)!!
+                assertEquals(GoalPlanStore.ExecStatus.PENDING, beforeQueue.actions.first().execStatus)
+                assertTrue(beforeQueue.actions.first().isActionable)
+            }
+            OffloadJournal(ctx).use { serviceJournal ->
+                assertFalse(serviceJournal.allReceipts().any { it.path == "DCIM/archive_clip.mp4" })
+            }
+
+            val startIntent = Shadows.shadowOf(activity.application).nextStartedService
+            assertNotNull("Expected DriveTransferService start intent", startIntent)
+            val svcController = Robolectric.buildService(DriveTransferService::class.java, startIntent)
+                .create()
+                .startCommand(0, 1)
             try {
-                val afterQueue = checkStore2.getPlan(planId)!!
-                assertEquals(
-                    "Action should be marked QUEUED_DRIVE only after DriveTransferService accepts the batch",
-                    GoalPlanStore.ExecStatus.QUEUED_DRIVE,
-                    afterQueue.actions.first().execStatus
-                )
-                assertEquals(GoalPlanStore.PlanStatus.COMPLETED, afterQueue.status)
+                val runDeadline = System.currentTimeMillis() + 10_000L
+                while (DriveTransferService.isRunning() && System.currentTimeMillis() < runDeadline) {
+                    Thread.sleep(20)
+                }
+                assertFalse("Transfer service did not finish", DriveTransferService.isRunning())
+                OffloadJournal(ctx).use { serviceJournal ->
+                    val receipt = serviceJournal.allReceipts().first { it.path == "DCIM/archive_clip.mp4" }
+                    assertEquals(clip.length(), receipt.bytes)
+                    assertEquals(clip.lastModified(), receipt.modified)
+                    assertFalse(receipt.removed)
+                }
+                GoalPlanStore(ctx).use { checkStore ->
+                    val afterQueue = checkStore.getPlan(planId)!!
+                    assertEquals(GoalPlanStore.ExecStatus.QUEUED_DRIVE, afterQueue.actions.first().execStatus)
+                    assertEquals(GoalPlanStore.PlanStatus.COMPLETED, afterQueue.status)
+                }
+                assertTrue("Local original must remain untouched", clip.exists())
             } finally {
-                checkStore2.close()
+                svcController.destroy()
             }
         } finally {
             journal.close()
