@@ -142,6 +142,42 @@ class GoalDrivenManagementTest {
     }
 
     @Test
+    fun namedProjectRemovalNeverBecomesGlobalCleanup() {
+        val source = writeFile("Download/Financial-Watchdog/src/main.kt", "unique project source")
+        val archive = writeFile("Documents/FinancialWatchdog.zip", "project backup")
+        val other = writeFile("Download/HealthPlatform/app.apk", "same binary")
+        val otherCopy = writeFile("Documents/Brave/app.apk", "same binary")
+        val unrelated = writeFile("Download/random_project.txt", "unrelated project")
+        val snap = Recovery.scan(rootDir)
+        val goal = """Gather up my old "financial Watchdog" project files and get rid of them. No other projects."""
+        // Warm unrelated cached categories first.
+        GoalPlanner.buildLocalPlan("Organize project files", "", rootDir, snap, null, store, Haiku.ClaudeModel.HAIKU)
+        for (model in Haiku.ClaudeModel.entries) {
+            val plan = GoalPlanner.buildLocalPlan(goal, "", rootDir, snap, null, store, model)
+            assertEquals(setOf(source.path, archive.path), plan.actions.map { it.sourcePath }.toSet())
+            assertTrue(plan.actions.all { it.actionType == GoalPlanStore.ActionType.DELETE && !it.included })
+            assertFalse(plan.usedAi)
+            val batch = GoalPlanner.prepareNextAiBatch(plan.id, rootDir, snap, null, store, model)
+            assertEquals(setOf(source.path, archive.path), batch.batchItems.map { it.path }.toSet())
+        }
+        val noMatches = GoalPlanner.buildLocalPlan("""Gather "missing project name" and delete it. No other projects.""",
+            "", rootDir, snap, null, store, Haiku.ClaudeModel.HAIKU)
+        assertTrue(noMatches.actions.isEmpty())
+
+        val plan = GoalPlanner.buildLocalPlan(goal, "", rootDir, snap, null, store, Haiku.ClaudeModel.HAIKU)
+        val first = plan.actions.first { it.sourcePath == source.path }
+        store.updateAction(first.copy(included = true, userEdited = true))
+        // Simulate a bad action saved by the previous planner.
+        store.updateAction(first.copy(id = "legacy-unrelated", ordinal = 9, sourcePath = other.path,
+            sourceBytes = other.bytes, sourceModified = other.modified, included = true))
+        val result = GoalPlanExecutor.executeApproved(rootDir, plan.id, store)
+        assertEquals(1, result.deleted)
+        assertEquals(1, result.failed)
+        assertFalse(source.file.exists())
+        assertTrue(archive.file.exists() && other.file.exists() && otherCopy.file.exists() && unrelated.file.exists())
+    }
+
+    @Test
     fun reusableIntelligencePersistsAcrossGoalsAndInvalidatesWhenFileChanges() {
         val w2 = writeFile("Download/tax_w2_2026.txt", "IRS W2 2026 income tax statement")
         val note = writeFile("Notes/quarterly_taxes.txt", "Quarterly estimated tax payment summary")

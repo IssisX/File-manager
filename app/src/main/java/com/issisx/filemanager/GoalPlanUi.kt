@@ -170,7 +170,8 @@ object GoalPlanUi {
         )
         composer.addView(scopeRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 10) })
 
-        // Model selector (economical Haiku default + clear cost guidance)
+        // Model selection is for the optional paid pass, not local discovery.
+        composer.addView(UiKit.label(activity, "Local discovery uses no Claude model. Choose a model for optional refinement after discovery.", 12f, UiKit.MUTED))
         addModelSelector(activity, composer, selectedModel, busy, callbacks.onModelChanged)
 
         composer.addView(
