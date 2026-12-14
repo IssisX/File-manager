@@ -552,6 +552,18 @@ class GoalDrivenManagementTest {
         assertTrue("Duplicate keeper SHA-256 must be recorded", dupAction.keepSha256.isNotBlank())
         assertFalse("Keeper must never be scheduled for deletion", plan.actions.any { it.sourcePath == keeper.path && it.actionType == GoalPlanStore.ActionType.DELETE })
 
+        // Coordinated natural-language clauses must not imply unrelated deletion permission.
+        val phrasedPlan = GoalPlanner.buildLocalPlan(
+            "Find duplicates and remove the extras", "", rootDir, snap, null, store, Haiku.ClaudeModel.HAIKU
+        )
+        assertEquals(listOf(dup.path), phrasedPlan.actions.map { it.sourcePath })
+        assertTrue(phrasedPlan.actions.single().included)
+        val mixedPlan = GoalPlanner.buildLocalPlan(
+            "Find duplicates and organize installers", "", rootDir, snap, null, store, Haiku.ClaudeModel.HAIKU
+        )
+        assertFalse("Only SHA-256-backed duplicate deletions may be preselected",
+            mixedPlan.actions.any { it.actionType == GoalPlanStore.ActionType.DELETE && it.included && it.keepSha256.isBlank() })
+
         // Case 1: Keeper is edited after planning -> executor MUST refuse to delete the duplicate!
         keeper.file.writeText("edited-different-bytes-now-unique")
         keeper.file.setLastModified(keeper.modified + 2_000L)
@@ -572,7 +584,7 @@ class GoalDrivenManagementTest {
         // Case 3: Restore exact keeper bytes & timestamp -> deletion now safely removes only the duplicate!
         keeper.file.writeText("identical-apk-binary-bytes-12345")
         keeper.file.setLastModified(keeper.modified)
-        val okReport = GoalPlanExecutor.executeApproved(rootDir, plan.id, store)
+        val okReport = GoalPlanExecutor.executeApproved(rootDir, phrasedPlan.id, store)
         assertEquals(1, okReport.deleted)
         assertEquals(0, okReport.failed)
         assertFalse("Duplicate copy deleted once keeper verified intact", dup.file.exists())

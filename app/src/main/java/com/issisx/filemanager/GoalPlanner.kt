@@ -119,9 +119,9 @@ object GoalPlanner {
 
         val duplicateWords = setOf("duplicate", "duplicates", "copy", "copies", "redundant", "dedup", "deduplicate")
         val wantsDuplicates = allTokens.any { it in duplicateWords }
-        // A duplicate request is narrow unless a separate clause explicitly asks for another operation.
-        // Folder/type names and "free space by removing duplicates" are not broader deletion permission.
-        val otherOperationWords = setOf("organize", "organise", "consolidate", "move", "rename", "archive", "offload", "upload", "delete", "remove", "clean", "cleanup")
+        // Deletion/cleanup language in a duplicate request refers to duplicate copies, not arbitrary files.
+        // Only a separate organization/archive operation can widen discovery; heuristic deletes are never preselected.
+        val otherOperationWords = setOf("organize", "organise", "consolidate", "move", "rename", "archive", "offload", "upload")
         val duplicateOnly = wantsDuplicates && !lower.split(Regex("""\b(?:and|also|then)\b|;""")).any { clause ->
             val words = Retrieval.tokens(clause)
             words.none { it in duplicateWords } && words.any { it in otherOperationWords }
@@ -504,7 +504,8 @@ object GoalPlanner {
                         uncertainty = uncertainty,
                         confidence = conf,
                         sourceBatch = 0,
-                        included = proposedAction != GoalPlanStore.ActionType.REVIEW_ONLY
+                        included = proposedAction != GoalPlanStore.ActionType.REVIEW_ONLY &&
+                            proposedAction != GoalPlanStore.ActionType.DELETE
                     )
                 )
                 if (!cachedIntel.containsKey(item.path)) {
@@ -597,7 +598,8 @@ object GoalPlanner {
                             uncertainty = unc,
                             confidence = conf,
                             sourceBatch = 0,
-                            included = actionType != GoalPlanStore.ActionType.REVIEW_ONLY
+                            included = actionType != GoalPlanStore.ActionType.REVIEW_ONLY &&
+                                actionType != GoalPlanStore.ActionType.DELETE
                         )
                     )
                     if (!cachedIntel.containsKey(item.path)) {
