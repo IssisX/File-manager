@@ -216,7 +216,7 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
         val model=prepareEncoder(progress)
         val started=System.nanoTime()
         val files=entries(tree)
-        return scanEntries(tree.toString(),files,force,progress,{permitted(tree)},started,System.nanoTime()-started,Int.MAX_VALUE,false,true)+"\n"+model
+        return scanEntries(tree.toString(),files,force,progress,{permitted(tree)},started,System.nanoTime()-started,Int.MAX_VALUE,false,true).report+"\n"+model
     }
     private fun sharedRoot(snapshot:Recovery.Snapshot)="shared:"+snapshot.root.absolutePath
     private fun sharedPermission() {
@@ -232,18 +232,32 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
         val mime=android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
         return Entry(item.path,Uri.fromFile(file),file.name,item.path,mime,item.bytes,item.modified)
     }
-    fun scanShared(snapshot:Recovery.Snapshot,onEmbedding:()->Unit={},progress:(String)->Unit):String {
+    data class ScanBatch(val report:String,val hasMore:Boolean)
+
+    fun scanShared(snapshot:Recovery.Snapshot,onEmbedding:()->Unit={},progress:(String)->Unit):String =
+        scanSharedBatch(snapshot,250,true,onEmbedding,progress).report
+
+    /** Same persistent index as manual indexing; small batches allow foreground work to take priority. */
+    fun scanSharedBatch(snapshot:Recovery.Snapshot,budget:Int,prepareModel:Boolean,
+        onEmbedding:()->Unit={},progress:(String)->Unit):ScanBatch {
         sharedPermission()
-        val model=prepareEncoder(progress)
+        require(budget>0)
+        val model=if(prepareModel) prepareEncoder(progress) else try {
+            modelStatus()
+        } catch(e:Exception) {
+            checkActive()
+            "Local encoder unavailable; keyword indexing only"
+        }
         val started=System.nanoTime()
         val files=snapshot.items.sortedWith(compareByDescending<Recovery.Item> {
             val ext=it.file.extension.lowercase(Locale.ROOT)
             ext in setOf("pdf","docx","txt","md","kt","java","py","js","ts","json","xml","csv","jpg","jpeg","png","webp")
         }.thenByDescending { it.bytes }).map(::localEntry)
-        return scanEntries(sharedRoot(snapshot),files,false,progress,{sharedPermission()},started,System.nanoTime()-started,250,true,false,onEmbedding)+"\n"+model
+        val batch=scanEntries(sharedRoot(snapshot),files,false,progress,{sharedPermission()},started,System.nanoTime()-started,budget,true,false,onEmbedding)
+        return batch.copy(report=batch.report+"\n"+model)
     }
     private fun scanEntries(root:String,files:List<Entry>,force:Boolean,progress:(String)->Unit,access:()->Unit,
-        started:Long,discoveryNs:Long,budget:Int,shared:Boolean,reconcile:Boolean,onEmbedding:()->Unit={}):String {
+        started:Long,discoveryNs:Long,budget:Int,shared:Boolean,reconcile:Boolean,onEmbedding:()->Unit={}):ScanBatch {
         val db=writableDatabase
         var extractNs=0L; var embeddingNs=0L; var embeddingFailures=0
         val existing=mutableSetOf<String>()
@@ -251,7 +265,7 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
         var limited=false
         var reportedEmbedding=false
         for ((i,entry) in files.withIndex()) {
-            checkActive(); existing.add(entry.id)
+            checkActive(); if(shared) access(); existing.add(entry.id)
             val unchanged = !force && entry.modified>0 && entry.size>=0 && db.rawQuery(
                 "SELECT 1 FROM files WHERE root=? AND id=? AND size=? AND modified=? AND path=? AND mime=? AND model=? AND "+(if(shared) "1=1" else "state NOT IN ('error','partial','embedding_error')"),
                 arrayOf(root,entry.id,entry.size.toString(),entry.modified.toString(),entry.path,entry.mime,identity)).use { it.moveToFirst() }
@@ -319,10 +333,10 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
             obsolete.forEach { db.delete("files","root=? AND id=?",arrayOf(root,it)) }
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
-        return "Processed $processed · reused $reused · removed "+obsolete.size+" stale entries\n"+
+        return ScanBatch("Processed $processed · reused $reused · removed "+obsolete.size+" stale entries\n"+
             "Scan "+(System.nanoTime()-started)/1_000_000+" ms · discovery "+discoveryNs/1_000_000+
             " ms · extraction "+extractNs/1_000_000+" ms · embedding "+embeddingNs/1_000_000+
-            " ms · embedding failures "+embeddingFailures+(if(limited) "\nBatch limit reached; index next batch to continue." else "")
+            " ms · embedding failures "+embeddingFailures+(if(limited) "\nMore files remain to index." else ""),limited)
     }
     fun search(tree:Uri,query:String,semantic:Boolean,semanticOnly:Boolean=false):List<Retrieval.Hit> {
         permitted(tree)

@@ -135,7 +135,7 @@ class RecoveryActivityUiTest {
     @Test
     @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
     fun narrowScreenRendersCleanHierarchySelectorsAndTouchTargets() {
-        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().start().resume()
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
         try {
             val activity = controller.get()
             val decor = activity.window.decorView
@@ -180,7 +180,7 @@ class RecoveryActivityUiTest {
     @Test
     @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
     fun filesBrowseSortGridToggleAndSelectionMatchUiContract() {
-        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().start().resume()
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
         try {
             val activity = controller.get()
             val decor = activity.window.decorView
@@ -235,7 +235,7 @@ class RecoveryActivityUiTest {
     @Test
     @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
     fun settingsDialogTucksTechnicalDiagnosticsBehindExpandableDetails() {
-        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().start().resume()
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
         try {
             val activity = controller.get()
             val decor = activity.window.decorView
@@ -283,7 +283,7 @@ class RecoveryActivityUiTest {
                 writeBytes(ByteArray(sz) { it.toByte() })
             }
         }
-        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().start().resume()
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
         try {
             val activity = controller.get()
             val decor = activity.window.decorView
@@ -359,7 +359,7 @@ class RecoveryActivityUiTest {
     @Test
     @Config(sdk = [35], qualifiers = "w700dp-h780dp-xhdpi")
     fun unfoldedScreenAppliesResponsiveHorizontalMargins() {
-        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().start().resume()
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
         try {
             val activity = controller.get()
             assertTrue(UiKit.isWideScreen(activity))
@@ -379,7 +379,7 @@ class RecoveryActivityUiTest {
     @Test
     @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
     fun liveCardUpdatesInPlaceWithDestinationPercentSpeedAndCounts() {
-        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().start().resume()
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
         try {
             val activity = controller.get()
             val holder = DriveFlowUi.LiveCardHolder(activity)
@@ -421,7 +421,7 @@ class RecoveryActivityUiTest {
     @Test
     @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
     fun integratedDriveFolderBrowserNavigatesCreatesFoldersAndConfirmsSelection() {
-        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().start().resume()
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
         val rootDir = Files.createTempDirectory("drive-ui-test-").toFile().canonicalFile
         val dbName = "drive-ui-test-${UUID.randomUUID()}.db"
         val journal = OffloadJournal(controller.get(), dbName)
@@ -538,7 +538,7 @@ class RecoveryActivityUiTest {
     @Test
     @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
     fun uploadSelectionReleasesBusyBeforeAuthorizationAndOpensFolderBrowserRepeatedly() {
-        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().start().resume()
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
         val dbName = "drive-auth-ui-${UUID.randomUUID()}.db"
         val journal = OffloadJournal(controller.get(), dbName)
         try {
@@ -629,7 +629,7 @@ class RecoveryActivityUiTest {
     @Test
     @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
     fun driveFolderBrowserPreventsQuickNavigationDuringFolderCreationAndReleasesControls() {
-        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().start().resume()
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
         val rootDir = Files.createTempDirectory("drive-create-guard-").toFile().canonicalFile
         val dbName = "drive-create-guard-${UUID.randomUUID()}.db"
         val journal = OffloadJournal(controller.get(), dbName)
@@ -740,7 +740,7 @@ class RecoveryActivityUiTest {
     @Test
     @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
     fun chooseExistingDriveFolderPickerSelectsPreexistingFolderAndUploadsCopy() {
-        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().start().resume()
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
         val dbName = "drive-picker-ui-${UUID.randomUUID()}.db"
         val journal = OffloadJournal(controller.get(), dbName)
         try {
@@ -868,6 +868,42 @@ class RecoveryActivityUiTest {
         } finally {
             journal.close()
             controller.get().deleteDatabase(dbName)
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    fun startupRefreshesCompletedCatalogAndIndexesContentsWithoutSettings() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val catalog = FileCatalog.get(ctx)
+        catalog.populate({}, {})
+        assertEquals(0L, catalog.summary().pending)
+        val newFile = File(tempStorageRoot, "Documents/new_startup.txt")
+        newFile.writeText("unmistakable startup indexing evidence")
+        assertFalse(catalog.snapshot().items.any { it.path == "Documents/new_startup.txt" })
+
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create()
+        controller.get().automaticIndexDownloadModelForTest = false
+        val reader = Index(ctx)
+        try {
+            val activity = controller.start().resume().get()
+            val deadline = System.currentTimeMillis() + 15_000L
+            var found = false
+            while (System.currentTimeMillis() < deadline) {
+                Shadows.shadowOf(activity.mainLooper).idle()
+                val snapshot = catalog.snapshot()
+                if (snapshot.items.any { it.path == "Documents/new_startup.txt" }) {
+                    val hits = reader.sharedSearch(tempStorageRoot, "unmistakable", 20).first
+                    if (hits.any { it.path == "Documents/new_startup.txt" }) {
+                        found = true
+                        break
+                    }
+                }
+                Thread.sleep(25)
+            }
+            assertTrue("Startup must refresh existing catalog and make new content searchable without any settings action", found)
+        } finally {
+            reader.dispose()
             controller.pause().stop().destroy()
         }
     }
