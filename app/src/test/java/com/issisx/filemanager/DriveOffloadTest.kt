@@ -1309,6 +1309,110 @@ class DriveOffloadTest {
         assertNotEquals("Must recreate a non-trashed mirrored folder", leafFolderId, transport.storedParent(mirrored3.remote))
     }
 
+    @Test
+    fun pickerGrantedExistingFolderReceivesVerifiedUploadUnderDriveFileScope() {
+        assertEquals("https://www.googleapis.com/auth/drive.file", DriveOffload.SCOPE)
+        val note = createFile("Documents/small_note.txt", "small test payload".toByteArray())
+        val client = newClient()
+        val acct = client.account()
+
+        // Existing folder created outside the app in Google Drive is hidden under fresh drive.file scope.
+        val externalFolderId = transport.seedUnsharedFolder("Tax Archive")
+        assertTrue(
+            "Fresh drive.file session must not enumerate unshared Drive folders",
+            client.listFolders(null).isEmpty()
+        )
+        try {
+            client.getFolder(externalFolderId)
+            fail("Expected unshared folder lookup to fail before Picker grant")
+        } catch (e: DriveOffload.DriveException) {
+            assertEquals(DriveOffload.ErrorKind.REMOTE_INVALID, e.kind)
+        }
+
+        // User grants per-folder drive.file access via Google Drive Android Picker.
+        transport.grantPickerAccess(externalFolderId)
+        client.updateToken(transport.validToken)
+        val picked = client.getFolder(externalFolderId)
+        assertEquals(externalFolderId, picked.id)
+        assertEquals("Tax Archive", picked.name)
+
+        // Small file lands directly inside that exact picked folder with local original preserved.
+        val res = client.uploadTargets(
+            root = root,
+            account = acct,
+            targets = listOf(
+                DriveOffload.TransferTarget(
+                    item = note,
+                    destinationFolderId = picked.id,
+                    destinationFolderName = picked.name,
+                    mirrorFolders = false
+                )
+            )
+        )
+        assertEquals(1, res.verified)
+        assertEquals(0, res.failed)
+        assertTrue("Local file must remain untouched after upload", note.file.exists())
+
+        val receipt = journal.findByFile(acct.id, note, destFolderId = picked.id, mirrorFolders = false)
+        assertNotNull(receipt)
+        assertEquals(picked.id, receipt!!.destFolderId)
+        assertEquals("Tax Archive", receipt.destFolderName)
+        assertEquals(picked.id, transport.storedParent(receipt.remote))
+        assertArrayEquals(note.file.readBytes(), transport.storedBytes(receipt.remote))
+    }
+
+    @Test
+    fun getFolderRejectsFilesAndTrashedFoldersCleanly() {
+        val item = createFile("docs/plain.txt", "not a folder".toByteArray())
+        val client = newClient()
+        val acct = client.account()
+        val uploaded = client.upload(root, item, acct, { _, _ -> })
+
+        try {
+            client.getFolder(uploaded.remote)
+            fail("Expected file ID passed to getFolder to be rejected")
+        } catch (e: IllegalArgumentException) {
+            assertTrue(e.message.orEmpty().contains("folder", ignoreCase = true))
+        }
+
+        val trashedFolder = client.createFolder("Old Folder", null)
+        transport.trashFolder(trashedFolder.id)
+        try {
+            client.getFolder(trashedFolder.id)
+            fail("Expected trashed folder to be rejected")
+        } catch (e: IllegalArgumentException) {
+            assertTrue(e.message.orEmpty().contains("folder", ignoreCase = true))
+        }
+    }
+
+    @Test
+    fun myDriveRootFallbackPreservesLeadingAndTrailingSpacesInFileName() {
+        val spaced = createFile("docs/  spaced name .txt ", "spaced content".toByteArray())
+        val client = newClient()
+        val acct = client.account()
+        val folderA = client.createFolder("Side Folder", null)
+
+        val rootCopy = client.upload(root, spaced, acct, { _, _ -> }, mirrorFolders = false, destinationFolderId = "", destinationFolderName = "My Drive")
+        assertNull(transport.storedParent(rootCopy.remote))
+
+        transport.denyRootMetadataLookup.set(true)
+        try {
+            // While still in My Drive root, exact name query must preserve surrounding spaces and reuse rootCopy.
+            val beforeReuse = transport.uploadCountForToken(transport.validToken)
+            val reused = newClient().upload(root, spaced, acct, { _, _ -> }, mirrorFolders = false, destinationFolderId = "", destinationFolderName = "My Drive")
+            assertEquals(rootCopy.remote, reused.remote)
+            assertEquals(beforeReuse, transport.uploadCountForToken(transport.validToken))
+
+            // Moving copy out of root triggers a fresh upload into My Drive root.
+            transport.moveFile(rootCopy.remote, folderA.id)
+            val replaced = newClient().upload(root, spaced, acct, { _, _ -> }, mirrorFolders = false, destinationFolderId = "", destinationFolderName = "My Drive")
+            assertNotEquals(rootCopy.remote, replaced.remote)
+            assertNull(transport.storedParent(replaced.remote))
+        } finally {
+            transport.denyRootMetadataLookup.set(false)
+        }
+    }
+
     /** In-process Drive v3 resumable-upload protocol harness for deterministic JVM verification. */
     internal class LocalDriveTransport : DriveOffload.DriveTransport {
         val validToken = "valid-access-token"
@@ -1340,7 +1444,9 @@ class DriveOffloadTest {
             val name: String,
             val fmPath: String,
             var parentId: String?,
-            var trashed: Boolean = false
+            var trashed: Boolean = false,
+            val requiresPickerGrant: Boolean = false,
+            @Volatile var pickerGranted: Boolean = false
         )
 
         private data class UploadSession(
@@ -1387,6 +1493,16 @@ class DriveOffloadTest {
             val id = "remote_folder_${idSeq.getAndIncrement()}"
             folders[id] = StoredFolder(id, name, "", parentId)
             return id
+        }
+
+        fun seedUnsharedFolder(name: String, parentId: String? = null): String {
+            val id = "remote_folder_${idSeq.getAndIncrement()}"
+            folders[id] = StoredFolder(id, name, "", parentId, requiresPickerGrant = true, pickerGranted = false)
+            return id
+        }
+
+        fun grantPickerAccess(folderId: String) {
+            folders.getValue(folderId).pickerGranted = true
         }
 
         fun seedFile(id: String, name: String, bytes: ByteArray, parentId: String? = null) {
@@ -1496,12 +1612,14 @@ class DriveOffloadTest {
                     }
                     val allMatched: List<JSONObject> = if (foldersOnly) {
                         folders.values.filter { f ->
+                            val accessible = !f.requiresPickerGrant || f.pickerGranted
                             val parentMatches = when (parentMatch) {
                                 null -> true
                                 "root" -> f.parentId == null || f.parentId == "root" || f.parentId == rootFolderId
                                 else -> f.parentId == parentMatch
                             }
-                            !f.trashed &&
+                            accessible &&
+                                !f.trashed &&
                                 (fmPathMatch == null || f.fmPath == fmPathMatch) &&
                                 (nameMatch == null || f.name == nameMatch) &&
                                 parentMatches
@@ -1576,7 +1694,11 @@ class DriveOffloadTest {
                     val id = path.removePrefix("/drive/v3/files/")
                     val folder = folders[id]
                     if (folder != null) {
+                        if (folder.requiresPickerGrant && !folder.pickerGranted) {
+                            return DriveOffload.Response(404, """{"error":{"code":404,"message":"File not found"}}""", null, null)
+                        }
                         val meta = JSONObject().put("id", folder.id)
+                            .put("name", folder.name)
                             .put("mimeType", "application/vnd.google-apps.folder")
                             .put("trashed", folder.trashed)
                             .put("appProperties", JSONObject().put("fm_path", folder.fmPath))

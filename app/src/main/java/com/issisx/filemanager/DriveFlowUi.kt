@@ -232,11 +232,16 @@ object DriveFlowUi {
         ioExecutor: ExecutorService,
         initialMirror: Boolean,
         initialPromptDelete: Boolean,
+        onPickExistingFolder: ((
+            onPicked: (folder: DriveOffload.DriveFolder, refreshedToken: String?) -> Unit,
+            onCancelled: () -> Unit,
+            onFailed: (message: String, technicalDetail: String?) -> Unit
+        ) -> Unit)? = null,
         onConfirm: (destinationId: String, destinationName: String, mirrorFolders: Boolean, promptDelete: Boolean) -> Unit
     ): AlertDialog {
         val batchBytes = items.sumOf { it.bytes }
         val existingReceipts = try { journal.receipts(account.id) } catch (_: Exception) { emptyList() }
-        val recents = DriveDestinationStore.recentDestinations(activity, account.id)
+        var recents = DriveDestinationStore.recentDestinations(activity, account.id)
 
         // Navigation stack: empty list = My Drive root.
         val pathStack = ArrayList<DriveOffload.DriveFolder>()
@@ -247,6 +252,7 @@ object DriveFlowUi {
         var loadErrorDetail: String? = null
         var loading = true
         var creatingFolder = false
+        var pickingFolder = false
         var loadSeq = 0L
         var createSeq = 0L
 
@@ -338,6 +344,17 @@ object DriveFlowUi {
         navBar.addView(refreshButton, LinearLayout.LayoutParams(0, UiKit.dp(activity, 44), 1f).apply { marginStart = UiKit.dp(activity, 6) })
         browserCard.addView(navBar)
 
+        val chooseExistingButton = if (onPickExistingFolder != null) {
+            UiKit.button(activity, "Choose existing Drive folder", primary = false) {}.also { btn ->
+                browserCard.addView(
+                    btn,
+                    LinearLayout.LayoutParams(-1, UiKit.dp(activity, 48)).apply { bottomMargin = UiKit.dp(activity, 8) }
+                )
+            }
+        } else {
+            null
+        }
+
         val folderListContainer = UiKit.vertical(activity)
         browserCard.addView(folderListContainer)
         outer.addView(browserCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 10) })
@@ -411,14 +428,16 @@ object DriveFlowUi {
             } else {
                 "My Drive › " + pathStack.joinToString(" › ") { it.name }
             }
-            UiKit.applyEnabledState(upButton, pathStack.isNotEmpty() && !loading && !creatingFolder)
-            UiKit.applyEnabledState(newFolderButton, !loading && !creatingFolder)
-            UiKit.applyEnabledState(refreshButton, !loading && !creatingFolder)
+            val controlsBusy = creatingFolder || pickingFolder
+            UiKit.applyEnabledState(upButton, pathStack.isNotEmpty() && !loading && !controlsBusy)
+            UiKit.applyEnabledState(newFolderButton, !loading && !controlsBusy)
+            UiKit.applyEnabledState(refreshButton, !loading && !controlsBusy)
+            chooseExistingButton?.let { UiKit.applyEnabledState(it, !loading && !controlsBusy) }
             for (i in 0 until quickRow.childCount) {
-                UiKit.applyEnabledState(quickRow.getChildAt(i), !creatingFolder)
+                UiKit.applyEnabledState(quickRow.getChildAt(i), !controlsBusy)
             }
             dialogHolder[0]?.getButton(AlertDialog.BUTTON_POSITIVE)?.let { pos ->
-                UiKit.applyEnabledState(pos, !creatingFolder)
+                UiKit.applyEnabledState(pos, !controlsBusy)
             }
 
             folderListContainer.removeAllViews()
@@ -444,10 +463,19 @@ object DriveFlowUi {
                     }
                 }
                 currentFolders.isEmpty() -> {
+                    val emptyCopy = if (pathStack.isEmpty()) {
+                        if (onPickExistingFolder != null) {
+                            "Only folders created or selected in this app appear here. Tap Choose existing Drive folder to pick one from Google Drive, tap + New folder, or upload to My Drive."
+                        } else {
+                            "No subfolders here yet. Upload directly into My Drive or tap + New folder."
+                        }
+                    } else {
+                        "No subfolders here yet. Upload directly into this folder or tap + New folder."
+                    }
                     folderListContainer.addView(
                         UiKit.label(
                             activity,
-                            "No app-accessible subfolders here yet. Upload directly into this location or tap + New folder.",
+                            emptyCopy,
                             12.5f,
                             UiKit.MUTED
                         ).apply { setPadding(0, UiKit.dp(activity, 6), 0, UiKit.dp(activity, 4)) }
@@ -476,7 +504,7 @@ object DriveFlowUi {
                             setPadding(UiKit.dp(activity, 8), 0, UiKit.dp(activity, 4), 0)
                         })
                         row.setOnClickListener {
-                            if (loading || creatingFolder) return@setOnClickListener
+                            if (loading || creatingFolder || pickingFolder) return@setOnClickListener
                             pathStack.add(folder)
                             selectedDestId = folder.id
                             selectedDestName = pathStack.joinToString(" / ") { it.name }
@@ -497,14 +525,15 @@ object DriveFlowUi {
         }
 
         renderQuickChips = {
+            recents = DriveDestinationStore.recentDestinations(activity, account.id)
             quickRow.removeAllViews()
             var chipCount = 0
             fun addChip(label: String, isSelected: Boolean, onClick: () -> Unit) {
                 val c = UiKit.chip(activity, label, isSelected) {
-                    if (creatingFolder) return@chip
+                    if (creatingFolder || pickingFolder) return@chip
                     onClick()
                 }
-                UiKit.applyEnabledState(c, !creatingFolder)
+                UiKit.applyEnabledState(c, !creatingFolder && !pickingFolder)
                 quickRow.addView(
                     c,
                     LinearLayout.LayoutParams(-2, UiKit.dp(activity, 44)).apply {
@@ -514,7 +543,7 @@ object DriveFlowUi {
                 chipCount++
             }
             addChip("My Drive", selectedDestId.isEmpty()) {
-                if (creatingFolder) return@addChip
+                if (creatingFolder || pickingFolder) return@addChip
                 pathStack.clear()
                 selectedDestId = ""
                 selectedDestName = "My Drive"
@@ -525,7 +554,7 @@ object DriveFlowUi {
             val defaultInRecents = recents.firstOrNull { it.name == DriveOffload.OFFLOAD_ROOT_FOLDER && it.id.isNotEmpty() }
             if (defaultInRecents == null) {
                 addChip(DriveOffload.OFFLOAD_ROOT_FOLDER, selectedDestName == DriveOffload.OFFLOAD_ROOT_FOLDER) {
-                    if (loading || creatingFolder) return@addChip
+                    if (loading || creatingFolder || pickingFolder) return@addChip
                     creatingFolder = true
                     loading = true
                     val seq = ++loadSeq
@@ -573,7 +602,7 @@ object DriveFlowUi {
             }
             recents.filter { !it.isRoot }.forEach { dest ->
                 addChip(dest.displayName(), selectedDestId == dest.id) {
-                    if (creatingFolder) return@addChip
+                    if (creatingFolder || pickingFolder) return@addChip
                     pathStack.clear()
                     pathStack.add(DriveOffload.DriveFolder(dest.id, dest.displayName(), null))
                     selectedDestId = dest.id
@@ -618,7 +647,7 @@ object DriveFlowUi {
         }
 
         upButton.setOnClickListener {
-            if (pathStack.isEmpty() || loading || creatingFolder) return@setOnClickListener
+            if (pathStack.isEmpty() || loading || creatingFolder || pickingFolder) return@setOnClickListener
             pathStack.removeAt(pathStack.lastIndex)
             val top = pathStack.lastOrNull()
             selectedDestId = top?.id.orEmpty()
@@ -629,11 +658,48 @@ object DriveFlowUi {
         }
 
         refreshButton.setOnClickListener {
-            if (!loading && !creatingFolder) loadCurrentFolder(false)
+            if (!loading && !creatingFolder && !pickingFolder) loadCurrentFolder(false)
+        }
+
+        chooseExistingButton?.setOnClickListener {
+            if (loading || creatingFolder || pickingFolder) return@setOnClickListener
+            val picker = onPickExistingFolder ?: return@setOnClickListener
+            pickingFolder = true
+            loadError = null
+            loadErrorDetail = null
+            renderFolderList()
+            picker(
+                { folder, _ ->
+                    pickingFolder = false
+                    if (activity.isFinishing || activity.isDestroyed) return@picker
+                    DriveDestinationStore.recordDestination(activity, account.id, folder.id, folder.name)
+                    pathStack.clear()
+                    pathStack.add(folder)
+                    selectedDestId = folder.id
+                    selectedDestName = folder.name
+                    loadError = null
+                    loadErrorDetail = null
+                    renderQuickChips()
+                    updateDestinationSummary()
+                    loadCurrentFolder(false)
+                },
+                {
+                    pickingFolder = false
+                    if (activity.isFinishing || activity.isDestroyed) return@picker
+                    renderFolderList()
+                },
+                { message, technicalDetail ->
+                    pickingFolder = false
+                    if (activity.isFinishing || activity.isDestroyed) return@picker
+                    loadError = message
+                    loadErrorDetail = technicalDetail
+                    renderFolderList()
+                }
+            )
         }
 
         newFolderButton.setOnClickListener {
-            if (loading || creatingFolder) return@setOnClickListener
+            if (loading || creatingFolder || pickingFolder) return@setOnClickListener
             val box = UiKit.vertical(activity).apply {
                 setPadding(UiKit.dp(activity, 16), UiKit.dp(activity, 10), UiKit.dp(activity, 16), UiKit.dp(activity, 6))
                 setBackgroundColor(UiKit.SURFACE)

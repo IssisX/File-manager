@@ -29,6 +29,17 @@ object SettingsUi {
             outer.addView(it, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 10) })
         }
 
+        // 0. Installed app version & build number at top of Settings
+        val pkg = activity.packageManager.getPackageInfo(activity.packageName, 0)
+        val versionLabel = pkg.versionName?.takeIf { it.isNotBlank() } ?: "—"
+        val versionCard = addCard()
+        versionCard.addView(UiKit.label(activity, "File Manager", 15f, UiKit.INK, bold = true))
+        versionCard.addView(
+            UiKit.label(activity, "Version $versionLabel · Build ${pkg.longVersionCode}", 13f, UiKit.MUTED).apply {
+                setPadding(0, UiKit.dp(activity, 2), 0, 0)
+            }
+        )
+
         // 1. Google Drive defaults
         val driveCard = addCard()
         driveCard.addView(UiKit.label(activity, "Google Drive", 15f, UiKit.INK, bold = true))
@@ -134,21 +145,18 @@ object SettingsUi {
         }
         aiCard.addView(aiBtns)
 
-        // 4. App version + expandable technical diagnostics
+        // 4. Expandable technical diagnostics
         val appCard = addCard()
-        val pkg = activity.packageManager.getPackageInfo(activity.packageName, 0)
-        appCard.addView(UiKit.label(activity, "File Manager ${pkg.versionName}", 14f, UiKit.INK, bold = true))
         val sha1 = StorageToolkit.apkSigningSha1(activity)
         val lastCrash = CrashReport.last(activity)
         val techDetails = buildString {
-            append("Version: ").append(pkg.versionName).append(" (").append(pkg.longVersionCode).append(")\n")
+            append("Version: ").append(versionLabel).append(" (").append(pkg.longVersionCode).append(")\n")
             append("Package: ").append(activity.packageName)
             if (sha1 != null) append("\nOAuth SHA-1: ").append(sha1)
             if (lastCrash != null) append("\n\nLast crash report:\n").append(lastCrash.take(1500))
         }
         appCard.addView(
-            UiKit.expandableDetails(activity, techDetails, labelClosed = "Diagnostics ▾", labelOpen = "Diagnostics ▴", copyLabel = "File Manager diagnostics"),
-            LinearLayout.LayoutParams(-1, -2).apply { topMargin = UiKit.dp(activity, 8) }
+            UiKit.expandableDetails(activity, techDetails, labelClosed = "Diagnostics ▾", labelOpen = "Diagnostics ▴", copyLabel = "File Manager diagnostics")
         )
 
         val dialog = AlertDialog.Builder(activity)

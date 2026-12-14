@@ -262,6 +262,10 @@ class DriveOffload(
         fun onItemProgress(index: Int, total: Int, item: Recovery.Item, itemSent: Long, itemTotal: Long, batchSent: Long, batchTotal: Long) {}
     }
 
+    fun updateToken(token: String) {
+        if (token.isNotBlank()) currentToken = token
+    }
+
     fun cancel() {
         cancelled.set(true)
         transport.abortActive()
@@ -635,6 +639,33 @@ class DriveOffload(
         return DriveFolder(id = createdId, name = cleanName, parentId = normalizedParent)
     }
 
+    fun getFolder(folderId: String): DriveFolder {
+        checkActive()
+        val cleanId = id(folderId.trim())
+        val r = requestWithRetry(
+            "$API/files/$cleanId?fields=id,name,mimeType,trashed,parents",
+            acceptCodes = setOf(404)
+        )
+        if (r.code == 404) {
+            throw DriveException(
+                ErrorKind.REMOTE_INVALID,
+                404,
+                "notFound",
+                "That Google Drive folder is no longer available. Choose another folder."
+            )
+        }
+        val meta = ok(r)
+        val actualId = meta.optString("id").trim()
+        val mime = meta.optString("mimeType").trim()
+        val trashed = !meta.has("trashed") || meta.optBoolean("trashed", true)
+        if (actualId != cleanId || trashed || mime != FOLDER_MIME) {
+            throw IllegalArgumentException("Selected Drive item is not an active folder. Choose a folder.")
+        }
+        val name = meta.optString("name").trim().ifEmpty { "Selected folder" }
+        val parentId = meta.optJSONArray("parents")?.optString(0)?.trim()?.takeIf { it.isNotEmpty() && it != "root" }
+        return DriveFolder(id = cleanId, name = name, parentId = parentId)
+    }
+
     fun ensureDefaultOffloadRoot(): DriveFolder {
         val folderId = ensureFolder(OFFLOAD_ROOT_FOLDER, "", null)
         return DriveFolder(id = folderId, name = OFFLOAD_ROOT_FOLDER, parentId = null)
@@ -673,7 +704,7 @@ class DriveOffload(
         // Strict drive.file fallback when files/root is inaccessible: verify via server-side 'root' in parents query.
         val remoteId = meta.optString("id").trim()
         if (remoteId.isEmpty()) return false
-        val remoteName = meta.optString("name").trim()
+        val remoteName = meta.optString("name")
         val q = buildString {
             append("'root' in parents and trashed=false")
             if (remoteName.isNotEmpty()) {

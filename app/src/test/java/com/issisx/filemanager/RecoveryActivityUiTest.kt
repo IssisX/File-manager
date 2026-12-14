@@ -251,8 +251,13 @@ class RecoveryActivityUiTest {
 
             val initialTexts = visibleTexts(dlgRoot)
             assertTrue("Plain-language Settings heading shown", initialTexts.contains("Settings"))
+            val pkg = activity.packageManager.getPackageInfo(activity.packageName, 0)
+            val expectedVersionLine = "Version ${pkg.versionName} · Build ${pkg.longVersionCode}"
+            val verIdx = initialTexts.indexOf(expectedVersionLine)
+            val driveIdx = initialTexts.indexOf("Google Drive")
+            assertTrue("Installed version & build must appear at top of Settings: $initialTexts", verIdx >= 0 && driveIdx > verIdx)
             assertTrue("Diagnostics toggle shown", initialTexts.any { it.contains("Diagnostics") })
-            // Technical package/version diagnostics must start collapsed!
+            // Technical package/OAuth diagnostics must start collapsed!
             assertFalse("Package details should be hidden until Diagnostics is expanded: $initialTexts", initialTexts.any { it.contains("Package:") })
 
             // Expand Diagnostics -> technical info becomes visible.
@@ -728,6 +733,141 @@ class RecoveryActivityUiTest {
             journal.close()
             controller.get().deleteDatabase(dbName)
             rootDir.deleteRecursively()
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun chooseExistingDriveFolderPickerSelectsPreexistingFolderAndUploadsCopy() {
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().start().resume()
+        val dbName = "drive-picker-ui-${UUID.randomUUID()}.db"
+        val journal = OffloadJournal(controller.get(), dbName)
+        try {
+            val activity = controller.get()
+            val transport = DriveOffloadTest.LocalDriveTransport()
+            val existingFolderId = transport.seedUnsharedFolder("Taxes Preexisting")
+
+            DriveTransferService.clientFactory = { req, serviceJournal ->
+                DriveOffload(
+                    initialToken = req.token,
+                    journal = serviceJournal,
+                    tokenRefresher = req.tokenRefresher,
+                    transport = transport,
+                    storageAllowed = { true },
+                    sleepMillis = {}
+                )
+            }
+            activity.driveClientFactoryForTest = { token ->
+                DriveOffload(
+                    initialToken = token,
+                    journal = journal,
+                    transport = transport,
+                    storageAllowed = { true },
+                    sleepMillis = {}
+                )
+            }
+            activity.driveAuthOverrideForTest = { deliver -> deliver(transport.validToken) }
+
+            val pickerAttempt = AtomicInteger(0)
+            activity.driveFolderPickerOverrideForTest = { onPicked, onCancel, _ ->
+                if (pickerAttempt.incrementAndGet() == 1) {
+                    onCancel()
+                } else {
+                    transport.grantPickerAccess(existingFolderId)
+                    onPicked(transport.validToken, listOf(existingFolderId))
+                }
+            }
+
+            val decor = activity.window.decorView
+            waitForText(activity, decor, 720, 1600) { it.contains("Files") }
+
+            // Select alpha_small.txt and tap Upload.
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Files" }.performClick()
+            waitForText(activity, decor, 720, 1600) { it.contains("Documents") }
+            val docsLabel = collectViews(decor).filterIsInstance<TextView>().first { it.text == "Documents" }
+            var clickable: View? = docsLabel
+            while (clickable != null && !clickable.isClickable) clickable = clickable.parent as? View
+            clickable!!.performClick()
+            waitForText(activity, decor, 720, 1600) { it.contains("alpha_small.txt") }
+
+            collectViews(decor).filterIsInstance<CheckBox>().first { it.contentDescription == "Select alpha_small.txt" }.isChecked = true
+            waitForText(activity, decor, 720, 1600) { it.contains("Upload") }
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Upload" }.performClick()
+
+            // Wait for folder browser to open; existing unshared Drive folder must NOT be visible yet.
+            var browserDlg: AlertDialog? = null
+            val openDeadline = System.currentTimeMillis() + 5_000L
+            while (System.currentTimeMillis() < openDeadline) {
+                Shadows.shadowOf(activity.mainLooper).idle()
+                val latest = ShadowAlertDialog.getLatestAlertDialog()
+                if (latest != null && latest.isShowing && visibleTexts(latest.window!!.decorView).contains("Choose existing Drive folder")) {
+                    browserDlg = latest
+                    break
+                }
+                Thread.sleep(25)
+            }
+            assertNotNull("Expected destination browser with Choose existing Drive folder button", browserDlg)
+
+            val dlgRoot = browserDlg!!.window!!.decorView
+            waitForText(activity, dlgRoot, 700, 1400) { texts ->
+                texts.any { it.contains("Tap Choose existing Drive folder") }
+            }
+            val chooseBtn = collectViews(dlgRoot).filterIsInstance<Button>().first { it.text == "Choose existing Drive folder" }
+            assertTrue("Choose existing Drive folder button meets 48dp height (${chooseBtn.height}px)", chooseBtn.height >= 96)
+            assertFalse("Unshared Drive folder must not be visible before Picker grant", visibleTexts(dlgRoot).contains("Taxes Preexisting"))
+
+            // First click cancels Picker cleanly without wedging buttons.
+            chooseBtn.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            measureAndLayout(dlgRoot, 700, 1400)
+            assertTrue("Choose button stays enabled after cancelled pick", chooseBtn.isEnabled)
+            assertTrue("Upload button stays enabled after cancelled pick", browserDlg.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled)
+
+            // Second click grants access via Picker and selects Taxes Preexisting.
+            chooseBtn.performClick()
+            val pickedDeadline = System.currentTimeMillis() + 5_000L
+            while (System.currentTimeMillis() < pickedDeadline) {
+                Shadows.shadowOf(activity.mainLooper).idle()
+                measureAndLayout(dlgRoot, 700, 1400)
+                if (visibleTexts(dlgRoot).any { it.contains("Destination: Taxes Preexisting") }) break
+                Thread.sleep(25)
+            }
+            val afterPickTexts = visibleTexts(dlgRoot)
+            assertTrue("Selected destination must show Taxes Preexisting: $afterPickTexts", afterPickTexts.any { it.contains("Destination: Taxes Preexisting") })
+            assertEquals("Choose existing folder saved in recents", existingFolderId, DriveDestinationStore.lastDestination(activity, "acct-1")?.id)
+
+            // Confirm Upload now -> verify DriveTransferService intent carries exact destination and runs upload cleanly.
+            browserDlg.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+
+            val startIntent = Shadows.shadowOf(activity.application).nextStartedService
+            assertNotNull("Expected DriveTransferService start intent after confirming picked folder", startIntent)
+            val svcController = Robolectric.buildService(DriveTransferService::class.java, startIntent)
+                .create()
+                .startCommand(0, 1)
+            val runDeadline = System.currentTimeMillis() + 10_000L
+            while (DriveTransferService.isRunning() && System.currentTimeMillis() < runDeadline) {
+                Thread.sleep(20)
+            }
+            assertFalse(DriveTransferService.isRunning())
+            val result = DriveTransferService.state.lastResult!!
+            assertEquals(1, result.verified)
+            assertEquals(0, result.failed)
+
+            val serviceJournal = OffloadJournal(activity)
+            try {
+                val receipt = serviceJournal.allReceipts().first { it.path == "Documents/alpha_small.txt" }
+                assertEquals(existingFolderId, receipt.destFolderId)
+                assertEquals(existingFolderId, transport.storedParent(receipt.remote))
+                assertTrue("Local original file must remain untouched", File(tempStorageRoot, "Documents/alpha_small.txt").exists())
+            } finally {
+                serviceJournal.close()
+                svcController.destroy()
+            }
+        } finally {
+            journal.close()
+            controller.get().deleteDatabase(dbName)
             controller.pause().stop().destroy()
         }
     }
