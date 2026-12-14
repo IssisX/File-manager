@@ -19,9 +19,31 @@ import java.io.RandomAccessFile
 import java.nio.channels.FileChannel
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 class Index(private val context: Context) : SQLiteOpenHelper(context, "intelligence.db", null, 1) {
+    companion object {
+        // A blocked network socket must never hold the interactive file-operation worker.
+        private val modelDownloadWorker = Executors.newSingleThreadExecutor { task ->
+            Thread(task, "encoder-download").apply { isDaemon = true }
+        }
+
+        internal fun awaitModelProvisioning(executor: ExecutorService, provision: () -> Unit) {
+            val download = executor.submit { provision() }
+            try {
+                download.get()
+            } catch (e: ExecutionException) {
+                throw (e.cause ?: e)
+            } finally {
+                // The waiting worker is immediately interruptible even if socket I/O is not.
+                download.cancel(true)
+            }
+        }
+    }
+
     private val resolver = context.contentResolver
     private val modelFile = File(context.filesDir, "encoder.tflite")
     private var encoder: TextEmbedder? = null
@@ -76,7 +98,7 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
         } finally { connection.disconnect() }
     }
     private fun installModel(inputStream:java.io.InputStream): String {
-        val temp = File(context.filesDir, "encoder-import.tmp")
+        val temp = File.createTempFile("encoder-import-", ".tmp", context.filesDir)
         try {
             inputStream.use { input ->
                 temp.outputStream().use { out ->
@@ -201,16 +223,28 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
             it.moveToFirst(); return Stats(files,it.getInt(0),it.getInt(1),states.joinToString(" · "))
         }
     }
-    private fun prepareEncoder(progress:(String)->Unit):String {
+    private fun prepareEncoder(progress:(String)->Unit, provision:()->String = ::ensureModel):String {
         return try {
             progress("Preparing local semantic search")
-            ensureModel()
+            provision()
         } catch(e:InterruptedException) { throw e }
         catch(e:Exception) {
             checkActive()
             "Local encoder unavailable: "+(e.message ?: e.javaClass.simpleName)+"; keyword indexing only"
         }
     }
+    private fun prepareAutomaticEncoder(progress:(String)->Unit):String = prepareEncoder(progress) {
+        if (!modelFile.isFile) {
+            awaitModelProvisioning(modelDownloadWorker) {
+                // Keep the encoder instance thread-confined; only the validated model file is shared.
+                val downloader = Index(context)
+                try { downloader.ensureModel() } finally { downloader.dispose() }
+            }
+        }
+        checkActive()
+        modelStatus()
+    }
+
     fun scan(tree:Uri, force:Boolean, progress:(String)->Unit):String {
         permitted(tree)
         val model=prepareEncoder(progress)
@@ -235,14 +269,16 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
     data class ScanBatch(val report:String,val hasMore:Boolean)
 
     fun scanShared(snapshot:Recovery.Snapshot,onEmbedding:()->Unit={},progress:(String)->Unit):String =
-        scanSharedBatch(snapshot,250,true,onEmbedding,progress).report
+        scanSharedBatch(snapshot,250,true,onEmbedding = onEmbedding,progress = progress).report
 
     /** Same persistent index as manual indexing, with per-file commits and cooperative cancellation. */
     fun scanSharedBatch(snapshot:Recovery.Snapshot,budget:Int,prepareModel:Boolean,
-        onEmbedding:()->Unit={},progress:(String)->Unit):ScanBatch {
+        automaticModel:Boolean=false,onEmbedding:()->Unit={},progress:(String)->Unit):ScanBatch {
         sharedPermission()
         require(budget>0)
-        val model=if(prepareModel) prepareEncoder(progress) else try {
+        val model=if(prepareModel) {
+            if(automaticModel) prepareAutomaticEncoder(progress) else prepareEncoder(progress)
+        } else try {
             modelStatus()
         } catch(e:Exception) {
             checkActive()

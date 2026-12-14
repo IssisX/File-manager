@@ -873,6 +873,41 @@ class RecoveryActivityUiTest {
     }
 
     @Test
+    fun cancelledAutomaticProvisioningReleasesInteractiveWorkerWhileNetworkIsBlocked() {
+        val interactive = Executors.newSingleThreadExecutor()
+        val downloads = Executors.newSingleThreadExecutor()
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val downloadFinished = CountDownLatch(1)
+        try {
+            val automatic = interactive.submit {
+                Index.awaitModelProvisioning(downloads) {
+                    entered.countDown()
+                    // Model a socket read that ignores interruption until the network responds.
+                    while (true) {
+                        try {
+                            release.await()
+                            break
+                        } catch (_: InterruptedException) { }
+                    }
+                    downloadFinished.countDown()
+                }
+            }
+            assertTrue("Download must have started", entered.await(5, TimeUnit.SECONDS))
+            assertTrue(automatic.cancel(true))
+            val operation = interactive.submit(java.util.concurrent.Callable { "file operation completed" })
+            assertEquals("file operation completed", operation.get(5, TimeUnit.SECONDS))
+            assertEquals("Network remains blocked", 1L, downloadFinished.count)
+        } finally {
+            release.countDown()
+            downloads.shutdownNow()
+            interactive.shutdownNow()
+            assertTrue(downloads.awaitTermination(5, TimeUnit.SECONDS))
+            assertTrue(interactive.awaitTermination(5, TimeUnit.SECONDS))
+        }
+    }
+
+    @Test
     fun startupRefreshesCompletedCatalogAndIndexesContentsWithoutSettings() {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         val catalog = FileCatalog.get(ctx)

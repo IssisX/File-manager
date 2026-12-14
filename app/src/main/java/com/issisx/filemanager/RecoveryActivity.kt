@@ -1926,7 +1926,7 @@ class RecoveryActivity : Activity() {
                 val batch = if (snapshot.items.isEmpty()) null else
                     // A single incremental pass avoids repeatedly walking the whole catalog.
                     // Each file is committed independently; interactive work cancels this Future.
-                    index.scanSharedBatch(snapshot, Int.MAX_VALUE, prepareModel) { _ -> }
+                    index.scanSharedBatch(snapshot, Int.MAX_VALUE, prepareModel, automaticModel = true) { _ -> }
                 val ov = StorageToolkit.readSharedIndexOverview(index, storageRoot())
                 ui {
                     if (generation == automaticIndexGeneration) {
