@@ -237,7 +237,7 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
     fun scanShared(snapshot:Recovery.Snapshot,onEmbedding:()->Unit={},progress:(String)->Unit):String =
         scanSharedBatch(snapshot,250,true,onEmbedding,progress).report
 
-    /** Same persistent index as manual indexing; small batches allow foreground work to take priority. */
+    /** Same persistent index as manual indexing, with per-file commits and cooperative cancellation. */
     fun scanSharedBatch(snapshot:Recovery.Snapshot,budget:Int,prepareModel:Boolean,
         onEmbedding:()->Unit={},progress:(String)->Unit):ScanBatch {
         sharedPermission()

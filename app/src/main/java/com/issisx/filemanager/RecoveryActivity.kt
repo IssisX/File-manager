@@ -1917,15 +1917,16 @@ class RecoveryActivity : Activity() {
     private fun scheduleAutomaticIndex() {
         if (!automaticIndexNeeded || automaticIndexPaused || automaticIndexJob != null ||
             analyzing || busy || !inForeground || !granted() || isFinishing || isDestroyed ||
-            DriveTransferService.isRunning() || driveContinuation != null ||
-            driveFolderPickerContinuation != null) return
+            DriveTransferService.isRunning()) return
         val generation = ++automaticIndexGeneration
         val prepareModel = !automaticIndexModelAttempted && automaticIndexDownloadModelForTest
         automaticIndexJob = worker.submit {
             try {
                 val snapshot = files.snapshot()
                 val batch = if (snapshot.items.isEmpty()) null else
-                    index.scanSharedBatch(snapshot, 32, prepareModel) { _ -> }
+                    // A single incremental pass avoids repeatedly walking the whole catalog.
+                    // Each file is committed independently; interactive work cancels this Future.
+                    index.scanSharedBatch(snapshot, Int.MAX_VALUE, prepareModel) { _ -> }
                 val ov = StorageToolkit.readSharedIndexOverview(index, storageRoot())
                 ui {
                     if (generation == automaticIndexGeneration) {
@@ -1956,10 +1957,10 @@ class RecoveryActivity : Activity() {
     private fun refreshIndexOverview() {
         if (!granted() || indexOverviewLoading) return
         indexOverviewLoading = true
-        // Keep the Index instance (including its encoder) on its existing serial worker.
-        worker.submit {
+        // Read through the search worker's independent Index instance, not the active writer.
+        contentSearchWorker.submit {
             try {
-                val ov = StorageToolkit.readSharedIndexOverview(index, storageRoot())
+                val ov = StorageToolkit.readSharedIndexOverview(searchIndex, storageRoot())
                 ui {
                     indexOverview = ov
                     indexOverviewLoading = false
