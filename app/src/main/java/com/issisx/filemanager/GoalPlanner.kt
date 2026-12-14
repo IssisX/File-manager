@@ -60,8 +60,17 @@ object GoalPlanner {
         val wantsOrganize: Boolean,
         val explicitTargetDir: String,
         val keywords: Set<String>,
-        val typeFilters: Set<String>
-    )
+        val typeFilters: Set<String>,
+        val namedSubjects: List<String>,
+        val categoryAlternatives: Boolean,
+        val removeRequested: Boolean,
+        val broadRecovery: Boolean,
+        val exclusiveScope: Boolean,
+        val exclusions: List<String>
+    ) {
+        val hasSubject: Boolean get() = namedSubjects.isNotEmpty() || keywords.isNotEmpty() || typeFilters.isNotEmpty()
+        val restrictedScope: Boolean get() = exclusiveScope || namedSubjects.isNotEmpty() || exclusions.isNotEmpty()
+    }
 
     data class PreparedAiBatch(
         val planId: String,
@@ -114,35 +123,60 @@ object GoalPlanner {
     )
 
     fun parseIntent(goalText: String): GoalIntent {
-        val lower = goalText.trim().lowercase(Locale.ROOT)
-        val allTokens = Retrieval.tokens(lower)
+        val trimmed = goalText.trim()
+        // Ignore an enclosing quotation pair when the goal itself quotes a project name.
+        val goal = if (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.count { it == '"' } >= 4)
+            trimmed.substring(1, trimmed.length - 1) else trimmed
+        // Locate constraints outside quoted names, then preserve their actual operands.
+        val masked = QUOTED_SUBJECT.replace(goal) { " ".repeat(it.value.length) }
+        val markers = Regex("""(?i)\b(?:no other|exclude|except|without touching)\b""").findAll(masked).toList()
+        val exclusiveScope = markers.any { it.value.equals("no other", ignoreCase = true) }
+        val exclusions = markers.mapIndexedNotNull { idx, marker ->
+            if (marker.value.equals("no other", ignoreCase = true)) null
+            else goal.substring(marker.range.last + 1, markers.getOrNull(idx + 1)?.range?.first ?: goal.length)
+                .trim().trimEnd('.', ',', ';', '!', '?')
+        }.flatMap { clause ->
+            clause.split(Regex("""(?i)\s*,\s*|\s+\band\b\s+""")).map { it.trim().trimEnd('.', ',', ';', '!', '?') }
+        }
+        val positive = goal.substring(0, markers.firstOrNull()?.range?.first ?: goal.length).trim()
+        // Extract the destination exactly once, preserving its spelling and excluding it from discovery.
+        val destination = DESTINATION_PATTERN.find(positive)
+        val rawDestination = destination?.groupValues?.drop(1)?.firstOrNull { it.isNotBlank() }
+            .orEmpty().trim().trimEnd('.', ',', ';', '!', '?')
+        val targetIsDrive = rawDestination.equals("google drive", ignoreCase = true) || rawDestination.equals("drive", ignoreCase = true)
+        val explicitTarget = if (targetIsDrive) "" else Haiku.sanitizeRelativeTargetDir(rawDestination)
+        val subjectText = if (destination == null) positive else positive.replaceRange(destination.range, " ")
+        val quotedSubjects = QUOTED_SUBJECT.findAll(subjectText)
+            .map { it.groupValues.drop(1).first { part -> part.isNotBlank() }.trim() }.filter { it.isNotBlank() }.toList()
+        // A project called "Backup Copies" must not itself trigger a backup or duplicate operation.
+        val operationText = QUOTED_SUBJECT.replace(subjectText, " ").lowercase(Locale.ROOT)
+        val allTokens = Retrieval.tokens(operationText)
 
         val duplicateWords = setOf("duplicate", "duplicates", "copy", "copies", "redundant", "dedup", "deduplicate")
         val wantsDuplicates = allTokens.any { it in duplicateWords }
         // Deletion/cleanup language in a duplicate request refers to duplicate copies, not arbitrary files.
         // Only a separate organization/archive operation can widen discovery; heuristic deletes are never preselected.
         val otherOperationWords = setOf("organize", "organise", "consolidate", "move", "rename", "archive", "offload", "upload")
-        val duplicateOnly = wantsDuplicates && !lower.split(Regex("""\b(?:and|also|then)\b|;""")).any { clause ->
+        val duplicateOnly = wantsDuplicates && !operationText.split(Regex("""\b(?:and|also|then)\b|;""")).any { clause ->
             val words = Retrieval.tokens(clause)
             words.none { it in duplicateWords } && words.any { it in otherOperationWords }
         }
-        val wantsOffload = allTokens.any { it in setOf("drive", "cloud", "offload", "archive", "backup", "backups", "upload") } ||
-            lower.contains("google drive") || lower.contains("back up")
+        val wantsOffload = targetIsDrive || allTokens.any { it in setOf("drive", "cloud", "offload", "archive", "backup", "backups", "upload") } ||
+            operationText.contains("back up")
         val wantsCleanup = wantsDuplicates || allTokens.any {
             it in setOf("clean", "cleanup", "free", "recover", "space", "storage", "large", "big", "huge", "delete", "remove", "installer", "installers", "apk", "apks", "temp", "cache", "clutter", "junk", "unused", "old")
         }
         val wantsOrganize = allTokens.any {
             it in setOf("organize", "organise", "group", "sort", "consolidate", "collect", "move", "gather", "file", "categorize", "tidy", "rename", "folder", "folders")
-        } || lower.contains(" into ") || lower.contains(" by ")
+        } || explicitTarget.isNotEmpty() || operationText.contains(" by ")
 
         val mode = when {
-            wantsOffload && !wantsOrganize -> GoalMode.ARCHIVE_DRIVE
+            wantsOffload && (!wantsOrganize || targetIsDrive) -> GoalMode.ARCHIVE_DRIVE
             wantsCleanup && wantsOrganize -> GoalMode.HYBRID
             wantsCleanup -> GoalMode.RECOVER_SPACE
             else -> GoalMode.ORGANIZE
         }
 
-        val explicitTarget = extractExplicitTargetDir(goalText)
         val typeFilters = mutableSetOf<String>()
         if (allTokens.any { it in setOf("pdf", "pdfs", "doc", "docs", "document", "documents", "paperwork", "receipt", "receipts", "invoice", "invoices", "tax", "taxes", "contract", "contracts") }) {
             typeFilters.add("docs")
@@ -166,7 +200,24 @@ object GoalPlanner {
             typeFilters.add("downloads")
         }
 
-        val keywords = allTokens.filter { it.length >= 2 && it !in STOP_WORDS }.toSet()
+        val removeRequested = Regex("""\b(?:delete|remove|discard|trash|get rid of)\b""").containsMatchIn(operationText)
+        // Operations, file kinds and age qualifiers must not masquerade as a subject.
+        val generic = setOf("gather", "collect", "consolidate", "review", "search", "locate", "delete", "remove", "discard", "trash", "get", "rid", "them", "project", "projects", "older", "archive", "archival", "offload", "upload", "backup", "backups", "cloud", "google", "drive", "duplicate", "duplicates", "copy", "copies", "exact", "redundant", "dedup", "deduplicate", "extras", "extra", "documents", "document", "docs", "doc", "pdf", "pdfs", "photo", "photos", "image", "images", "picture", "pictures", "video", "videos", "movie", "movies", "audio", "music", "apk", "apks", "installer", "installers", "downloads", "download", "zip", "zips", "archives", "material", "media", "gb", "mb", "tb", "safely", "also", "then", "other", "only", "no")
+        val keywords = if (quotedSubjects.isNotEmpty()) quotedSubjects.flatMap { subjectTokens(it) }.toSet()
+            else subjectTokens(subjectText).filter { it.length >= 2 && it !in STOP_WORDS && it !in generic && it != "or" && !it.all(Char::isDigit) }.toSet()
+        // Unquoted project names have the same scope as quoted ones. Do not infer a global
+        // cleanup request simply because the user omitted punctuation.
+        val namedSubjects = if (quotedSubjects.isNotEmpty()) quotedSubjects
+            else if (keywords.isNotEmpty() && (exclusiveScope || allTokens.any { it == "project" || it == "projects" }))
+                listOf(keywords.joinToString(" "))
+            else emptyList()
+        // Explicit category lists are alternatives, unlike the words of a project name.
+        val categoryTerms = setOf("tax", "invoice", "receipt", "statement", "contract", "expense", "budget", "ticket")
+        val categoryAlternatives = namedSubjects.isEmpty() && keywords.size > 1 &&
+            keywords.all { normalizedTerm(it) in categoryTerms } &&
+            Regex("""(?i)[,;]|\b(?:and|or)\b""").containsMatchIn(subjectText)
+        val broadRecovery = namedSubjects.isEmpty() && keywords.isEmpty() && typeFilters.isEmpty() &&
+            Regex("""\b(?:free|recover|reclaim|cleanup|clean up)\b""").containsMatchIn(operationText)
 
         return GoalIntent(
             rawGoal = goalText.trim(),
@@ -178,20 +229,87 @@ object GoalPlanner {
             wantsOrganize = wantsOrganize,
             explicitTargetDir = explicitTarget,
             keywords = keywords,
-            typeFilters = typeFilters
+            typeFilters = typeFilters,
+            namedSubjects = namedSubjects,
+            categoryAlternatives = categoryAlternatives,
+            removeRequested = removeRequested,
+            broadRecovery = broadRecovery,
+            exclusiveScope = exclusiveScope,
+            exclusions = exclusions
         )
     }
 
-    private fun extractExplicitTargetDir(goalText: String): String {
-        val pattern = Regex("""(?i)\b(?:into|to folder|in folder|move to)\s+["']?([A-Za-z0-9 _./-]{2,80})["']?""")
-        val m = pattern.find(goalText) ?: return ""
-        val raw = m.groupValues[1]
-            .replace(Regex("""(?i)\s+(?:and|for|from|before|after|without|with)\b.*$"""), "")
-            .trim()
-            .trimEnd('.', ',', ';', '!', '?')
-        if (raw.equals("google drive", ignoreCase = true) || raw.equals("drive", ignoreCase = true)) return ""
-        return Haiku.sanitizeRelativeTargetDir(raw)
+    private fun subjectTokens(text: String): List<String> =
+        Regex("""[\p{L}\p{N}]+""").findAll(text.replace(Regex("""([a-z0-9])([A-Z])"""), "$1 $2").lowercase(Locale.ROOT))
+            .map { it.value }.toList()
+
+    private fun normalizedTerm(term: String): String = when {
+        term == "taxes" -> "tax"
+        term.length > 4 && term.endsWith("s") -> term.dropLast(1)
+        else -> term
     }
+
+    private val QUOTED_SUBJECT = Regex(""""([^"]+)"|“([^”]+)”|(?<![\p{L}\p{N}])'([^']+)'|‘([^’]+)’""")
+    private val DESTINATION_PATTERN = Regex(
+        """(?i)\b(?:into|to folder|in folder|move to)\s+(?:"([^"]+)"|“([^”]+)”|'([^']+)'|([A-Za-z0-9 _./-]{2,80}?)(?=\s+(?:and|also|then|for|from|before|after|without|with)\b|[;,!?]|\.$|$))"""
+    )
+
+    internal fun matchesNamedSubject(intent: GoalIntent, vararg evidence: String): Boolean =
+        evidence.any { field ->
+            val words = subjectTokens(field)
+            intent.namedSubjects.any { name ->
+                val target = subjectTokens(name)
+                target.isNotEmpty() && (words.windowed(target.size).any { it == target } ||
+                    words.any { it == target.joinToString("") })
+            }
+        }
+
+    private fun matchesSubject(intent: GoalIntent, vararg evidence: String): Boolean {
+        if (intent.namedSubjects.isNotEmpty()) return matchesNamedSubject(intent, *evidence)
+        if (intent.keywords.isEmpty()) return false
+        val words = evidence.flatMap(::subjectTokens).map(::normalizedTerm).toSet()
+        return if (intent.categoryAlternatives) intent.keywords.any { normalizedTerm(it) in words }
+            else intent.keywords.all { normalizedTerm(it) in words }
+    }
+
+    /**
+     * The same scope gate is used for local candidates, the paid payload, and mutation.
+     * Exclusions are conservative: a missing/unsupported operand does not authorize a file.
+     * Archive formats are treated as possible backups when the user says to preserve backups.
+     */
+    internal fun permitsScope(intent: GoalIntent, item: Recovery.Item, vararg excerpts: String): Boolean {
+        val path = item.path
+        val fields = listOf(path) + excerpts
+        for (clause in intent.exclusions) {
+            val terms = subjectTokens(clause).filterNot {
+                it in setOf("the", "my", "any", "all", "folder", "folders", "directory", "directories", "file", "files", "project", "projects", "and", "or")
+            }
+            if (terms.isEmpty()) return false
+            if (terms.any { normalizedTerm(it) == "backup" || normalizedTerm(it) == "archive" }) {
+                if (item.file.extension.lowercase(Locale.ROOT) in ARCHIVE_EXTS ||
+                    subjectTokens(path).any { normalizedTerm(it) in setOf("backup", "archive") }) return false
+            }
+            val normalized = terms.map(::normalizedTerm)
+            if (fields.any { field ->
+                val words = subjectTokens(field).map(::normalizedTerm)
+                words.windowed(normalized.size).any { it == normalized } ||
+                    words.any { it == normalized.joinToString("") }
+            }) return false
+        }
+        if (!intent.restrictedScope) return true
+        return when {
+            intent.namedSubjects.isNotEmpty() || intent.keywords.isNotEmpty() -> matchesSubject(intent, *fields.toTypedArray())
+            intent.typeFilters.isNotEmpty() -> matchesTypeFilter(item, intent.typeFilters)
+            else -> !intent.exclusiveScope && (intent.broadRecovery || intent.duplicateOnly)
+        }
+    }
+
+    // Index chunks are at most 600 characters. Preserve the actual matching evidence in a bounded
+    // excerpt instead of truncating away a name near the end of the chunk.
+    private fun namedEvidenceExcerpt(intent: GoalIntent, vararg excerpts: String): String =
+        excerpts.asSequence().filter { matchesNamedSubject(intent, it) }
+            .flatMap { sequenceOf(it.take(500), it.takeLast(500)) }
+            .firstOrNull { matchesNamedSubject(intent, it) }.orEmpty()
 
     /**
      * Local-first ($0) goal analysis. Combines catalog discovery, persisted file intelligence,
@@ -217,16 +335,6 @@ object GoalPlanner {
 
         progress("Checking saved file intelligence…")
         val cachedIntel = store.getIntelForItems(scopedItems)
-        val intelMatches = if (intent.keywords.isNotEmpty()) {
-            val validPaths = scopedItems.associateBy { it.path }
-            store.searchIntel(intent.keywords, limit = 160).filter { intel ->
-                val item = validPaths[intel.path]
-                item != null && item.bytes == intel.bytes && item.modified == intel.modified
-            }.associateBy { it.path }
-        } else {
-            emptyMap()
-        }
-
         progress("Searching indexed file contents…")
         val contentHits = LinkedHashMap<String, Retrieval.Hit>()
         if (index != null && intent.keywords.isNotEmpty()) {
@@ -252,6 +360,10 @@ object GoalPlanner {
 
         // Fast bounded local text sniff for unindexed small plain-text files so local planning sees content immediately
         val localExcerpts = HashMap<String, String>(cachedExcerpts)
+        // Only reuse actual excerpts, never a previous goal's inferred topic or summary as proof.
+        cachedIntel.forEach { (path, intel) ->
+            if (intel.excerpt.isNotBlank()) localExcerpts.putIfAbsent(path, intel.excerpt)
+        }
         var quickReadCount = 0
         for (item in scopedItems.sortedByDescending { it.modified }) {
             if (quickReadCount >= MAX_LOCAL_EXCERPT_FILES) break
@@ -265,11 +377,23 @@ object GoalPlanner {
             }
         }
 
-        // Optional exact SHA-256 duplicate pass when goal targets duplicates or space recovery
-        val duplicateGroups = if (intent.wantsDuplicates || intent.wantsCleanup) {
+        fun subjectMatches(item: Recovery.Item): Boolean {
+            if (!permitsScope(intent, item, localExcerpts[item.path].orEmpty(), contentHits[item.path]?.text.orEmpty())) return false
+            return when {
+                intent.namedSubjects.isNotEmpty() || intent.keywords.isNotEmpty() ->
+                    matchesSubject(intent, item.path, localExcerpts[item.path].orEmpty(), contentHits[item.path]?.text.orEmpty())
+                else -> matchesTypeFilter(item, intent.typeFilters)
+            }
+        }
+        val relevantPaths = scopedItems.asSequence().filter(::subjectMatches).map { it.path }.toHashSet()
+
+        // Exact duplicates are a separate operation, not a fallback for a failed project search.
+        val duplicateGroups = if (intent.wantsDuplicates || intent.broadRecovery) {
             progress("Checking exact duplicate copies…")
             val minBytes = if (intent.wantsDuplicates) 1L else 1024L * 1024L
-            val subSnap = Recovery.Snapshot(snapshot.root, scopedItems, snapshot.skipped, 0L)
+            val duplicateItems = if (intent.hasSubject) scopedItems.filter { it.path in relevantPaths }
+                else scopedItems.filter { permitsScope(intent, it, localExcerpts[it.path].orEmpty()) }
+            val subSnap = Recovery.Snapshot(snapshot.root, duplicateItems, snapshot.skipped, 0L)
             try {
                 Recovery.duplicates(subSnap, minBytes = minBytes, progress = progress).groups
             } catch (_: Exception) {
@@ -288,7 +412,11 @@ object GoalPlanner {
         fun intelEvidence(item: Recovery.Item): Triple<String, String, Boolean> {
             val hit = contentHits[item.path]
             val intel = cachedIntel[item.path]
-            val excerpt = localExcerpts[item.path].orEmpty()
+            val localExcerpt = localExcerpts[item.path].orEmpty()
+            val excerpt = if (intent.namedSubjects.isNotEmpty())
+                namedEvidenceExcerpt(intent, localExcerpt, hit?.text.orEmpty())
+                    .ifBlank { localExcerpt.ifBlank { hit?.text.orEmpty().take(500) } }
+            else localExcerpt.ifBlank { hit?.text.orEmpty().take(500) }
             val hasContent = hit != null || excerpt.isNotBlank()
             val evidenceSrc = when {
                 hit != null && hit.semantic != null -> "semantic+content"
@@ -370,7 +498,7 @@ object GoalPlanner {
         val candidateTopics = HashMap<String, Pair<String, String>>() // path -> (topic, defaultDir)
 
         for (item in scopedItems) {
-            if (intent.duplicateOnly || item.path in assignedPaths) continue
+            if (intent.duplicateOnly || item.path in assignedPaths || item.path !in relevantPaths) continue
             val lowerPath = item.path.lowercase(Locale.ROOT)
             val lowerName = item.file.name.lowercase(Locale.ROOT)
             val ext = item.file.extension.lowercase(Locale.ROOT)
@@ -379,16 +507,12 @@ object GoalPlanner {
             val excerpt = localExcerpts[item.path].orEmpty()
             val lowerExcerpt = excerpt.lowercase(Locale.ROOT)
 
-            var score = 0
-            val reasons = ArrayList<String>()
+            var score = 1 // Subject or requested file type already matched actual evidence.
+            val reasons = arrayListOf("Matches the requested subject or file type")
 
             if (hit != null) {
                 score += if (hit.semantic != null) 45 else 35
                 reasons.add("Matched indexed content (${hit.part})")
-            }
-            if (intelMatches.containsKey(item.path)) {
-                score += 35
-                reasons.add("Reused saved file intelligence (${intel?.topic?.ifBlank { intel.summary } ?: "cached"})")
             }
             val matchedContentKw = intent.keywords.filter { kw ->
                 kw.length >= 3 && lowerExcerpt.contains(kw)
@@ -410,7 +534,7 @@ object GoalPlanner {
             }
 
             // Detect cross-directory topic cluster (from reused intel or content/name topic triggers)
-            val detectedTopic = detectTopic(item, intel, lowerExcerpt, intent)
+            val detectedTopic = if (intent.namedSubjects.isNotEmpty()) null else detectTopic(item, intel, lowerExcerpt, intent)
             if (detectedTopic != null) {
                 candidateTopics[item.path] = detectedTopic
                 if (intent.mode == GoalMode.ORGANIZE || intent.mode == GoalMode.HYBRID) {
@@ -430,7 +554,7 @@ object GoalPlanner {
         for ((item, _) in scoredCandidates.sortedByDescending { it.second }) {
             if (item.path in assignedPaths) continue
             val topicPair = candidateTopics[item.path]
-            val topicName = topicPair?.first ?: if (intent.explicitTargetDir.isNotEmpty() || intent.keywords.isNotEmpty()) {
+            val topicName = intent.namedSubjects.firstOrNull() ?: topicPair?.first ?: if (intent.explicitTargetDir.isNotEmpty() || intent.keywords.isNotEmpty() || intent.typeFilters.isNotEmpty()) {
                 defaultGoalTopic(intent)
             } else {
                 continue
@@ -453,6 +577,7 @@ object GoalPlanner {
                 val alreadyThere = targetDir.isNotEmpty() && currentParent.equals(targetDir, ignoreCase = true)
 
                 val proposedAction = when {
+                    intent.removeRequested && intent.hasSubject -> GoalPlanStore.ActionType.DELETE
                     intent.mode == GoalMode.ARCHIVE_DRIVE && item.bytes >= 256L * 1024L -> GoalPlanStore.ActionType.OFFLOAD_DRIVE
                     intent.mode == GoalMode.RECOVER_SPACE && item.file.extension.lowercase(Locale.ROOT) in INSTALLER_EXTS -> GoalPlanStore.ActionType.DELETE
                     intent.mode == GoalMode.RECOVER_SPACE && item.bytes >= 5L * 1024L * 1024L -> GoalPlanStore.ActionType.OFFLOAD_DRIVE
@@ -469,7 +594,7 @@ object GoalPlanner {
                 }.trim()
                 val uncertainty = when {
                     proposedAction == GoalPlanStore.ActionType.DELETE ->
-                        "Installed-app state and future need are not verified. Confirm before deleting."
+                        "Project membership and dependencies require review; a name or content match is not proof that deletion is safe."
                     proposedAction == GoalPlanStore.ActionType.OFFLOAD_DRIVE ->
                         "Uploads to Google Drive first; local file is kept until backup is verified."
                     hasContent ->
@@ -518,20 +643,26 @@ object GoalPlanner {
                             projectTag = slugTag(topic),
                             category = categoryFor(item),
                             summary = evidence.take(220),
-                            excerpt = excerpt.take(400),
+                            excerpt = excerpt.take(500),
                             evidenceSource = evidenceSrc,
                             uncertainty = uncertainty,
                             confidence = conf,
                             modelUsed = "local"
                         )
                     )
+                } else if (intent.namedSubjects.isNotEmpty() && matchesNamedSubject(intent, excerpt) &&
+                    !matchesNamedSubject(intent, cachedIntel.getValue(item.path).excerpt)) {
+                    // Keep prior classification; update only the actual matching source excerpt.
+                    newLocalIntel.add(cachedIntel.getValue(item.path).copy(
+                        excerpt = excerpt.take(500), updatedAt = System.currentTimeMillis()
+                    ))
                 }
             }
         }
 
         // 3. Space recovery & cleanup ranking (installers, large media, archives, older downloads)
-        if (!intent.duplicateOnly && (intent.wantsCleanup || intent.wantsOffload || actions.isEmpty())) {
-            val remaining = scopedItems.filter { it.path !in assignedPaths }
+        if (!intent.duplicateOnly && intent.broadRecovery) {
+            val remaining = scopedItems.filter { it.path !in assignedPaths && permitsScope(intent, it, localExcerpts[it.path].orEmpty()) }
             val cleanupGroups = Cleanup.rank(remaining)
             for (g in cleanupGroups) {
                 if (actions.size >= 80) break
@@ -628,7 +759,11 @@ object GoalPlanner {
             store.saveIntel(newLocalIntel)
         }
 
-        val candidateCount = if (intent.duplicateOnly) actions.size else scopedItems.size.coerceAtMost(MAX_PLAN_CANDIDATES)
+        val candidateCount = when {
+            intent.duplicateOnly -> actions.size
+            intent.namedSubjects.isNotEmpty() -> relevantPaths.size
+            else -> scopedItems.size.coerceAtMost(MAX_PLAN_CANDIDATES)
+        }
         val batchCount = if (intent.duplicateOnly || candidateCount == 0) 0 else ceil(candidateCount.toDouble() / DEFAULT_AI_BATCH_SIZE).toInt()
         val indexedCount = scopedItems.count { localExcerpts.containsKey(it.path) || contentHits.containsKey(it.path) }
         val reusedCount = cachedIntel.size
@@ -682,11 +817,15 @@ object GoalPlanner {
         batchSize: Int = DEFAULT_AI_BATCH_SIZE
     ): PreparedAiBatch {
         val plan = store.getPlan(planId) ?: error("Goal plan not found")
-        require(!parseIntent(plan.goalText).duplicateOnly) { "Exact duplicate detection uses local SHA-256; no Claude analysis is needed." }
+        val intent = parseIntent(plan.goalText)
+        require(!intent.duplicateOnly) { "Exact duplicate detection uses local SHA-256; no Claude analysis is needed." }
         val clampedSize = batchSize.coerceIn(1, 80)
         val scope = Recovery.SearchScope(plan.scopeFolder, recursive = true)
         val scopedItems = if (plan.scopeFolder.isEmpty()) snapshot.items else snapshot.items.filter { scope.includes(it.path) }
         val byPath = scopedItems.associateBy { it.path }
+        val scopeIntel = if (intent.restrictedScope) store.getIntelForItems(scopedItems) else emptyMap()
+        fun allowedCandidate(item: Recovery.Item): Boolean =
+            permitsScope(intent, item, scopeIntel[item.path]?.excerpt.orEmpty())
 
         // Already AI-analyzed in this plan (sourceBatch >= 1) or already executed
         val alreadyAiAnalyzed = plan.actions
@@ -698,12 +837,11 @@ object GoalPlanner {
         val orderedPool = LinkedHashMap<String, Recovery.Item>()
         for (a in plan.actions) {
             val item = byPath[a.sourcePath] ?: continue
-            if (item.bytes == a.sourceBytes && item.modified == a.sourceModified) {
+            if (allowedCandidate(item) && item.bytes == a.sourceBytes && item.modified == a.sourceModified) {
                 orderedPool.putIfAbsent(item.path, item)
             }
         }
-        val intent = parseIntent(plan.goalText)
-        for (item in scopedItems.sortedWith(
+        for (item in scopedItems.filter(::allowedCandidate).sortedWith(
             compareByDescending<Recovery.Item> {
                 val p = it.path.lowercase(Locale.ROOT)
                 intent.keywords.count { kw -> p.contains(kw) }
@@ -728,7 +866,9 @@ object GoalPlanner {
         val candidates = slice.map { item ->
             val intel = cachedIntel[item.path]
             if (intel != null) reusedCount++
-            val excerpt = cachedExcerpts[item.path]
+            val matchingExcerpt = if (intent.namedSubjects.isNotEmpty())
+                namedEvidenceExcerpt(intent, cachedExcerpts[item.path].orEmpty(), intel?.excerpt.orEmpty()) else ""
+            val excerpt = matchingExcerpt.takeIf { it.isNotBlank() } ?: cachedExcerpts[item.path]
                 ?: intel?.excerpt?.takeIf { it.isNotBlank() }
                 ?: if (item.bytes in 1L..MAX_LOCAL_TEXT_BYTES && item.file.extension.lowercase(Locale.ROOT) in PLAIN_TEXT_EXTS) {
                     readSmallTextSnippet(item.file)
@@ -751,10 +891,11 @@ object GoalPlanner {
             )
         }
 
-        val existingTopics = plan.actions.mapNotNull { it.topic.takeIf(String::isNotBlank) }.distinct()
+        val scopedActions = plan.actions.filter { a -> byPath[a.sourcePath]?.let(::allowedCandidate) == true }
+        val existingTopics = scopedActions.mapNotNull { it.topic.takeIf(String::isNotBlank) }.distinct()
         val knownFolders = (
-            plan.actions.mapNotNull { it.targetDir.takeIf(String::isNotBlank) } +
-                scopedItems.mapNotNull { it.path.substringBeforeLast('/', "").takeIf(String::isNotBlank) }
+            scopedActions.mapNotNull { it.targetDir.takeIf(String::isNotBlank) } +
+                scopedItems.filter(::allowedCandidate).mapNotNull { it.path.substringBeforeLast('/', "").takeIf(String::isNotBlank) }
             ).distinct().take(30)
 
         val nextBatchIndex = plan.batchesCompleted + 1
@@ -793,7 +934,8 @@ object GoalPlanner {
         store: GoalPlanStore
     ): GoalPlanStore.PlanRecord {
         val existing = store.getPlan(batch.planId) ?: error("Goal plan not found")
-        require(!parseIntent(existing.goalText).duplicateOnly) { "Exact duplicate plans cannot be broadened by Claude." }
+        val intent = parseIntent(existing.goalText)
+        require(!intent.duplicateOnly) { "Exact duplicate plans cannot be broadened by Claude." }
         val newActions = ArrayList<GoalPlanStore.PlanAction>()
         val intelEntries = ArrayList<GoalPlanStore.FileIntel>()
         val candidateByIdx = batch.request.candidates
@@ -807,9 +949,10 @@ object GoalPlanner {
                 val cand = candidateByIdx[idx]
                 val currentParent = item.path.substringBeforeLast('/', "")
                 val effectiveType = if (
-                    rawType == GoalPlanStore.ActionType.MOVE &&
+                    !permitsScope(intent, item, cand.excerpt) ||
+                    (rawType == GoalPlanStore.ActionType.MOVE &&
                     proposal.targetDir.isNotEmpty() &&
-                    currentParent.equals(proposal.targetDir, ignoreCase = true)
+                    currentParent.equals(proposal.targetDir, ignoreCase = true))
                 ) {
                     GoalPlanStore.ActionType.REVIEW_ONLY
                 } else {

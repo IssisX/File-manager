@@ -47,6 +47,7 @@ object GoalPlanExecutor {
         check(storageAllowed()) { "Allow file access before applying plan changes." }
         val base = storageRoot.canonicalFile
         val plan = store.getPlan(planId) ?: error("Goal plan not found")
+        val intent = GoalPlanner.parseIntent(plan.goalText)
 
         val alreadyDone = plan.actions.count {
             it.execStatus == GoalPlanStore.ExecStatus.DONE || it.execStatus == GoalPlanStore.ExecStatus.QUEUED_DRIVE
@@ -107,6 +108,12 @@ object GoalPlanExecutor {
                 )
 
                 try {
+                    if (intent.restrictedScope) {
+                        val excerpt = store.getIntelForItems(listOf(expected))[expected.path]?.excerpt.orEmpty()
+                        require(GoalPlanner.permitsScope(intent, expected, excerpt)) {
+                            "File is outside the requested scope or explicitly excluded. Rebuild this plan."
+                        }
+                    }
                     when (action.actionType) {
                         GoalPlanStore.ActionType.MOVE -> {
                             val cleanDir = Haiku.sanitizeRelativeTargetDir(action.targetDir)
