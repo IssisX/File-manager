@@ -4,12 +4,26 @@ import java.io.File
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.attribute.BasicFileAttributes
+import java.security.MessageDigest
 
 /** File actions are explicit user decisions, never model commands. No overwrite. */
 object FileActions {
     data class Change(val source:Recovery.Item,val destination:Recovery.Item?)
     private fun active() {
         if(Thread.currentThread().isInterrupted)throw InterruptedException("Cancelled")
+    }
+    fun digest(file: File): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        file.inputStream().buffered().use { input ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                if (Thread.currentThread().isInterrupted) throw InterruptedException("Cancelled")
+                val n = input.read(buf)
+                if (n < 0) break
+                md.update(buf, 0, n)
+            }
+        }
+        return md.digest().joinToString("") { "%02x".format(it) }
     }
     private fun resolve(root:File,path:String):File {
         require(!path.startsWith("/") && path.split('/').none{it=="."||it==".."} &&
@@ -47,7 +61,8 @@ object FileActions {
         val files: List<Recovery.Item>,
         val totalBytes: Long,
         val nestedFolders: Int,
-        val skipped: List<String>
+        val skipped: List<String>,
+        val digests: Map<String, String> = emptyMap()
     )
 
     data class FolderDeleteResult(
@@ -104,6 +119,7 @@ object FileActions {
         val base = root.canonicalFile
         val top = resolveFolder(base, relPath)
         val files = ArrayList<Recovery.Item>()
+        val digests = HashMap<String, String>()
         val skipped = ArrayList<String>()
         var totalBytes = 0L
         var nestedFolders = 0
@@ -136,6 +152,13 @@ object FileActions {
                             val item = Recovery.Item(child, childRel, attrs.size(), attrs.lastModifiedTime().toMillis())
                             files.add(item)
                             totalBytes += item.bytes
+                            try {
+                                digests[childRel] = digest(child)
+                            } catch (e: InterruptedException) {
+                                throw e
+                            } catch (e: Exception) {
+                                skipped.add("$childRel · ${e.message ?: e.javaClass.simpleName}")
+                            }
                         }
                         else -> skipped.add("$childRel · Special file skipped")
                     }
@@ -146,18 +169,20 @@ object FileActions {
                 }
             }
         }
-        return FolderInspection(relPath, files, totalBytes, nestedFolders, skipped)
+        return FolderInspection(relPath, files, totalBytes, nestedFolders, skipped, digests)
     }
 
     /**
      * Deletes a folder bottom-up without following symlinks or touching protected directories.
      * Any protected or symlinked entries are skipped and leave their parent directory intact.
      * If [expectedFiles] is provided, validates that every deleted file matches the confirmed inventory.
+     * If [expectedDigests] is provided, validates that every deleted file matches its confirmed digest.
      */
     fun deleteFolder(
         root: File,
         relPath: String,
         expectedFiles: Collection<Recovery.Item>? = null,
+        expectedDigests: Map<String, String>? = null,
         onProgress: (Int) -> Unit = {}
     ): FolderDeleteResult {
         val changes = ArrayList<Change>()
@@ -220,6 +245,15 @@ object FileActions {
                                     skipped.add("$childRel · File changed after review; skipped to protect data")
                                     allClean = false
                                     continue
+                                }
+                                val expectedHash = expectedDigests?.get(childRel)
+                                if (expectedHash != null) {
+                                    val liveHash = try { digest(child) } catch (e: InterruptedException) { throw e } catch (_: Exception) { null }
+                                    if (liveHash == null || liveHash != expectedHash) {
+                                        skipped.add("$childRel · File changed after review; skipped to protect data")
+                                        allClean = false
+                                        continue
+                                    }
                                 }
                             }
                             val item = Recovery.Item(child, childRel, attrs.size(), attrs.lastModifiedTime().toMillis())

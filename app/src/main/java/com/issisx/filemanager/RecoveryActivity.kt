@@ -4667,11 +4667,11 @@ class RecoveryActivity : Activity() {
                         val live = try { FileActions.inspectFolder(base, f.path) } catch (e: Exception) { null }
                         val liveKey = live?.files?.map { Triple(it.path, it.bytes, it.modified) }?.toSet()
                         val expectedKey = f.files.map { Triple(it.path, it.bytes, it.modified) }.toSet()
-                        if (live == null || liveKey != expectedKey || live.nestedFolders != f.nestedFolders) {
+                        if (live == null || liveKey != expectedKey || live.digests != f.digests || live.nestedFolders != f.nestedFolders) {
                             errors.add("${f.path} · Folder contents changed after review; review again")
                             continue
                         }
-                        val res = FileActions.deleteFolder(base, f.path, expectedFiles = f.files) { count ->
+                        val res = FileActions.deleteFolder(base, f.path, expectedFiles = f.files, expectedDigests = f.digests) { count ->
                             progress("Deleting $label ($count files removed)…")
                         }
                         completedFolderFiles += res.deletedFiles

@@ -1109,11 +1109,42 @@ class GoalDrivenManagementTest {
         val inspMod = FileActions.inspectFolder(rootDir, "Download/SafeFolderMod")
         // Modify content & size after review
         File(rootDir, "Download/SafeFolderMod/doc.txt").writeText("modified-longer-content-after-review")
-        val delMod = FileActions.deleteFolder(rootDir, "Download/SafeFolderMod", expectedFiles = inspMod.files)
+        val delMod = FileActions.deleteFolder(rootDir, "Download/SafeFolderMod", expectedFiles = inspMod.files, expectedDigests = inspMod.digests)
         assertEquals(0, delMod.deletedFiles)
         assertTrue(delMod.skipped.any { it.contains("File changed after review; skipped to protect data") })
         assertTrue("Modified file must remain intact", fMod.file.isFile)
         assertTrue("Folder must remain intact", File(rootDir, "Download/SafeFolderMod").isDirectory)
+
+        // Test same-length replacement with restored timestamp (must survive)
+        val fRep = writeFile("Download/SafeFolderRep/doc.txt", "reviewed-length-20")
+        val origTimestamp = fRep.file.lastModified()
+        val inspRep = FileActions.inspectFolder(rootDir, "Download/SafeFolderRep")
+        assertEquals(1, inspRep.files.size)
+        assertTrue("Inspection must compute digest", inspRep.digests.containsKey("Download/SafeFolderRep/doc.txt"))
+
+        // Replace content with different same-length content and restore timestamp
+        val repFile = File(rootDir, "Download/SafeFolderRep/doc.txt")
+        repFile.writeText("replaced-length-20")
+        repFile.setLastModified(origTimestamp)
+        assertEquals("Same byte count", 18L, repFile.length())
+        assertEquals("Same timestamp", origTimestamp, repFile.lastModified())
+
+        // 1. Live second inspection must detect the digest change
+        val liveRep = FileActions.inspectFolder(rootDir, "Download/SafeFolderRep")
+        org.junit.Assert.assertNotEquals("Digests must differ despite same size & modified", inspRep.digests, liveRep.digests)
+
+        // 2. Final check in deleteFolder with expectedDigests must reject deletion and protect the file
+        val delRep = FileActions.deleteFolder(
+            rootDir,
+            "Download/SafeFolderRep",
+            expectedFiles = inspRep.files,
+            expectedDigests = inspRep.digests
+        )
+        assertEquals("Replacement must not be deleted", 0, delRep.deletedFiles)
+        assertTrue(delRep.skipped.any { it.contains("File changed after review; skipped to protect data") })
+        assertTrue("Replacement file must survive on disk", repFile.isFile)
+        assertEquals("replaced-length-20", repFile.readText())
+        assertTrue("Folder must remain intact", File(rootDir, "Download/SafeFolderRep").isDirectory)
     }
 
     @Test
