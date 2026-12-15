@@ -44,6 +44,8 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
                 download.cancel(true)
             }
         }
+
+        internal var downloadModelOverrideForTest: Boolean = true
     }
 
     private val resolver = context.contentResolver
@@ -90,6 +92,7 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
     }
     // Provision the pinned public encoder on first indexing, not through a file picker.
     fun ensureModel():String {
+        if (!downloadModelOverrideForTest) error("Model download disabled for tests")
         if(modelFile.isFile) return modelStatus()
         val connection=java.net.URL("https://storage.googleapis.com/mediapipe-models/text_embedder/universal_sentence_encoder/float32/1/universal_sentence_encoder.tflite").openConnection() as javax.net.ssl.HttpsURLConnection
         try {

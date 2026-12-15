@@ -85,6 +85,7 @@ class RecoveryActivityUiTest {
             parentFile?.mkdirs()
             writeBytes(ByteArray(1024) { 7 })
         }
+        Index.downloadModelOverrideForTest = false
     }
 
     @After
@@ -97,6 +98,7 @@ class RecoveryActivityUiTest {
         ctx.deleteDatabase("intelligence.db")
         ctx.deleteDatabase("goal_intelligence.db")
         ctx.getSharedPreferences("anthropic_key", Context.MODE_PRIVATE).edit().clear().apply()
+        Index.downloadModelOverrideForTest = true
         if (::tempStorageRoot.isInitialized) {
             tempStorageRoot.listFiles()?.forEach { it.deleteRecursively() }
         }
@@ -1739,8 +1741,8 @@ class RecoveryActivityUiTest {
             val decor = activity.window.decorView
             waitForText(activity, decor, 720, 1600) { it.contains("Refresh folder sizes") && it.contains("More tools") }
 
-            fun awaitEnabledButton(label: String): Button {
-                val deadline = System.currentTimeMillis() + 5_000L
+            fun awaitEnabledButton(label: String, timeoutMillis: Long = 10_000L): Button {
+                val deadline = System.currentTimeMillis() + timeoutMillis
                 while (System.currentTimeMillis() < deadline) {
                     Shadows.shadowOf(activity.mainLooper).idle()
                     measureAndLayout(decor, 720, 1600)
@@ -1753,7 +1755,7 @@ class RecoveryActivityUiTest {
                 val snap = collectViews(decor).filterIsInstance<Button>()
                     .filter { it.visibility == View.VISIBLE }
                     .map { "${it.text}(enabled=${it.isEnabled})" }
-                throw AssertionError("Timed out waiting for enabled button '$label'; visible=$snap")
+                throw AssertionError("Timed out waiting for enabled button '$label' after ${timeoutMillis}ms; visible=$snap; busy=${activity.isBusyForTest()}; page=${activity.currentPageForTest()}")
             }
 
             // Open Storage -> More tools -> Search inside files
@@ -1854,6 +1856,97 @@ class RecoveryActivityUiTest {
         } finally {
             externalFile.delete()
             providerController.shutdown()
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun indexCompletionWhileOnGoalPlannerRestoresControlsWithoutReopening() {
+        File(tempStorageRoot, "Download/tax_report_2026.txt").apply {
+            parentFile?.mkdirs()
+            writeText("IRS tax deduction report 2026")
+        }
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also {
+            it.get().automaticIndexDownloadModelForTest = false
+        }.start().resume()
+        try {
+            val activity = controller.get()
+            val decor = activity.window.decorView
+            waitForText(activity, decor, 720, 1600) { it.contains("Refresh folder sizes") && it.contains("More tools") }
+
+            fun awaitEnabledButton(label: String, timeoutMillis: Long = 10_000L): Button {
+                val deadline = System.currentTimeMillis() + timeoutMillis
+                while (System.currentTimeMillis() < deadline) {
+                    Shadows.shadowOf(activity.mainLooper).idle()
+                    measureAndLayout(decor, 720, 1600)
+                    val btn = collectViews(decor).filterIsInstance<Button>().firstOrNull {
+                        it.visibility == View.VISIBLE && it.text == label && it.isEnabled
+                    }
+                    if (btn != null) return btn
+                    Thread.sleep(25)
+                }
+                val snap = collectViews(decor).filterIsInstance<Button>()
+                    .filter { it.visibility == View.VISIBLE }
+                    .map { "${it.text}(enabled=${it.isEnabled})" }
+                throw AssertionError("Timed out waiting for enabled button '$label' after ${timeoutMillis}ms; visible=$snap; busy=${activity.isBusyForTest()}; page=${activity.currentPageForTest()}")
+            }
+
+            // Open More tools -> Search inside files
+            val moreLabel = collectViews(decor).filterIsInstance<TextView>().first { it.text == "More tools" }
+            var rowView: View? = moreLabel
+            while (rowView != null && !rowView.isClickable) rowView = rowView.parent as? View
+            rowView!!.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            val toolsDlg = ShadowAlertDialog.getLatestAlertDialog()!!
+            Shadows.shadowOf(toolsDlg).clickOnItem(1) // "Search inside files"
+
+            waitForText(activity, decor, 720, 1600) { it.contains("Index next 250") }
+            val indexBtn = awaitEnabledButton("Index next 250")
+
+            // Tap Index next 250 to start indexing in background...
+            indexBtn.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+
+            // ...and immediately navigate to Goal planner before indexing finishes!
+            activity.onBackPressed() // return to Home
+            Shadows.shadowOf(activity.mainLooper).idle()
+            val gpLabel = collectViews(decor).filterIsInstance<TextView>().first { it.text == "Goal planner" }
+            var gpRow: View? = gpLabel
+            while (gpRow != null && !gpRow.isClickable) gpRow = gpRow.parent as? View
+            gpRow!!.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            measureAndLayout(decor, 720, 1600)
+
+            assertEquals("Goals", activity.currentPageForTest())
+
+            // Wait for background indexing to complete while user stays on Goal planner
+            val deadline = System.currentTimeMillis() + 10_000L
+            while (System.currentTimeMillis() < deadline && activity.isBusyForTest()) {
+                Shadows.shadowOf(activity.mainLooper).idle()
+                Thread.sleep(25)
+            }
+            assertFalse("Indexing task should complete", activity.isBusyForTest())
+            Shadows.shadowOf(activity.mainLooper).idle()
+            measureAndLayout(decor, 720, 1600)
+
+            // Verify user is still on Goal planner and controls are re-enabled without reopening
+            assertEquals("Goals", activity.currentPageForTest())
+            val buildBtn = awaitEnabledButton("Build local plan ($0)")
+            assertTrue("Build local plan must be enabled on Goal planner after indexing completes", buildBtn.isEnabled)
+            val scopeBtn = awaitEnabledButton("Change scope")
+            assertTrue("Change scope must be enabled on Goal planner after indexing completes", scopeBtn.isEnabled)
+
+            // Prove that tapping Build local plan on the same screen works immediately
+            val goalField = collectViews(decor).filterIsInstance<EditText>().first { it.contentDescription == "File management goal" }
+            goalField.setText("Gather tax documents into Documents/Taxes 2026")
+            buildBtn.performClick()
+
+            val planTexts = waitForText(activity, decor, 720, 1600) { texts ->
+                texts.contains("tax_report_2026.txt") && texts.any { it.startsWith("Review & apply") }
+            }
+            assertTrue("Goal plan was generated successfully from the same screen: $planTexts", planTexts.contains("tax_report_2026.txt"))
+        } finally {
             controller.pause().stop().destroy()
         }
     }

@@ -177,9 +177,11 @@ class RecoveryActivity : Activity() {
     private var receipts = emptyList<OffloadJournal.Entry>()
     private val tabs = linkedMapOf<String, Button>()
     private var busy = false
-    private val taskGatedPages = setOf("Goals", "Copies", "Cleanup", "Index")
+    private val taskGatedPages = setOf("Goals", "Copies", "Cleanup", "Index", "Home")
     @Volatile private var running: Thread? = null
     @Volatile private var page = "Home"
+    internal fun isBusyForTest(): Boolean = busy
+    internal fun currentPageForTest(): String = page
     @Volatile private var folder = ""
     private var sizeSort = false
     private var folderSortMenuOpen = false
@@ -776,6 +778,7 @@ class RecoveryActivity : Activity() {
         if (name == "Largest") refreshCatalogView()
         if (name == "Drive") loadLocalReceipts(reconcile = false)
         if (name == "Index") refreshIndexOverview()
+        if (name == "Goals") reloadGoalPlans()
     }
 
     private fun cancelSearch() {
@@ -2357,7 +2360,6 @@ class RecoveryActivity : Activity() {
                 indexOverviewError = null
                 safIndexReport = report
                 setStatus(report.lineSequence().firstOrNull().orEmpty())
-                if (page == "Index" || page == "Home") render(false)
             }
         }
     }
@@ -2394,7 +2396,6 @@ class RecoveryActivity : Activity() {
                         return@runTaskWithNext {
                             safIndexReport = rep
                             setStatus("External folder indexed")
-                            if (page == "Index") render(false)
                         }
                     }
                 }
@@ -2409,7 +2410,6 @@ class RecoveryActivity : Activity() {
                                     safHits = hits
                                     safSearchPerformed = true
                                 }
-                                if (page == "Index") render(false)
                             }
                         }
                     }
@@ -2425,7 +2425,6 @@ class RecoveryActivity : Activity() {
                             }
                             return@runTaskWithNext {
                                 safIndexReport = "Comparison for '$qText' → $pText\n$summary"
-                                if (page == "Index") render(false)
                             }
                         }
                     }
@@ -4448,9 +4447,8 @@ class RecoveryActivity : Activity() {
                     busy = false
                     statusUsesAi = false
                     refreshWork()
-                    if (next != null) {
-                        next.invoke()
-                    } else if (page in taskGatedPages) {
+                    next?.invoke()
+                    if (page in taskGatedPages) {
                         render(false)
                     }
                     scheduleAutomaticIndex()
