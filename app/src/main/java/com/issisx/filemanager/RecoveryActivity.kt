@@ -951,16 +951,19 @@ class RecoveryActivity : Activity() {
             searching || contentSearching -> "Stop"
             else -> "Pause"
         }
+        val hideIdleIndexCompletion = !hasStoppable && page != "Home" && statusMessage.startsWith("Content indexing finished")
         val line = when {
             activeState != null && activeState.message.isNotBlank() -> activeState.message
             activeState != null -> "Working…"
             searching || contentSearching -> searchDetail.ifBlank { "Searching…" }
             analyzing && analysisMessage.isNotBlank() -> analysisMessage
             !driveRunning && automaticIndexJob != null -> automaticIndexProgress.ifBlank { "Preparing content indexing…" }
-            !driveRunning && statusMessage.isNotBlank() -> statusMessage
+            !driveRunning && !hideIdleIndexCompletion && statusMessage.isNotBlank() -> statusMessage
             else -> ""
         }
         status.text = line
+        status.maxLines = if (hasStoppable) 2 else 1
+        status.ellipsize = TextUtils.TruncateAt.END
         status.setTextColor(if (hasStoppable) UiKit.INK else UiKit.MUTED)
         status.setTypeface(null, if (hasStoppable) Typeface.BOLD else Typeface.NORMAL)
         statusSpinner.visibility = if (hasStoppable) View.VISIBLE else View.GONE
@@ -1571,8 +1574,8 @@ class RecoveryActivity : Activity() {
         val outer = UiKit.vertical(this).apply { setPadding(dp(2), 0, dp(2), 0) }
         val row = UiKit.horizontal(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(58)
-            setPadding(dp(2), dp(5), dp(6), dp(5))
+            minimumHeight = dp(54)
+            setPadding(dp(2), dp(4), dp(6), dp(4))
         }
         val checkbox = CheckBox(this).apply {
             buttonTintList = ColorStateList.valueOf(UiKit.ACCENT)
@@ -1585,7 +1588,7 @@ class RecoveryActivity : Activity() {
         )
         val details = UiKit.vertical(this)
         val nameLabel = UiKit.label(this, "", 14f, UiKit.INK, bold = true).apply {
-            maxLines = 2
+            maxLines = 1
             ellipsize = TextUtils.TruncateAt.MIDDLE
         }
         val pathLabel = UiKit.label(this, "", 11.5f, UiKit.MUTED).apply {
@@ -1684,7 +1687,7 @@ class RecoveryActivity : Activity() {
     private fun createGridTileHolder(): GridTileHolder {
         val tile = UiKit.vertical(this).apply {
             gravity = Gravity.START
-            setPadding(dp(10), dp(6), dp(6), dp(10))
+            setPadding(dp(10), dp(4), dp(6), dp(8))
         }
         // Single compact 48dp top header row combining semantic icon + file-type pill + 48dp checkbox
         val top = UiKit.horizontal(this).apply { gravity = Gravity.CENTER_VERTICAL }
@@ -1692,9 +1695,9 @@ class RecoveryActivity : Activity() {
         val iconBadge = LinearLayout(this).apply {
             gravity = Gravity.CENTER
             background = UiKit.round(this@RecoveryActivity, UiKit.RAISED, 10)
-            addView(iconView, LinearLayout.LayoutParams(dp(20), dp(20)))
+            addView(iconView, LinearLayout.LayoutParams(dp(19), dp(19)))
         }
-        top.addView(iconBadge, LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(8) })
+        top.addView(iconBadge, LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginEnd = dp(7) })
         val typeLabel = UiKit.label(this, "", 10.5f, UiKit.MUTED, bold = true).apply {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
@@ -1715,24 +1718,25 @@ class RecoveryActivity : Activity() {
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.MIDDLE
             gravity = Gravity.START
-            setPadding(0, dp(4), dp(4), dp(4))
+            setPadding(0, dp(2), dp(4), dp(4))
         }
         tile.addView(nameLabel, LinearLayout.LayoutParams(-1, LinearLayout.LayoutParams.WRAP_CONTENT))
 
-        val sizeLabel = UiKit.label(this, "", 13f, UiKit.INK, bold = true).apply {
+        val metaRow = UiKit.horizontal(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        val sizeLabel = UiKit.label(this, "", 12.5f, UiKit.INK, bold = true).apply {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             gravity = Gravity.START
         }
-        tile.addView(sizeLabel, LinearLayout.LayoutParams(-1, LinearLayout.LayoutParams.WRAP_CONTENT))
-
         val subLabel = UiKit.label(this, "", 11f, UiKit.MUTED).apply {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.MIDDLE
-            gravity = Gravity.START
-            setPadding(0, dp(1), dp(4), 0)
+            gravity = Gravity.END
+            setPadding(dp(6), 0, dp(4), 0)
         }
-        tile.addView(subLabel, LinearLayout.LayoutParams(-1, LinearLayout.LayoutParams.WRAP_CONTENT))
+        metaRow.addView(sizeLabel, LinearLayout.LayoutParams(-2, -2))
+        metaRow.addView(subLabel, LinearLayout.LayoutParams(0, -2, 1f))
+        tile.addView(metaRow, LinearLayout.LayoutParams(-1, LinearLayout.LayoutParams.WRAP_CONTENT))
 
         val matchLabel = UiKit.label(this, "", 11f, UiKit.ACCENT, bold = true).apply {
             gravity = Gravity.START
@@ -2037,7 +2041,10 @@ class RecoveryActivity : Activity() {
 
     private fun largestPage() {
         val filtered = largestItems.filter { largestCategory.matches(it) }
-        val chipScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+        val chipScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            clipToPadding = false
+        }
         val chipRow = UiKit.horizontal(this)
         StorageToolkit.MediaCategory.entries.forEachIndexed { idx, cat ->
             val chip = UiKit.chip(this, cat.label, cat == largestCategory) {
@@ -2642,9 +2649,12 @@ class RecoveryActivity : Activity() {
                         automaticIndexNeeded = batch?.hasMore == true
                         automaticIndexProgress = ""
                         indexOverview = ov
-                        safIndexReport = batch?.report.orEmpty()
+                        val autoRep = batch?.report.orEmpty()
+                        if (autoRep.isNotBlank() && !autoRep.startsWith("Processed 0 · reused 0 · removed 0")) {
+                            safIndexReport = autoRep
+                        }
                         setStatus(if (automaticIndexNeeded) "More files to index" else "Content indexing finished · " +
-                            batch?.report?.lineSequence()?.firstOrNull().orEmpty().ifBlank { "No files to index" })
+                            autoRep.lineSequence().firstOrNull().orEmpty().ifBlank { "No files to index" })
                         if (page == "Index" || page == "Home") render(false)
                         scheduleAutomaticIndex()
                     }

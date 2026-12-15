@@ -56,7 +56,7 @@ object IndexUi {
             LinearLayout.LayoutParams(UiKit.dp(activity, 36), UiKit.dp(activity, 36)).apply { marginEnd = UiKit.dp(activity, 10) }
         )
         val headText = UiKit.vertical(activity)
-        headText.addView(UiKit.label(activity, "Search inside files", 16f, UiKit.INK, bold = true))
+        headText.addView(UiKit.label(activity, "Device content index", 15.5f, UiKit.INK, bold = true))
         val modeLabel = when {
             busy -> activeProgress.ifBlank { "Indexing device files…" }
             paused -> "Indexing paused — stays stopped until you tap Resume"
@@ -139,8 +139,14 @@ object IndexUi {
                 append("Breakdown: ").append(overview.stateSummary)
             }
             hero.addView(
-                UiKit.expandableDetails(activity, tech, copyLabel = "Search index details"),
-                LinearLayout.LayoutParams(-1, -2).apply { topMargin = UiKit.dp(activity, 8) }
+                UiKit.expandableDetails(
+                    activity,
+                    tech,
+                    labelClosed = "Engine details ▾",
+                    labelOpen = "Engine details ▴",
+                    copyLabel = "Search index details"
+                ),
+                LinearLayout.LayoutParams(-1, -2).apply { topMargin = UiKit.dp(activity, 6) }
             )
         }
         parent.addView(hero, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 10) })
@@ -154,7 +160,13 @@ object IndexUi {
             })
             if (latestReport.contains('\n')) {
                 repCard.addView(
-                    UiKit.expandableDetails(activity, latestReport, copyLabel = "Index report"),
+                    UiKit.expandableDetails(
+                        activity,
+                        latestReport,
+                        labelClosed = "Run details ▾",
+                        labelOpen = "Run details ▴",
+                        copyLabel = "Index report"
+                    ),
                     LinearLayout.LayoutParams(-1, -2).apply { topMargin = UiKit.dp(activity, 6) }
                 )
             }
