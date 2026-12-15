@@ -152,19 +152,34 @@ object FileActions {
     /**
      * Deletes a folder bottom-up without following symlinks or touching protected directories.
      * Any protected or symlinked entries are skipped and leave their parent directory intact.
+     * If [expectedFiles] is provided, validates that every deleted file matches the confirmed inventory.
      */
-    fun deleteFolder(root: File, relPath: String, onProgress: (Int) -> Unit = {}): FolderDeleteResult {
-        active()
-        val base = root.canonicalFile
-        val top = resolveFolder(base, relPath)
+    fun deleteFolder(
+        root: File,
+        relPath: String,
+        expectedFiles: Collection<Recovery.Item>? = null,
+        onProgress: (Int) -> Unit = {}
+    ): FolderDeleteResult {
         val changes = ArrayList<Change>()
         val mediaPaths = ArrayList<String>()
         val skipped = ArrayList<String>()
         var deletedFiles = 0
         var deletedBytes = 0L
 
+        if (Thread.currentThread().isInterrupted) {
+            skipped.add("$relPath · Operation stopped")
+            return FolderDeleteResult(relPath, deletedFiles, deletedBytes, changes, mediaPaths, skipped)
+        }
+        val base = root.canonicalFile
+        val top = resolveFolder(base, relPath)
+
+        val expectedMap = expectedFiles?.associateBy { it.path }
+
         fun removeDir(dir: File, rel: String): Boolean {
-            active()
+            if (Thread.currentThread().isInterrupted) {
+                skipped.add("$rel · Operation stopped")
+                return false
+            }
             val children = dir.listFiles()
             if (children == null) {
                 skipped.add("$rel · Folder unreadable")
@@ -172,7 +187,11 @@ object FileActions {
             }
             var allClean = true
             for (child in children) {
-                active()
+                if (Thread.currentThread().isInterrupted) {
+                    skipped.add("$rel · Operation stopped")
+                    allClean = false
+                    break
+                }
                 val childRel = "$rel/${child.name}"
                 if (isProtected(childRel)) {
                     skipped.add("$childRel · Protected location")
@@ -190,13 +209,26 @@ object FileActions {
                             if (!removeDir(child, childRel)) allClean = false
                         }
                         attrs.isRegularFile -> {
+                            if (expectedMap != null) {
+                                val expectedItem = expectedMap[childRel]
+                                if (expectedItem == null) {
+                                    skipped.add("$childRel · File was added after review; skipped to protect data")
+                                    allClean = false
+                                    continue
+                                }
+                                if (attrs.size() != expectedItem.bytes || attrs.lastModifiedTime().toMillis() != expectedItem.modified) {
+                                    skipped.add("$childRel · File changed after review; skipped to protect data")
+                                    allClean = false
+                                    continue
+                                }
+                            }
                             val item = Recovery.Item(child, childRel, attrs.size(), attrs.lastModifiedTime().toMillis())
                             Files.delete(child.toPath())
                             changes.add(Change(item, null))
                             mediaPaths.add(child.absolutePath)
                             deletedFiles++
                             deletedBytes += item.bytes
-                            if ((deletedFiles and 15) == 0) onProgress(deletedFiles)
+                            onProgress(deletedFiles)
                         }
                         else -> {
                             skipped.add("$childRel · Special file skipped")
@@ -204,13 +236,16 @@ object FileActions {
                         }
                     }
                 } catch (e: InterruptedException) {
-                    throw e
+                    skipped.add("$childRel · Operation stopped")
+                    allClean = false
+                    Thread.currentThread().interrupt()
+                    break
                 } catch (e: Exception) {
                     skipped.add("$childRel · ${e.message ?: e.javaClass.simpleName}")
                     allClean = false
                 }
             }
-            if (!allClean) return false
+            if (!allClean || Thread.currentThread().isInterrupted) return false
             return try {
                 Files.delete(dir.toPath())
                 mediaPaths.add(dir.absolutePath)

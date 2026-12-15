@@ -4648,7 +4648,8 @@ class RecoveryActivity : Activity() {
             var totalBytes = 0L
             val completedFolderPaths = HashSet<String>()
             val movedFolderDestinations = HashMap<String, String>()
-            val doneFileChanges = ArrayList<FileActions.Change>()
+            val doneItemChanges = ArrayList<FileActions.Change>()
+            val allProcessedChanges = ArrayList<FileActions.Change>()
             val errors = ArrayList<String>()
             val catalogErrors = ArrayList<String>()
             val mediaPaths = ArrayList<String>()
@@ -4663,25 +4664,52 @@ class RecoveryActivity : Activity() {
                 progress("${if (deleting) "Deleting" else "Moving"} folder ${idx + 1} of ${folders.size} · $label")
                 try {
                     if (deleting) {
-                        val res = FileActions.deleteFolder(base, f.path) { count ->
+                        val live = try { FileActions.inspectFolder(base, f.path) } catch (e: Exception) { null }
+                        val liveKey = live?.files?.map { Triple(it.path, it.bytes, it.modified) }?.toSet()
+                        val expectedKey = f.files.map { Triple(it.path, it.bytes, it.modified) }.toSet()
+                        if (live == null || liveKey != expectedKey || live.nestedFolders != f.nestedFolders) {
+                            errors.add("${f.path} · Folder contents changed after review; review again")
+                            continue
+                        }
+                        val res = FileActions.deleteFolder(base, f.path, expectedFiles = f.files) { count ->
                             progress("Deleting $label ($count files removed)…")
                         }
                         completedFolderFiles += res.deletedFiles
                         totalBytes += res.deletedBytes
                         mediaPaths.addAll(res.mediaScanPaths)
                         if (res.skipped.isNotEmpty()) errors.addAll(res.skipped)
-                        if (!File(base, f.path).exists()) {
+                        val folderDeleted = !File(base, f.path).exists()
+                        if (folderDeleted) {
                             completedFolders++
                             completedFolderPaths.add(f.path)
+                            allProcessedChanges.addAll(res.deletedChanges)
+                            val interrupted = Thread.interrupted()
+                            try {
+                                files.recordFolderDeleted(f.path)
+                                goalStore.recordFolderMutation(f.path, null)
+                            } catch (e: Exception) {
+                                catalogErrors.add("${f.path} · ${e.message ?: e.javaClass.simpleName}")
+                            } finally {
+                                if (interrupted) Thread.currentThread().interrupt()
+                            }
+                        } else {
+                            val interrupted = Thread.interrupted()
+                            try {
+                                res.deletedChanges.forEach { change ->
+                                    allProcessedChanges.add(change)
+                                    files.recordChange(change)
+                                    goalStore.recordFileMutation(change)
+                                }
+                                files.requestRefresh(Recovery.SearchScope(f.path, true))
+                            } catch (e: Exception) {
+                                catalogErrors.add("${f.path} · ${e.message ?: e.javaClass.simpleName}")
+                            } finally {
+                                if (interrupted) Thread.currentThread().interrupt()
+                            }
                         }
-                        val interrupted = Thread.interrupted()
-                        try {
-                            files.recordFolderDeleted(f.path)
-                            goalStore.recordFolderMutation(f.path, null)
-                        } catch (e: Exception) {
-                            catalogErrors.add("${f.path} · ${e.message ?: e.javaClass.simpleName}")
-                        } finally {
-                            if (interrupted) Thread.currentThread().interrupt()
+                        if (Thread.currentThread().isInterrupted) {
+                            stopped = true
+                            break
                         }
                     } else {
                         val res = FileActions.moveFolder(base, f.path, destination!!)
@@ -4724,7 +4752,8 @@ class RecoveryActivity : Activity() {
                     errors.add("${item.path} · ${e.message ?: e.javaClass.simpleName}")
                     continue
                 }
-                doneFileChanges.add(change)
+                doneItemChanges.add(change)
+                allProcessedChanges.add(change)
                 totalBytes += change.source.bytes
                 mediaPaths.add(change.source.file.absolutePath)
                 change.destination?.let { mediaPaths.add(it.file.absolutePath) }
@@ -4746,18 +4775,18 @@ class RecoveryActivity : Activity() {
                 }
             }
 
-            val removedFiles = doneFileChanges.mapTo(HashSet()) { it.source.path }
+            val affectedFiles = allProcessedChanges.mapTo(HashSet()) { it.source.path }
             val report = buildString {
                 append(if (deleting) "Deleted " else "Moved ")
                 append("$completedFolders of ${folders.size} ")
                 append(if (folders.size == 1) "folder" else "folders")
-                if (items.isNotEmpty()) append(", ${doneFileChanges.size} of ${items.size} files")
+                if (items.isNotEmpty()) append(", ${doneItemChanges.size} of ${items.size} files")
                 if (completedFolderFiles > 0) append(" (${UiKit.plural(completedFolderFiles, "nested file")})")
                 if (totalBytes > 0L) append(" · ${bytes(totalBytes)}")
                 if (stopped) append(" · stopped")
             }
             ui {
-                if (completedFolders > 0 || doneFileChanges.isNotEmpty()) cancelSearch()
+                if (completedFolders > 0 || allProcessedChanges.isNotEmpty()) cancelSearch()
                 completedFolderPaths.forEach { rel ->
                     selectedFolders.remove(rel)
                     selectedFolders.removeAll { it.startsWith("$rel/") }
@@ -4766,8 +4795,8 @@ class RecoveryActivity : Activity() {
                         folder = rel.substringBeforeLast('/', "")
                     }
                 }
-                removedFiles.forEach { selected.remove(it) }
-                fun pathRemoved(p: String) = p in removedFiles || completedFolderPaths.any { fp -> p == fp || p.startsWith("$fp/") }
+                affectedFiles.forEach { selected.remove(it) }
+                fun pathRemoved(p: String) = p in affectedFiles || completedFolderPaths.any { fp -> p == fp || p.startsWith("$fp/") }
                 localHits = localHits.filterNot { pathRemoved(it.item.path) }
                 contentMatches = contentMatches.filterNot { pathRemoved(it.item.path) }
                 aiGroups = aiGroups.map { it.copy(members = it.members.filterNot { f -> pathRemoved(f.path) }) }.filter { it.members.isNotEmpty() }
@@ -4778,12 +4807,12 @@ class RecoveryActivity : Activity() {
                 cleanupReviews.clear()
                 invalidateBrowse()
                 setStatus(report)
-                if ((completedFolders > 0 || doneFileChanges.isNotEmpty()) && searchTerm.isNotEmpty()) {
+                if ((completedFolders > 0 || allProcessedChanges.isNotEmpty()) && searchTerm.isNotEmpty()) {
                     searchDetail = "Files changed · refresh search"
                 }
                 render(false)
                 refreshCatalogView()
-                if ((completedFolders > 0 || doneFileChanges.isNotEmpty()) && !analyzing) scan(catalogErrors.isNotEmpty())
+                if ((completedFolders > 0 || allProcessedChanges.isNotEmpty()) && !analyzing) scan(catalogErrors.isNotEmpty())
 
                 val details = buildString {
                     if (errors.isNotEmpty()) {

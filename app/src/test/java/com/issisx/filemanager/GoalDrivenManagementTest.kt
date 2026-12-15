@@ -28,8 +28,17 @@ import java.util.UUID
  * - Safe plan execution (move, rename, delete, Drive handoff) & restart recovery
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35])
+@Config(sdk = [35], shadows = [GoalDrivenManagementTest.TestEnvironmentShadow::class])
 class GoalDrivenManagementTest {
+
+    @org.robolectric.annotation.Implements(android.os.Environment::class)
+    class TestEnvironmentShadow : org.robolectric.shadows.ShadowEnvironment() {
+        companion object {
+            @JvmStatic
+            @org.robolectric.annotation.Implementation
+            fun isExternalStorageManager(): Boolean = true
+        }
+    }
 
     private lateinit var context: Context
     private lateinit var rootDir: File
@@ -1074,5 +1083,229 @@ class GoalDrivenManagementTest {
         assertEquals("proj", store.getIntelForItems(listOf(movedItem))[movedItem.path]?.projectTag)
         store.recordFolderMutation("Download/FolderY", null)
         assertTrue(store.getIntelForItems(listOf(movedItem)).isEmpty())
+    }
+
+    @Test
+    fun folderDeletionValidatesConfirmedInventoryAndProtectsUnreviewedFiles() {
+        val f1 = writeFile("Download/SafeFolder/doc1.txt", "reviewed-content-1")
+        val f2 = writeFile("Download/SafeFolder/doc2.txt", "reviewed-content-2")
+        val inspection = FileActions.inspectFolder(rootDir, "Download/SafeFolder")
+        assertEquals(2, inspection.files.size)
+
+        // A surprise file is added after inspection
+        val surprise = writeFile("Download/SafeFolder/surprise.txt", "unreviewed-new-file")
+
+        // Deleting with confirmed inventory must protect the unreviewed file
+        val delRes = FileActions.deleteFolder(rootDir, "Download/SafeFolder", expectedFiles = inspection.files)
+        assertEquals(2, delRes.deletedFiles)
+        assertTrue(delRes.skipped.any { it.contains("File was added after review; skipped to protect data") })
+        assertTrue("Unreviewed file must remain intact", surprise.file.isFile)
+        assertFalse("Reviewed f1 was deleted", f1.file.exists())
+        assertFalse("Reviewed f2 was deleted", f2.file.exists())
+        assertTrue("Parent folder must remain intact when unreviewed children survive", File(rootDir, "Download/SafeFolder").isDirectory)
+
+        // Now test modified file protection
+        val fMod = writeFile("Download/SafeFolderMod/doc.txt", "initial-content")
+        val inspMod = FileActions.inspectFolder(rootDir, "Download/SafeFolderMod")
+        // Modify content & size after review
+        File(rootDir, "Download/SafeFolderMod/doc.txt").writeText("modified-longer-content-after-review")
+        val delMod = FileActions.deleteFolder(rootDir, "Download/SafeFolderMod", expectedFiles = inspMod.files)
+        assertEquals(0, delMod.deletedFiles)
+        assertTrue(delMod.skipped.any { it.contains("File changed after review; skipped to protect data") })
+        assertTrue("Modified file must remain intact", fMod.file.isFile)
+        assertTrue("Folder must remain intact", File(rootDir, "Download/SafeFolderMod").isDirectory)
+    }
+
+    @Test
+    fun partialFolderDeletionRetainsMetadataAndIntelligenceForSurvivingFiles() {
+        org.robolectric.shadows.ShadowEnvironment.setExternalStorageState(android.os.Environment.MEDIA_MOUNTED)
+        val envRoot = android.os.Environment.getExternalStorageDirectory().canonicalFile.apply { mkdirs() }
+        val folder = File(envRoot, "Download/PartialBatch").apply { mkdirs() }
+        val fDel = File(folder, "del.txt").apply { writeText("to-delete") }
+        val fKeep = File(folder, "keep.txt").apply { writeText("to-keep") }
+
+        val catalogDb = "cat-partial-${UUID.randomUUID()}.db"
+        val catalog = FileCatalog(context, catalogDb)
+        try {
+            catalog.requestRefresh()
+            catalog.populate({}, {})
+            val itemDel = Recovery.Item(fDel, "Download/PartialBatch/del.txt", fDel.length(), fDel.lastModified())
+            val itemKeep = Recovery.Item(fKeep, "Download/PartialBatch/keep.txt", fKeep.length(), fKeep.lastModified())
+
+            store.saveIntel(
+                listOf(
+                    GoalPlanStore.FileIntel(
+                        path = itemDel.path,
+                        bytes = itemDel.bytes,
+                        modified = itemDel.modified,
+                        category = "Temp",
+                        topic = "DeleteMe",
+                        projectTag = "del",
+                        summary = "del",
+                        excerpt = "del",
+                        evidenceSource = "test",
+                        uncertainty = "",
+                        confidence = GoalPlanStore.Confidence.HIGH,
+                        modelUsed = "local",
+                        updatedAt = 1L
+                    ),
+                    GoalPlanStore.FileIntel(
+                        path = itemKeep.path,
+                        bytes = itemKeep.bytes,
+                        modified = itemKeep.modified,
+                        category = "Keep",
+                        topic = "KeepMe",
+                        projectTag = "keep",
+                        summary = "keep",
+                        excerpt = "keep",
+                        evidenceSource = "test",
+                        uncertainty = "",
+                        confidence = GoalPlanStore.Confidence.HIGH,
+                        modelUsed = "local",
+                        updatedAt = 1L
+                    )
+                )
+            )
+
+            // Simulate partial delete where del.txt is deleted, but keep.txt was skipped
+            val insp = FileActions.FolderInspection("Download/PartialBatch", listOf(itemDel), itemDel.bytes, 0, emptyList())
+            val delRes = FileActions.deleteFolder(envRoot, "Download/PartialBatch", expectedFiles = insp.files)
+            assertEquals(1, delRes.deletedFiles)
+            assertTrue("keep.txt must be skipped and survive", fKeep.isFile)
+            assertFalse("del.txt was deleted", fDel.exists())
+            assertTrue("Folder still exists on disk", folder.isDirectory)
+
+            // Reconcile successful removals individually (not purging the whole folder)
+            val folderDeleted = !folder.exists()
+            assertFalse(folderDeleted)
+            delRes.deletedChanges.forEach { change ->
+                catalog.recordChange(change)
+                store.recordFileMutation(change)
+            }
+
+            // Deleted file metadata is purged
+            val delIntel = store.getIntelForItems(listOf(itemDel))
+            assertTrue("Deleted file intel must be removed", delIntel.isEmpty())
+
+            // Surviving file metadata and intelligence MUST remain intact
+            val keepIntel = store.getIntelForItems(listOf(itemKeep))
+            assertEquals("keep", keepIntel[itemKeep.path]?.projectTag)
+            assertTrue(
+                "Surviving file must remain in catalog",
+                catalog.snapshot(Recovery.SearchScope("Download/PartialBatch", true)).items.any { it.path == itemKeep.path }
+            )
+        } finally {
+            catalog.close()
+            context.deleteDatabase(catalogDb)
+            folder.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun stoppedFolderDeletionPreservesAccumulatedChangesAndScans() {
+        // 1. Pre-interrupted thread returns safe result without throwing
+        writeFile("Download/StopBatch/file1.txt", "content-1")
+        writeFile("Download/StopBatch/file2.txt", "content-2")
+
+        Thread.currentThread().interrupt()
+        try {
+            val res = FileActions.deleteFolder(rootDir, "Download/StopBatch")
+            assertTrue("Should report operation stopped", res.skipped.any { it.contains("Operation stopped") })
+            assertTrue("Thread should remain interrupted", Thread.currentThread().isInterrupted)
+            assertEquals("No files deleted when stopped before starting", 0, res.deletedFiles)
+        } finally {
+            Thread.interrupted() // Clear interrupt flag
+        }
+
+        // 2. Interrupted mid-operation preserves already deleted files in result
+        val f1 = writeFile("Download/StopBatch2/fileA.txt", "content-A")
+        val f2 = writeFile("Download/StopBatch2/fileB.txt", "content-B")
+        try {
+            val res = FileActions.deleteFolder(rootDir, "Download/StopBatch2") { count ->
+                if (count == 1) Thread.currentThread().interrupt()
+            }
+            assertEquals(1, res.deletedFiles)
+            assertEquals(1, res.deletedChanges.size)
+            assertTrue("Should report operation stopped", res.skipped.any { it.contains("Operation stopped") })
+            assertTrue("Thread must remain interrupted", Thread.currentThread().isInterrupted)
+            assertFalse("First file was deleted", f1.file.exists())
+            assertTrue("Second file survived", f2.file.exists())
+            assertTrue("Parent directory must remain intact when children survive", File(rootDir, "Download/StopBatch2").isDirectory)
+        } finally {
+            Thread.interrupted()
+        }
+    }
+
+    @Test
+    fun sqlSearchPrefilterPreservesNonAsciiMatchesAndLargeTokenSets() {
+        val fCyrillic = writeFile("Download/отчет_проект.txt", "ПРОЕКТ НАЛОГИ И ОТЧЕТЫ")
+        val fMulti = writeFile("Download/multitoken.txt", "alpha beta gamma delta epsilon zeta eta theta iota kappa")
+
+        val index = Index(context)
+        try {
+            val db = index.writableDatabase
+            val sharedRootKey = "shared:${rootDir.canonicalFile.absolutePath}"
+            db.beginTransactionNonExclusive()
+            try {
+                // 1. Cyrillic item
+                val cvCyrillic = android.content.ContentValues().apply {
+                    put("root", sharedRootKey)
+                    put("id", fCyrillic.path)
+                    put("name", fCyrillic.file.name)
+                    put("path", fCyrillic.path)
+                    put("mime", "text/plain")
+                    put("size", fCyrillic.bytes)
+                    put("modified", fCyrillic.modified)
+                    put("state", "indexed")
+                    put("detail", "ok")
+                    put("model", "test-model")
+                }
+                db.insert("files", null, cvCyrillic)
+                db.insert("chunks", null, android.content.ContentValues().apply {
+                    put("root", sharedRootKey)
+                    put("id", fCyrillic.path)
+                    put("part", "page 1")
+                    put("body", "ПРОЕКТ НАЛОГИ И ОТЧЕТЫ")
+                })
+
+                // 2. Item with 10 words
+                val cvMulti = android.content.ContentValues().apply {
+                    put("root", sharedRootKey)
+                    put("id", fMulti.path)
+                    put("name", fMulti.file.name)
+                    put("path", fMulti.path)
+                    put("mime", "text/plain")
+                    put("size", fMulti.bytes)
+                    put("modified", fMulti.modified)
+                    put("state", "indexed")
+                    put("detail", "ok")
+                    put("model", "test-model")
+                }
+                db.insert("files", null, cvMulti)
+                db.insert("chunks", null, android.content.ContentValues().apply {
+                    put("root", sharedRootKey)
+                    put("id", fMulti.path)
+                    put("part", "page 1")
+                    put("body", "alpha beta gamma delta epsilon zeta eta theta iota kappa")
+                })
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+
+            // Test 1: Lowercase Cyrillic query matches uppercase body (bypassing SQLite ASCII-only LIKE)
+            val (hitsCyrillic, _) = index.sharedSearch(rootDir, "проект")
+            assertTrue("Non-ASCII Cyrillic match must be found", hitsCyrillic.any { it.path == "Download/отчет_проект.txt" })
+
+            val (hitsCyrillicUpper, _) = index.sharedSearch(rootDir, "ПРОЕКТ")
+            assertTrue("Uppercase Cyrillic query must match", hitsCyrillicUpper.any { it.path == "Download/отчет_проект.txt" })
+
+            // Test 2: Query with 10 tokens where only the 9th token matches
+            val (hits10Token, _) = index.sharedSearch(rootDir, "apple banana cherry date elderberry fig grape honeydew iota kumquat")
+            assertTrue("10-token query matching 9th token 'iota' must be found", hits10Token.any { it.path == "Download/multitoken.txt" })
+        } finally {
+            index.close()
+            context.deleteDatabase("index.db")
+        }
     }
 }

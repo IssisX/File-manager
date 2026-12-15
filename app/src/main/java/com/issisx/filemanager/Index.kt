@@ -562,14 +562,12 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
                     lexArgs.add(scope.folder + "/")
                     lexArgs.add(scope.folder + "0")
                 }
-                val likeTerms = q.asSequence()
-                    .filter { it.length >= 2 }
-                    .sortedByDescending { it.length }
-                    .take(8)
-                    .toList()
-                if (likeTerms.isNotEmpty()) {
+                val canUseSqlPrefilter = q.isNotEmpty() &&
+                    q.size <= 20 &&
+                    q.all { token -> token.isNotEmpty() && token.all { c -> (c in 'a'..'z') || (c in '0'..'9') || c == '_' } }
+                if (canUseSqlPrefilter) {
                     append(" AND (")
-                    likeTerms.forEachIndexed { idx, token ->
+                    q.forEachIndexed { idx, token ->
                         if (idx > 0) append(" OR ")
                         append("c.body LIKE ? ESCAPE '\\' OR f.path LIKE ? ESCAPE '\\'")
                         val pat = "%${escapeLike(token)}%"
