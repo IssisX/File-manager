@@ -2920,6 +2920,242 @@ class RecoveryActivityUiTest {
         }
     }
 
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun externalFolderSearchWorksWhileDeviceIndexingIsPaused() {
+        File(tempStorageRoot, "Documents/device_note.txt").apply {
+            parentFile?.mkdirs()
+            writeText("Device storage note 2026")
+        }
+        val externalFile = Files.createTempFile("ext-paused-", ".txt").toFile().apply {
+            writeText("External PausedDeviceSearchToken quarterly ledger 9876")
+        }
+        val authority = "com.issisx.filemanager.testdocs.paused"
+        val treeUri = Uri.parse("content://$authority/tree/paused-root")
+        val docName = "paused_ledger.txt"
+        InMemoryDocsProvider.file = externalFile
+        InMemoryDocsProvider.docId = "doc-paused-1"
+        InMemoryDocsProvider.docName = docName
+
+        val providerController = Robolectric.buildContentProvider(InMemoryDocsProvider::class.java).create(authority)
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java)
+            .create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
+        try {
+            val activity = controller.get()
+            val decor = activity.window.decorView
+            waitForText(activity, decor, 720, 1600) { texts ->
+                texts.any { it.startsWith("Content indexing finished") }
+            }
+
+            fun awaitEnabledButton(label: String, timeoutMillis: Long = 10_000L): Button {
+                val deadline = System.currentTimeMillis() + timeoutMillis
+                while (System.currentTimeMillis() < deadline) {
+                    Shadows.shadowOf(activity.mainLooper).idle()
+                    measureAndLayout(decor, 720, 1600)
+                    val btn = collectViews(decor).filterIsInstance<Button>().firstOrNull {
+                        it.visibility == View.VISIBLE && it.text == label && it.isEnabled
+                    }
+                    if (btn != null) return btn
+                    Thread.sleep(25)
+                }
+                val snap = collectViews(decor).filterIsInstance<Button>()
+                    .filter { it.visibility == View.VISIBLE }
+                    .map { "${it.text}(enabled=${it.isEnabled})" }
+                throw AssertionError("Timed out waiting for enabled button '$label'; visible=$snap; indexBusy=${activity.isLaneBusyForTest("INDEX")}")
+            }
+
+            // Open Search inside files via Settings -> Open search index.
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Settings" }.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            val settingsRoot = ShadowAlertDialog.getLatestAlertDialog()!!.window!!.decorView
+            collectViews(settingsRoot).filterIsInstance<Button>().first { it.text == "Open search index" }.performClick()
+            waitForText(activity, decor, 720, 1600) { it.contains("Index device files") && it.contains("Choose folder…") }
+
+            // Attach external folder via Choose folder…
+            awaitEnabledButton("Choose folder…").performClick()
+            val pickerLaunch = Shadows.shadowOf(activity).nextStartedActivityForResult
+            assertNotNull("Expected ACTION_OPEN_DOCUMENT_TREE launch", pickerLaunch)
+            Shadows.shadowOf(activity).receiveResult(
+                pickerLaunch!!.intent,
+                Activity.RESULT_OK,
+                Intent().setData(treeUri)
+            )
+            waitForText(activity, decor, 720, 1600) { it.contains("Index folder") && it.contains("Search attached folder…") }
+
+            // Pause device indexing (hold barrier, start device indexing, tap Pause indexing, drain barrier).
+            val barrierStarted = CountDownLatch(1)
+            val barrierRelease = CountDownLatch(1)
+            activity.submitIndexWorkerBarrierForTest {
+                barrierStarted.countDown()
+                barrierRelease.await(5, TimeUnit.SECONDS)
+            }
+            assertTrue("Index worker barrier entered", barrierStarted.await(3, TimeUnit.SECONDS))
+            awaitEnabledButton("Index device files").performClick()
+            waitForText(activity, decor, 720, 1600) { it.contains("Pause indexing") }
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Pause indexing" }.performClick()
+            barrierRelease.countDown()
+            activity.submitIndexWorkerBarrierForTest {}.get(5, TimeUnit.SECONDS)
+            Shadows.shadowOf(activity.mainLooper).idle()
+            measureAndLayout(decor, 720, 1600)
+
+            assertTrue("Device indexing must be paused", activity.isAutomaticIndexPausedForTest())
+            assertFalse("INDEX lane must not stay busy after pause", activity.isLaneBusyForTest("INDEX"))
+
+            // 1. Index the attached external folder while device indexing is paused -> must complete cleanly and stay paused.
+            awaitEnabledButton("Index folder").performClick()
+            waitForText(activity, decor, 720, 1600) { texts ->
+                texts.any { it.contains("Processed 1") }
+            }
+            assertFalse("INDEX lane must finish external folder indexing", activity.isLaneBusyForTest("INDEX"))
+            assertTrue("Device indexing must remain paused after external folder index", activity.isAutomaticIndexPausedForTest())
+            val searchBtn = awaitEnabledButton("Search attached folder…")
+            assertTrue("Search attached folder… must be enabled while device indexing is paused", searchBtn.isEnabled)
+
+            // 2. Search the attached external folder while device indexing is paused -> must NOT freeze!
+            searchBtn.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            val searchDlg = ShadowAlertDialog.getLatestAlertDialog()!!
+            val dlgRoot = searchDlg.window!!.decorView
+            collectViews(dlgRoot).filterIsInstance<EditText>().first().setText("PausedDeviceSearchToken")
+            collectViews(dlgRoot).filterIsInstance<CheckBox>().first().isChecked = false
+            searchDlg.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+
+            waitForText(activity, decor, 720, 1600) { texts ->
+                texts.contains(docName) && texts.any { it.contains("1 match") }
+            }
+            assertFalse("INDEX lane must not freeze after external search while paused", activity.isLaneBusyForTest("INDEX"))
+            assertTrue("Search attached folder… must re-enable after external search while paused", awaitEnabledButton("Search attached folder…").isEnabled)
+            assertTrue("Index folder must re-enable after external search while paused", awaitEnabledButton("Index folder").isEnabled)
+            assertTrue("Device indexing must remain paused after external search", activity.isAutomaticIndexPausedForTest())
+        } finally {
+            externalFile.delete()
+            providerController.shutdown()
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun stoppingQueuedCopiesAndCleanupScansReenablesControls() {
+        val payload = "duplicate payload for queued cancellation check".repeat(8)
+        File(tempStorageRoot, "Download/queued_dup_a.txt").apply {
+            parentFile?.mkdirs()
+            writeText(payload)
+        }
+        File(tempStorageRoot, "Download/queued_dup_b.txt").apply {
+            parentFile?.mkdirs()
+            writeText(payload)
+        }
+
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java)
+            .create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
+        try {
+            val activity = controller.get()
+            val decor = activity.window.decorView
+            waitForText(activity, decor, 720, 1600) { it.contains("Exact duplicates") && it.contains("Cleanup suggestions") }
+
+            fun tapRow(label: String) {
+                val tv = collectViews(decor).filterIsInstance<TextView>().first { it.text == label }
+                var v: View? = tv
+                while (v != null && !v.isClickable) v = v.parent as? View
+                assertNotNull("Row '$label' must be clickable", v)
+                v!!.performClick()
+            }
+
+            fun awaitEnabledButton(label: String, timeoutMillis: Long = 10_000L): Button {
+                val deadline = System.currentTimeMillis() + timeoutMillis
+                while (System.currentTimeMillis() < deadline) {
+                    Shadows.shadowOf(activity.mainLooper).idle()
+                    measureAndLayout(decor, 720, 1600)
+                    val btn = collectViews(decor).filterIsInstance<Button>().firstOrNull {
+                        it.visibility == View.VISIBLE && it.text == label && it.isEnabled
+                    }
+                    if (btn != null) return btn
+                    Thread.sleep(25)
+                }
+                val snap = collectViews(decor).filterIsInstance<Button>()
+                    .filter { it.visibility == View.VISIBLE }
+                    .map { "${it.text}(enabled=${it.isEnabled})" }
+                throw AssertionError("Timed out waiting for enabled button '$label'; visible=$snap; analysisBusy=${activity.isLaneBusyForTest("ANALYSIS")}")
+            }
+
+            // 1. Hold analysisWorker busy so opening Exact duplicates queues scanCopies().
+            val blocker1Started = CountDownLatch(1)
+            val blocker1Release = CountDownLatch(1)
+            activity.submitAnalysisWorkerBarrierForTest {
+                blocker1Started.countDown()
+                blocker1Release.await(5, TimeUnit.SECONDS)
+            }
+            assertTrue("Analysis worker barrier 1 entered", blocker1Started.await(3, TimeUnit.SECONDS))
+
+            tapRow("Exact duplicates")
+            waitForText(activity, decor, 720, 1600) { texts ->
+                texts.contains("Scanning duplicates…") && texts.contains("Stop")
+            }
+
+            // Tap Stop while the Copies scan is still queued.
+            collectViews(decor).filterIsInstance<Button>().first { it.visibility == View.VISIBLE && it.text == "Stop" }.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            measureAndLayout(decor, 720, 1600)
+
+            assertFalse("ANALYSIS lane must clear immediately when stopping queued Copies scan", activity.isLaneBusyForTest("ANALYSIS"))
+            val scanBtnAfterStop = awaitEnabledButton("Scan for duplicates")
+            assertTrue("Scan for duplicates must re-enable immediately after stopping queued scan", scanBtnAfterStop.isEnabled)
+            assertFalse("Must not stay stuck on Scanning duplicates…", visibleTexts(decor).contains("Scanning duplicates…"))
+
+            // Release barrier, drain queue, and prove Scan for duplicates runs cleanly without leaving Copies.
+            blocker1Release.countDown()
+            activity.submitAnalysisWorkerBarrierForTest {}.get(5, TimeUnit.SECONDS)
+            Shadows.shadowOf(activity.mainLooper).idle()
+
+            awaitEnabledButton("Scan for duplicates").performClick()
+            waitForText(activity, decor, 720, 1600) { texts ->
+                texts.contains("Scan for duplicates") && texts.any { it.contains("duplicate copies") }
+            }
+            assertTrue("Scan for duplicates must complete cleanly after prior queued Stop", awaitEnabledButton("Scan for duplicates").isEnabled)
+
+            // 2. Navigate back to Storage and hold analysisWorker busy so opening Cleanup suggestions queues analyzeCleanup().
+            activity.onBackPressed()
+            waitForText(activity, decor, 720, 1600) { it.contains("Cleanup suggestions") }
+
+            val blocker2Started = CountDownLatch(1)
+            val blocker2Release = CountDownLatch(1)
+            activity.submitAnalysisWorkerBarrierForTest {
+                blocker2Started.countDown()
+                blocker2Release.await(5, TimeUnit.SECONDS)
+            }
+            assertTrue("Analysis worker barrier 2 entered", blocker2Started.await(3, TimeUnit.SECONDS))
+
+            tapRow("Cleanup suggestions")
+            waitForText(activity, decor, 720, 1600) { texts ->
+                texts.contains("Reviewing…") && texts.contains("Stop")
+            }
+
+            // Tap Stop while the Cleanup analysis is still queued.
+            collectViews(decor).filterIsInstance<Button>().first { it.visibility == View.VISIBLE && it.text == "Stop" }.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            measureAndLayout(decor, 720, 1600)
+
+            assertFalse("ANALYSIS lane must clear immediately when stopping queued Cleanup scan", activity.isLaneBusyForTest("ANALYSIS"))
+            assertTrue("Cleanup Refresh must re-enable immediately after stopping queued scan", awaitEnabledButton("Refresh").isEnabled)
+            assertTrue("Cleanup Find duplicates must re-enable immediately after stopping queued scan", awaitEnabledButton("Find duplicates").isEnabled)
+            assertFalse("Must not stay stuck on Reviewing…", visibleTexts(decor).contains("Reviewing…"))
+
+            // Release barrier, drain queue, and prove Refresh runs cleanly without leaving Cleanup.
+            blocker2Release.countDown()
+            activity.submitAnalysisWorkerBarrierForTest {}.get(5, TimeUnit.SECONDS)
+            Shadows.shadowOf(activity.mainLooper).idle()
+
+            awaitEnabledButton("Refresh").performClick()
+            waitForText(activity, decor, 720, 1600) { texts ->
+                texts.contains("Refresh") && texts.contains("Find duplicates") && texts.any { it.contains("files checked") }
+            }
+            assertTrue("Cleanup Refresh must complete cleanly after prior queued Stop", awaitEnabledButton("Refresh").isEnabled)
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
     class InMemoryDocsProvider : ContentProvider() {
         companion object {
             var file: File? = null

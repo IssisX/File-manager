@@ -50,6 +50,7 @@ class RecoveryActivity : Activity() {
         var generation: Long = 0L
         var message: String = ""
         var ai: Boolean = false
+        var onCleanup: (() -> Unit)? = null
         @Volatile var cancelled: Boolean = false
         @Volatile var future: java.util.concurrent.Future<*>? = null
         @Volatile var thread: Thread? = null
@@ -98,6 +99,7 @@ class RecoveryActivity : Activity() {
     internal var beforeGoalLocalPlanHookForTest: (() -> Unit)? = null
     internal var duringIndexBatchHookForTest: (() -> Unit)? = null
     internal fun submitIndexWorkerBarrierForTest(action: () -> Unit): java.util.concurrent.Future<*> = indexWorker.submit(action)
+    internal fun submitAnalysisWorkerBarrierForTest(action: () -> Unit): java.util.concurrent.Future<*> = analysisWorker.submit(action)
 
     private var queryGeneration = 0L
     private var browseGeneration = 0L
@@ -886,6 +888,7 @@ class RecoveryActivity : Activity() {
     private fun cancelLane(lane: TaskLane, updateUi: Boolean = true) {
         val state = laneState(lane)
         val clearedBeforeStart: Boolean
+        var cleanup: (() -> Unit)? = null
         synchronized(state) {
             if (!state.busy) return
             state.cancelled = true
@@ -900,8 +903,11 @@ class RecoveryActivity : Activity() {
                 state.future = null
                 state.message = ""
                 state.ai = false
+                cleanup = state.onCleanup
+                state.onCleanup = null
             }
         }
+        cleanup?.invoke()
         if (updateUi && clearedBeforeStart) {
             setStatus(if (lane == TaskLane.INDEX) "Content indexing paused" else "Stopped")
             refreshWork()
@@ -2905,18 +2911,18 @@ class RecoveryActivity : Activity() {
         duplicates = null
         copiesScanning = true
         render()
-        runLaneTask(TaskLane.ANALYSIS, "Scanning for duplicate files…") { progress ->
-            try {
-                val s = files.snapshot()
-                require(s.items.isNotEmpty()) { "Wait for folder scan to finish first" }
-                val result = Recovery.duplicates(s) { progress(it) }
-                check(granted())
-                ui {
-                    duplicates = result
-                    setStatus("Found ${UiKit.plural(result.groups.size, "duplicate group")}")
-                }
-            } finally {
-                ui { copiesScanning = false }
+        runLaneTaskWithNext(
+            TaskLane.ANALYSIS,
+            "Scanning for duplicate files…",
+            onFinish = { copiesScanning = false }
+        ) { progress ->
+            val s = files.snapshot()
+            require(s.items.isNotEmpty()) { "Wait for folder scan to finish first" }
+            val result = Recovery.duplicates(s) { progress(it) }
+            check(granted())
+            return@runLaneTaskWithNext {
+                duplicates = result
+                setStatus("Found ${UiKit.plural(result.groups.size, "duplicate group")}")
             }
         }
     }
@@ -3470,22 +3476,22 @@ class RecoveryActivity : Activity() {
         limit = 80
         cleanupAnalyzing = true
         render()
-        runLaneTask(TaskLane.ANALYSIS, "Reviewing storage opportunities…") { _ ->
-            try {
-                val snapshot = files.snapshot()
-                val ranked = Cleanup.rank(snapshot.items)
-                ui {
-                    cleanupGroups = ranked
-                    val groupsByName = ranked.associateBy { it.title }
-                    cleanupReviews.entries.removeAll { (name, review) ->
-                        val current = groupsByName[name]?.members?.mapTo(HashSet(), ::reviewKey)
-                        current == null || !current.containsAll(review.reviewed)
-                    }
-                    cleanupCoverage = "${UiKit.plural(snapshot.items.size, "file")} checked"
-                    setStatus("")
+        runLaneTaskWithNext(
+            TaskLane.ANALYSIS,
+            "Reviewing storage opportunities…",
+            onFinish = { cleanupAnalyzing = false }
+        ) { _ ->
+            val snapshot = files.snapshot()
+            val ranked = Cleanup.rank(snapshot.items)
+            return@runLaneTaskWithNext {
+                cleanupGroups = ranked
+                val groupsByName = ranked.associateBy { it.title }
+                cleanupReviews.entries.removeAll { (name, review) ->
+                    val current = groupsByName[name]?.members?.mapTo(HashSet(), ::reviewKey)
+                    current == null || !current.containsAll(review.reviewed)
                 }
-            } finally {
-                ui { cleanupAnalyzing = false }
+                cleanupCoverage = "${UiKit.plural(snapshot.items.size, "file")} checked"
+                setStatus("")
             }
         }
     }
@@ -5415,9 +5421,10 @@ class RecoveryActivity : Activity() {
         lane: TaskLane,
         initialMessage: String = "Working…",
         ai: Boolean = false,
+        onFinish: (() -> Unit)? = null,
         action: (progress: (String) -> Unit) -> Unit
     ) {
-        runLaneTaskWithNext(lane, initialMessage, ai) { progress ->
+        runLaneTaskWithNext(lane, initialMessage, ai, onFinish) { progress ->
             action(progress)
             null
         }
@@ -5427,6 +5434,7 @@ class RecoveryActivity : Activity() {
         lane: TaskLane,
         initialMessage: String = "Working…",
         ai: Boolean = false,
+        onFinish: (() -> Unit)? = null,
         action: (progress: (String) -> Unit) -> (() -> Unit)?
     ) {
         val state = laneState(lane)
@@ -5439,13 +5447,18 @@ class RecoveryActivity : Activity() {
             state.busy = true
             state.cancelled = false
             state.thread = null
+            state.future = null
             state.message = initialMessage
             state.ai = ai
+            state.onCleanup = onFinish
+        }
+        refreshWork()
+        if (page in taskGatedPages) render(false)
+        synchronized(state) {
+            if (state.generation != taskGen || state.cancelled) return
             state.future = laneExecutor(lane).submit {
                 val canStart = synchronized(state) {
-                    if (state.cancelled || state.generation != taskGen ||
-                        (lane == TaskLane.INDEX && automaticIndexPaused)
-                    ) {
+                    if (state.cancelled || state.generation != taskGen) {
                         false
                     } else {
                         state.thread = Thread.currentThread()
@@ -5487,6 +5500,7 @@ class RecoveryActivity : Activity() {
                     Thread.interrupted()
                     val next = if (cancelled) null else continuation
                     ui {
+                        var cleanup: (() -> Unit)? = null
                         val stillOwner = synchronized(state) {
                             if (state.generation != taskGen) {
                                 false
@@ -5495,10 +5509,13 @@ class RecoveryActivity : Activity() {
                                 state.future = null
                                 state.message = ""
                                 state.ai = false
+                                cleanup = state.onCleanup
+                                state.onCleanup = null
                                 true
                             }
                         }
                         if (!stillOwner) return@ui
+                        cleanup?.invoke()
                         if (cancelled && !wasInterrupted) {
                             if (lane == TaskLane.INDEX) setAutomaticIndexPaused(true)
                             setStatus(if (lane == TaskLane.INDEX) "Content indexing paused" else "Stopped")
@@ -5515,8 +5532,6 @@ class RecoveryActivity : Activity() {
                 }
             }
         }
-        refreshWork()
-        if (page in taskGatedPages) render(false)
     }
 
     @Deprecated("Use platform back dispatch")
