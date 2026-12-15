@@ -19,9 +19,33 @@ import java.io.RandomAccessFile
 import java.nio.channels.FileChannel
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 class Index(private val context: Context) : SQLiteOpenHelper(context, "intelligence.db", null, 1) {
+    companion object {
+        // A blocked network socket must never hold the interactive file-operation worker.
+        private val modelDownloadWorker = Executors.newSingleThreadExecutor { task ->
+            Thread(task, "encoder-download").apply { isDaemon = true }
+        }
+
+        internal fun awaitModelProvisioning(executor: ExecutorService, timeoutMillis: Long = 45_000, provision: () -> Unit) {
+            val download = executor.submit { provision() }
+            try {
+                download.get(timeoutMillis, TimeUnit.MILLISECONDS)
+            } catch (e: java.util.concurrent.TimeoutException) {
+                throw IllegalStateException("Optional search model download timed out; using keyword indexing", e)
+            } catch (e: ExecutionException) {
+                throw (e.cause ?: e)
+            } finally {
+                // The waiting worker is immediately interruptible even if socket I/O is not.
+                download.cancel(true)
+            }
+        }
+    }
+
     private val resolver = context.contentResolver
     private val modelFile = File(context.filesDir, "encoder.tflite")
     private var encoder: TextEmbedder? = null
@@ -76,7 +100,7 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
         } finally { connection.disconnect() }
     }
     private fun installModel(inputStream:java.io.InputStream): String {
-        val temp = File(context.filesDir, "encoder-import.tmp")
+        val temp = File.createTempFile("encoder-import-", ".tmp", context.filesDir)
         try {
             inputStream.use { input ->
                 temp.outputStream().use { out ->
@@ -233,22 +257,35 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
             it.moveToFirst(); return Stats(files,it.getInt(0),it.getInt(1),states.joinToString(" · "))
         }
     }
-    private fun prepareEncoder(progress:(String)->Unit):String {
+    private fun prepareEncoder(progress:(String)->Unit, provision:()->String = ::ensureModel):String {
         return try {
             progress("Preparing local semantic search")
-            ensureModel()
+            provision()
         } catch(e:InterruptedException) { throw e }
         catch(e:Exception) {
             checkActive()
             "Local encoder unavailable: "+(e.message ?: e.javaClass.simpleName)+"; keyword indexing only"
         }
     }
+    private fun prepareAutomaticEncoder(progress:(String)->Unit):String = prepareEncoder(progress) {
+        if (!modelFile.isFile) {
+            progress("Downloading optional search model (up to 45 seconds)…")
+            awaitModelProvisioning(modelDownloadWorker) {
+                // Keep the encoder instance thread-confined; only the validated model file is shared.
+                val downloader = Index(context)
+                try { downloader.ensureModel() } finally { downloader.dispose() }
+            }
+        }
+        checkActive()
+        modelStatus()
+    }
+
     fun scan(tree:Uri, force:Boolean, progress:(String)->Unit):String {
         permitted(tree)
         val model=prepareEncoder(progress)
         val started=System.nanoTime()
         val files=entries(tree)
-        return scanEntries(tree.toString(),files,force,progress,{permitted(tree)},started,System.nanoTime()-started,Int.MAX_VALUE,false,true)+"\n"+model
+        return scanEntries(tree.toString(),files,force,progress,{permitted(tree)},started,System.nanoTime()-started,Int.MAX_VALUE,false,true).report+"\n"+model
     }
     private fun sharedRoot(snapshot:Recovery.Snapshot)="shared:"+snapshot.root.absolutePath
     private fun sharedPermission() {
@@ -264,18 +301,34 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
         val mime=android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
         return Entry(item.path,Uri.fromFile(file),file.name,item.path,mime,item.bytes,item.modified)
     }
-    fun scanShared(snapshot:Recovery.Snapshot,onEmbedding:()->Unit={},progress:(String)->Unit):String {
+    data class ScanBatch(val report:String,val hasMore:Boolean)
+
+    fun scanShared(snapshot:Recovery.Snapshot,onEmbedding:()->Unit={},progress:(String)->Unit):String =
+        scanSharedBatch(snapshot,250,true,onEmbedding = onEmbedding,progress = progress).report
+
+    /** Same persistent index as manual indexing, with per-file commits and cooperative cancellation. */
+    fun scanSharedBatch(snapshot:Recovery.Snapshot,budget:Int,prepareModel:Boolean,
+        automaticModel:Boolean=false,onEmbedding:()->Unit={},progress:(String)->Unit):ScanBatch {
         sharedPermission()
-        val model=prepareEncoder(progress)
+        require(budget>0)
+        val model=if(prepareModel) {
+            if(automaticModel) prepareAutomaticEncoder(progress) else prepareEncoder(progress)
+        } else try {
+            modelStatus()
+        } catch(e:Exception) {
+            checkActive()
+            "Local encoder unavailable; keyword indexing only"
+        }
         val started=System.nanoTime()
         val files=snapshot.items.sortedWith(compareByDescending<Recovery.Item> {
             val ext=it.file.extension.lowercase(Locale.ROOT)
             ext in setOf("pdf","docx","txt","md","kt","java","py","js","ts","json","xml","csv","jpg","jpeg","png","webp")
         }.thenByDescending { it.bytes }).map(::localEntry)
-        return scanEntries(sharedRoot(snapshot),files,false,progress,{sharedPermission()},started,System.nanoTime()-started,250,true,false,onEmbedding)+"\n"+model
+        val batch=scanEntries(sharedRoot(snapshot),files,false,progress,{sharedPermission()},started,System.nanoTime()-started,budget,true,false,onEmbedding)
+        return batch.copy(report=batch.report+"\n"+model)
     }
     private fun scanEntries(root:String,files:List<Entry>,force:Boolean,progress:(String)->Unit,access:()->Unit,
-        started:Long,discoveryNs:Long,budget:Int,shared:Boolean,reconcile:Boolean,onEmbedding:()->Unit={}):String {
+        started:Long,discoveryNs:Long,budget:Int,shared:Boolean,reconcile:Boolean,onEmbedding:()->Unit={}):ScanBatch {
         val db=writableDatabase
         var extractNs=0L; var embeddingNs=0L; var embeddingFailures=0
         val existing=mutableSetOf<String>()
@@ -283,17 +336,21 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
         var limited=false
         var reportedEmbedding=false
         for ((i,entry) in files.withIndex()) {
-            checkActive(); existing.add(entry.id)
+            checkActive(); if(shared) access(); existing.add(entry.id)
             val unchanged = !force && entry.modified>0 && entry.size>=0 && db.rawQuery(
                 "SELECT 1 FROM files WHERE root=? AND id=? AND size=? AND modified=? AND path=? AND mime=? AND model=? AND "+(if(shared) "1=1" else "state NOT IN ('error','partial','embedding_error')"),
                 arrayOf(root,entry.id,entry.size.toString(),entry.modified.toString(),entry.path,entry.mime,identity)).use { it.moveToFirst() }
-            if(unchanged) { reused++; continue }
+            if(unchanged) {
+                reused++
+                if (shared && (i == 0 || (i + 1) % 250 == 0)) progress("Checking file ${i+1} of ${files.size} · already indexed")
+                continue
+            }
             if(processed>=budget) { limited=true; break }
             if(shared) {
                 val f=File(entry.uri.path ?: error("Missing local path"))
                 if(!f.isFile || f.length()!=entry.size || f.lastModified()!=entry.modified) continue
             }
-            progress("Index "+(processed+1)+"/"+minOf(budget,files.size)+" · "+entry.path)
+            progress(if (shared) "Indexing file ${i+1} of ${files.size} · ${entry.name}" else "Index "+(processed+1)+"/"+minOf(budget,files.size)+" · "+entry.path)
             var state:String; var detail=""
             val chunks=mutableListOf<Triple<String,String,ByteArray?>>()
             try {
@@ -351,10 +408,10 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
             obsolete.forEach { db.delete("files","root=? AND id=?",arrayOf(root,it)) }
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
-        return "Processed $processed · reused $reused · removed "+obsolete.size+" stale entries\n"+
+        return ScanBatch("Processed $processed · reused $reused · removed "+obsolete.size+" stale entries\n"+
             "Scan "+(System.nanoTime()-started)/1_000_000+" ms · discovery "+discoveryNs/1_000_000+
             " ms · extraction "+extractNs/1_000_000+" ms · embedding "+embeddingNs/1_000_000+
-            " ms · embedding failures "+embeddingFailures+(if(limited) "\nBatch limit reached; index next batch to continue." else "")
+            " ms · embedding failures "+embeddingFailures+(if(limited) "\nMore files remain to index." else ""),limited)
     }
     fun search(tree:Uri,query:String,semantic:Boolean,semanticOnly:Boolean=false):List<Retrieval.Hit> {
         permitted(tree)

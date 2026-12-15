@@ -52,6 +52,14 @@ class RecoveryActivity : Activity() {
     private var browseJob: java.util.concurrent.Future<*>? = null
     private var searchJob: java.util.concurrent.Future<*>? = null
     private var censusJob: java.util.concurrent.Future<*>? = null
+    private var automaticIndexJob: java.util.concurrent.Future<*>? = null
+    private var automaticIndexGeneration = 0L
+    private var automaticIndexProgress = ""
+    private var automaticIndexNeeded = false
+    private var automaticIndexPaused = false
+    private var automaticIndexModelAttempted = false
+    private var indexOverviewLoading = false
+    internal var automaticIndexDownloadModelForTest = true
 
     private var queryGeneration = 0L
     private var browseGeneration = 0L
@@ -606,6 +614,7 @@ class RecoveryActivity : Activity() {
 
     override fun onStop() {
         inForeground = false
+        cancelAutomaticIndex()
         super.onStop()
     }
 
@@ -664,6 +673,7 @@ class RecoveryActivity : Activity() {
         if (!::content.isInitialized) return
         if (!granted()) {
             if (analyzing) resumeScan = true
+            initializedCatalog = false
             stopAll()
             driveContinuation = null
             pendingDriveStart = null
@@ -685,7 +695,9 @@ class RecoveryActivity : Activity() {
             render(false)
             if (!initializedCatalog) {
                 initializedCatalog = true
-                scan(false)
+                resumeScan = false
+                // Refresh persisted directory metadata too; a completed catalog is not a current one.
+                scan(true)
             } else if (resumeScan) {
                 resumeScan = false
                 scan(false)
@@ -694,6 +706,7 @@ class RecoveryActivity : Activity() {
                 pendingDriveStart = null
                 deferred()
             }
+            scheduleAutomaticIndex()
         }
     }
 
@@ -720,6 +733,7 @@ class RecoveryActivity : Activity() {
     }
 
     private fun stopAll() {
+        cancelAutomaticIndex()
         browseGeneration++
         censusGeneration++
         cancelSearch()
@@ -754,6 +768,11 @@ class RecoveryActivity : Activity() {
                 setStatus("Folder scan paused")
                 refreshCatalogView()
             }
+            automaticIndexJob != null -> {
+                automaticIndexPaused = true
+                cancelAutomaticIndex()
+                setStatus("Content indexing paused")
+            }
         }
         refreshWork()
     }
@@ -761,7 +780,7 @@ class RecoveryActivity : Activity() {
     private fun refreshWork() {
         if (!::statusStrip.isInitialized) return
         val driveRunning = DriveTransferService.isRunning()
-        val hasStoppable = busy || searching || contentSearching || analyzing
+        val hasStoppable = busy || searching || contentSearching || analyzing || automaticIndexJob != null
         cancel.visibility = if (hasStoppable) View.VISIBLE else View.GONE
         cancel.text = when {
             busy -> "Stop"
@@ -772,6 +791,7 @@ class RecoveryActivity : Activity() {
             busy && statusMessage.isNotBlank() -> statusMessage
             searching || contentSearching -> searchDetail.ifBlank { "Searching…" }
             analyzing && analysisMessage.isNotBlank() -> analysisMessage
+            !driveRunning && automaticIndexJob != null -> automaticIndexProgress.ifBlank { "Preparing content indexing…" }
             !driveRunning && statusMessage.isNotBlank() -> statusMessage
             else -> ""
         }
@@ -1841,6 +1861,7 @@ class RecoveryActivity : Activity() {
     private fun scan(refresh: Boolean = true) {
         if (!allowed()) return
         if (analyzing) return
+        cancelAutomaticIndex()
         analyzing = true
         val generation = ++censusGeneration
         analysisMessage = "Scanning folders…"
@@ -1897,6 +1918,10 @@ class RecoveryActivity : Activity() {
                         if (page == "Home" || page == "Largest") render(false)
                         if (page == "Largest" && limit > 160) refreshCatalogView()
                         if (final.pending > 0) scan(false)
+                        else {
+                            automaticIndexNeeded = true
+                            scheduleAutomaticIndex()
+                        }
                     }
                 }
             } catch (e: Exception) {
@@ -1912,16 +1937,95 @@ class RecoveryActivity : Activity() {
         }
     }
 
-    private fun refreshIndexOverview() {
-        if (!granted()) return
-        browseWorker.submit {
+    private fun cancelAutomaticIndex() {
+        automaticIndexGeneration++
+        automaticIndexJob?.cancel(true)
+        automaticIndexJob = null
+        automaticIndexProgress = ""
+        refreshWork()
+    }
+
+    /** Run only while the app is usable and idle; interactive tasks preempt the same serial index worker. */
+    private fun scheduleAutomaticIndex() {
+        if (!automaticIndexNeeded || automaticIndexPaused || automaticIndexJob != null ||
+            analyzing || busy || !inForeground || !granted() || isFinishing || isDestroyed ||
+            DriveTransferService.isRunning()) return
+        val generation = ++automaticIndexGeneration
+        val prepareModel = !automaticIndexModelAttempted && automaticIndexDownloadModelForTest
+        automaticIndexProgress = "Preparing content indexing…"
+        automaticIndexJob = worker.submit {
+            var lastProgress = 0L
             try {
+                val snapshot = files.snapshot()
+                val batch = if (snapshot.items.isEmpty()) null else
+                    // A single incremental pass avoids repeatedly walking the whole catalog.
+                    // Each file is committed independently; interactive work cancels this Future.
+                    index.scanSharedBatch(snapshot, Int.MAX_VALUE, prepareModel, automaticModel = true) { message ->
+                        val now = System.nanoTime()
+                        if (lastProgress == 0L || now - lastProgress >= 300_000_000L) {
+                            lastProgress = now
+                            ui {
+                                if (generation == automaticIndexGeneration) {
+                                    automaticIndexProgress = message
+                                    refreshWork()
+                                }
+                            }
+                        }
+                    }
                 val ov = StorageToolkit.readSharedIndexOverview(index, storageRoot())
                 ui {
+                    if (generation == automaticIndexGeneration) {
+                        automaticIndexJob = null
+                        automaticIndexModelAttempted = true
+                        automaticIndexNeeded = batch?.hasMore == true
+                        automaticIndexProgress = ""
+                        indexOverview = ov
+                        safIndexReport = batch?.report.orEmpty()
+                        setStatus(if (automaticIndexNeeded) "More files to index" else "Content indexing finished · " +
+                            batch?.report?.lineSequence()?.firstOrNull().orEmpty().ifBlank { "No files to index" })
+                        if (page == "Index" || page == "Home") render(false)
+                        scheduleAutomaticIndex()
+                    }
+                }
+            } catch (_: InterruptedException) {
+                // Explicit cancellation invalidates the generation. Unexpected interruption
+                // must also clear the running indicator, without discarding committed entries.
+                ui {
+                    if (generation == automaticIndexGeneration) {
+                        automaticIndexJob = null
+                        automaticIndexProgress = ""
+                        automaticIndexPaused = true
+                        setStatus("Content indexing interrupted. Resume from Search inside files.")
+                    }
+                }
+            } catch (e: Exception) {
+                ui {
+                    if (generation == automaticIndexGeneration) {
+                        automaticIndexJob = null
+                        automaticIndexNeeded = false
+                        automaticIndexProgress = ""
+                        setStatus("Content indexing paused: ${e.message ?: e.javaClass.simpleName}. Index again to retry.")
+                    }
+                }
+            }
+        }
+        refreshWork()
+    }
+
+    private fun refreshIndexOverview() {
+        if (!granted() || indexOverviewLoading) return
+        indexOverviewLoading = true
+        // Read through the search worker's independent Index instance, not the active writer.
+        contentSearchWorker.submit {
+            try {
+                val ov = StorageToolkit.readSharedIndexOverview(searchIndex, storageRoot())
+                ui {
                     indexOverview = ov
+                    indexOverviewLoading = false
                     if (page == "Index" || page == "Home") render(false)
                 }
             } catch (_: Exception) {
+                ui { indexOverviewLoading = false }
             }
         }
     }
@@ -3222,6 +3326,7 @@ class RecoveryActivity : Activity() {
         refreshLiveDriveBanner()
 
         if (next.running) {
+            if (automaticIndexJob != null) cancelAutomaticIndex()
             if (page == "Drive") {
                 val cardHolder = liveDriveCard
                 if (cardHolder != null && prevRunning) {
@@ -3247,6 +3352,7 @@ class RecoveryActivity : Activity() {
                             confirmDriveRemoval(newlyVerified)
                         }
                     }
+                    scheduleAutomaticIndex()
                 }
             }
         }
@@ -3959,6 +4065,7 @@ class RecoveryActivity : Activity() {
 
     private fun runTaskWithNext(initialMessage: String = "Working…", ai: Boolean = false, action: () -> (() -> Unit)?) {
         if (busy) return
+        cancelAutomaticIndex()
         busy = true
         setStatus(initialMessage, ai = ai)
         worker.execute {
@@ -3983,6 +4090,7 @@ class RecoveryActivity : Activity() {
                     } else if (page == "Goals") {
                         render(false)
                     }
+                    scheduleAutomaticIndex()
                 }
             }
         }

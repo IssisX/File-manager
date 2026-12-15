@@ -137,7 +137,7 @@ class RecoveryActivityUiTest {
     @Test
     @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
     fun narrowScreenRendersCleanHierarchySelectorsAndTouchTargets() {
-        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().start().resume()
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
         try {
             val activity = controller.get()
             val decor = activity.window.decorView
@@ -182,7 +182,7 @@ class RecoveryActivityUiTest {
     @Test
     @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
     fun filesBrowseSortGridToggleAndSelectionMatchUiContract() {
-        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().start().resume()
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
         try {
             val activity = controller.get()
             val decor = activity.window.decorView
@@ -237,7 +237,7 @@ class RecoveryActivityUiTest {
     @Test
     @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
     fun settingsDialogTucksTechnicalDiagnosticsBehindExpandableDetails() {
-        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().start().resume()
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
         try {
             val activity = controller.get()
             val decor = activity.window.decorView
@@ -285,7 +285,7 @@ class RecoveryActivityUiTest {
                 writeBytes(ByteArray(sz) { it.toByte() })
             }
         }
-        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().start().resume()
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
         try {
             val activity = controller.get()
             val decor = activity.window.decorView
@@ -361,7 +361,7 @@ class RecoveryActivityUiTest {
     @Test
     @Config(sdk = [35], qualifiers = "w700dp-h780dp-xhdpi")
     fun unfoldedScreenAppliesResponsiveHorizontalMargins() {
-        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().start().resume()
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
         try {
             val activity = controller.get()
             assertTrue(UiKit.isWideScreen(activity))
@@ -381,7 +381,7 @@ class RecoveryActivityUiTest {
     @Test
     @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
     fun liveCardUpdatesInPlaceWithDestinationPercentSpeedAndCounts() {
-        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().start().resume()
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
         try {
             val activity = controller.get()
             val holder = DriveFlowUi.LiveCardHolder(activity)
@@ -423,7 +423,7 @@ class RecoveryActivityUiTest {
     @Test
     @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
     fun integratedDriveFolderBrowserNavigatesCreatesFoldersAndConfirmsSelection() {
-        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().start().resume()
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
         val rootDir = Files.createTempDirectory("drive-ui-test-").toFile().canonicalFile
         val dbName = "drive-ui-test-${UUID.randomUUID()}.db"
         val journal = OffloadJournal(controller.get(), dbName)
@@ -540,7 +540,7 @@ class RecoveryActivityUiTest {
     @Test
     @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
     fun uploadSelectionReleasesBusyBeforeAuthorizationAndOpensFolderBrowserRepeatedly() {
-        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().start().resume()
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
         val dbName = "drive-auth-ui-${UUID.randomUUID()}.db"
         val journal = OffloadJournal(controller.get(), dbName)
         try {
@@ -631,7 +631,7 @@ class RecoveryActivityUiTest {
     @Test
     @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
     fun driveFolderBrowserPreventsQuickNavigationDuringFolderCreationAndReleasesControls() {
-        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().start().resume()
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
         val rootDir = Files.createTempDirectory("drive-create-guard-").toFile().canonicalFile
         val dbName = "drive-create-guard-${UUID.randomUUID()}.db"
         val journal = OffloadJournal(controller.get(), dbName)
@@ -742,7 +742,7 @@ class RecoveryActivityUiTest {
     @Test
     @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
     fun chooseExistingDriveFolderPickerSelectsPreexistingFolderAndUploadsCopy() {
-        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().start().resume()
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
         val dbName = "drive-picker-ui-${UUID.randomUUID()}.db"
         val journal = OffloadJournal(controller.get(), dbName)
         try {
@@ -877,7 +877,7 @@ class RecoveryActivityUiTest {
     @Test
     @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
     fun settingsExposesSelectableClaudeModelsWithHaikuDefaultAndCostGuidance() {
-        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().start().resume()
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
         try {
             val activity = controller.get()
             val decor = activity.window.decorView
@@ -928,7 +928,7 @@ class RecoveryActivityUiTest {
             writeText("Tax deductible business expense receipt 2026")
         }
 
-        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().start().resume()
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
         try {
             val activity = controller.get()
             val decor = activity.window.decorView
@@ -994,7 +994,7 @@ class RecoveryActivityUiTest {
             val savedBundle = android.os.Bundle()
             controller.saveInstanceState(savedBundle).pause().stop().destroy()
 
-            val restarted = Robolectric.buildActivity(RecoveryActivity::class.java).create(savedBundle).start().resume()
+            val restarted = Robolectric.buildActivity(RecoveryActivity::class.java).create(savedBundle).also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
             try {
                 val rAct = restarted.get()
                 val rDecor = rAct.window.decorView
@@ -1065,7 +1065,7 @@ class RecoveryActivityUiTest {
         )
         preStore.close()
 
-        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().start().resume()
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
         val dbName = "goal-drive-ui-${UUID.randomUUID()}.db"
         val journal = OffloadJournal(controller.get(), dbName)
         try {
@@ -1204,6 +1204,98 @@ class RecoveryActivityUiTest {
         } finally {
             journal.close()
             controller.get().deleteDatabase(dbName)
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    fun cancelledAutomaticProvisioningReleasesInteractiveWorkerWhileNetworkIsBlocked() {
+        val interactive = Executors.newSingleThreadExecutor()
+        val downloads = Executors.newSingleThreadExecutor()
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val downloadFinished = CountDownLatch(1)
+        try {
+            val automatic = interactive.submit {
+                Index.awaitModelProvisioning(downloads) {
+                    entered.countDown()
+                    // Model a socket read that ignores interruption until the network responds.
+                    while (true) {
+                        try {
+                            release.await()
+                            break
+                        } catch (_: InterruptedException) { }
+                    }
+                    downloadFinished.countDown()
+                }
+            }
+            assertTrue("Download must have started", entered.await(5, TimeUnit.SECONDS))
+            assertTrue(automatic.cancel(true))
+            val operation = interactive.submit(java.util.concurrent.Callable { "file operation completed" })
+            assertEquals("file operation completed", operation.get(5, TimeUnit.SECONDS))
+            assertEquals("Network remains blocked", 1L, downloadFinished.count)
+        } finally {
+            release.countDown()
+            downloads.shutdownNow()
+            interactive.shutdownNow()
+            assertTrue(downloads.awaitTermination(5, TimeUnit.SECONDS))
+            assertTrue(interactive.awaitTermination(5, TimeUnit.SECONDS))
+        }
+    }
+
+    @Test
+    fun automaticModelDownloadHasABoundedWait() {
+        val downloads = Executors.newSingleThreadExecutor()
+        val release = CountDownLatch(1)
+        try {
+            val result = runCatching {
+                Index.awaitModelProvisioning(downloads, timeoutMillis = 50) { release.await() }
+            }
+            assertTrue("Blocked optional download must return control to the indexer",
+                result.exceptionOrNull() is IllegalStateException)
+        } finally {
+            release.countDown()
+            downloads.shutdownNow()
+        }
+    }
+
+    @Test
+    fun startupRefreshesCompletedCatalogAndIndexesContentsWithoutSettings() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val catalog = FileCatalog.get(ctx)
+        catalog.populate({}, {})
+        assertEquals(0L, catalog.summary().pending)
+        val newFile = File(tempStorageRoot, "Documents/new_startup.txt")
+        newFile.writeText("unmistakable startup indexing evidence")
+        assertFalse(catalog.snapshot().items.any { it.path == "Documents/new_startup.txt" })
+
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create()
+        controller.get().automaticIndexDownloadModelForTest = false
+        val reader = Index(ctx)
+        try {
+            val activity = controller.start().resume().get()
+            val deadline = System.currentTimeMillis() + 15_000L
+            var found = false
+            while (System.currentTimeMillis() < deadline) {
+                Shadows.shadowOf(activity.mainLooper).idle()
+                val snapshot = catalog.snapshot()
+                if (snapshot.items.any { it.path == "Documents/new_startup.txt" }) {
+                    val hits = reader.sharedSearch(tempStorageRoot, "unmistakable", 20).first
+                    if (hits.any { it.path == "Documents/new_startup.txt" }) {
+                        found = true
+                        break
+                    }
+                }
+                Thread.sleep(25)
+            }
+            assertTrue("Startup must refresh existing catalog and make new content searchable without any settings action", found)
+            val finished = waitForText(activity, activity.window.decorView, 720, 1600) { texts ->
+                texts.any { it.startsWith("Content indexing finished") }
+            }
+            assertTrue("Startup must leave a truthful completion status: $finished",
+                finished.any { it.startsWith("Content indexing finished") })
+        } finally {
+            reader.dispose()
             controller.pause().stop().destroy()
         }
     }
