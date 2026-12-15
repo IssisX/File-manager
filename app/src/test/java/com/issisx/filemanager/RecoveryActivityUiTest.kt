@@ -2533,6 +2533,279 @@ class RecoveryActivityUiTest {
         }
     }
 
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun pausedIndexingSurvivesRelaunchUntilExplicitResume() {
+        val docs = File(tempStorageRoot, "Documents").apply { mkdirs() }
+        File(docs, "initial.txt").writeText("initial_before_pause_token")
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val catalog = FileCatalog.get(context)
+        val reader = Index(context)
+        val controller1 = Robolectric.buildActivity(RecoveryActivity::class.java)
+            .create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
+        var controller2: org.robolectric.android.controller.ActivityController<RecoveryActivity>? = null
+        try {
+            val activity1 = controller1.get()
+            val decor1 = activity1.window.decorView
+            waitForText(activity1, decor1, 720, 1600) { texts ->
+                texts.any { it.startsWith("Content indexing finished") }
+            }
+
+            // Pause via Stop while on Goal planner (same user path that locks automaticIndexPaused).
+            val latch = CountDownLatch(1)
+            val started = CountDownLatch(1)
+            activity1.beforeGoalLocalPlanHookForTest = {
+                started.countDown()
+                latch.await(3, TimeUnit.SECONDS)
+            }
+            val gpLabel = collectViews(decor1).filterIsInstance<TextView>().first { it.text == "Goal planner" }
+            var gpRow: View? = gpLabel
+            while (gpRow != null && !gpRow.isClickable) gpRow = gpRow.parent as? View
+            gpRow!!.performClick()
+            waitForText(activity1, decor1, 720, 1600) { it.contains("Build local plan ($0)") }
+            collectViews(decor1).filterIsInstance<EditText>()
+                .first { it.contentDescription == "File management goal" }
+                .setText("Organize documents")
+            collectViews(decor1).filterIsInstance<Button>().first { it.text == "Build local plan ($0)" }.performClick()
+            assertTrue("Goal planning task started", started.await(3, TimeUnit.SECONDS))
+            Shadows.shadowOf(activity1.mainLooper).idle()
+            measureAndLayout(decor1, 720, 1600)
+            collectViews(decor1).filterIsInstance<Button>().first { it.visibility == View.VISIBLE && it.text == "Stop" }.performClick()
+            latch.countDown()
+            Shadows.shadowOf(activity1.mainLooper).idle()
+            assertTrue("Pause must be active before relaunch", activity1.isAutomaticIndexPausedForTest())
+            controller1.pause().stop().destroy()
+
+            // Add a brand-new file while app is closed, then recreate/relaunch Activity.
+            File(docs, "after_pause_secret.txt").writeText("never_auto_index_while_paused_token")
+            controller2 = Robolectric.buildActivity(RecoveryActivity::class.java)
+                .create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
+            val activity2 = controller2.get()
+            val decor2 = activity2.window.decorView
+            assertTrue("Pause preference must survive Activity recreation/relaunch", activity2.isAutomaticIndexPausedForTest())
+
+            // Wait for startup folder scan to discover the new file in catalog.
+            val scanDeadline = System.currentTimeMillis() + 8_000L
+            var discovered = false
+            while (System.currentTimeMillis() < scanDeadline) {
+                Shadows.shadowOf(activity2.mainLooper).idle()
+                if (catalog.snapshot().items.any { it.path == "Documents/after_pause_secret.txt" }) {
+                    discovered = true
+                    break
+                }
+                Thread.sleep(25)
+            }
+            assertTrue("Startup scan must still discover new files in FileCatalog", discovered)
+            Thread.sleep(200)
+            Shadows.shadowOf(activity2.mainLooper).idle()
+            assertTrue("Indexing must remain paused after startup scan finishes", activity2.isAutomaticIndexPausedForTest())
+            assertFalse("Background indexing must not start automatically while paused", activity2.isIndexingActiveForTest())
+            val hitsWhilePaused = reader.sharedSearch(tempStorageRoot, "never_auto_index_while_paused_token", 10).first
+            assertTrue("New file must NOT be auto-indexed while paused: $hitsWhilePaused", hitsWhilePaused.isEmpty())
+
+            // Explicit Resume from Search inside files clears persisted pause and indexes the new file.
+            collectViews(decor2).filterIsInstance<Button>().first { it.text == "Settings" }.performClick()
+            Shadows.shadowOf(activity2.mainLooper).idle()
+            val settingsRoot = ShadowAlertDialog.getLatestAlertDialog()!!.window!!.decorView
+            collectViews(settingsRoot).filterIsInstance<Button>().first { it.text == "Open search index" }.performClick()
+            waitForText(activity2, decor2, 720, 1600) { it.contains("Resume indexing") }
+            collectViews(decor2).filterIsInstance<Button>().first { it.text == "Resume indexing" }.performClick()
+
+            val indexDeadline = System.currentTimeMillis() + 8_000L
+            var indexedAfterResume = false
+            while (System.currentTimeMillis() < indexDeadline) {
+                Shadows.shadowOf(activity2.mainLooper).idle()
+                val hits = reader.sharedSearch(tempStorageRoot, "never_auto_index_while_paused_token", 10).first
+                if (hits.any { it.path == "Documents/after_pause_secret.txt" }) {
+                    indexedAfterResume = true
+                    break
+                }
+                Thread.sleep(25)
+            }
+            assertTrue("Explicit Resume indexing must index files added while paused", indexedAfterResume)
+            assertFalse("Pause flag must clear after explicit Resume", activity2.isAutomaticIndexPausedForTest())
+        } finally {
+            reader.dispose()
+            controller1.get().beforeGoalLocalPlanHookForTest = null
+            controller2?.pause()?.stop()?.destroy()
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun manualIndexingFollowsUpOnFilesDiscoveredMidPass() {
+        val docs = File(tempStorageRoot, "Documents").apply { mkdirs() }
+        File(docs, "first_batch.txt").writeText("alpha_first_batch_token")
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val catalog = FileCatalog.get(context)
+        val reader = Index(context)
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java)
+            .create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
+        try {
+            val activity = controller.get()
+            val decor = activity.window.decorView
+            waitForText(activity, decor, 720, 1600) { texts ->
+                texts.any { it.startsWith("Content indexing finished") }
+            }
+
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Settings" }.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            val settingsRoot = ShadowAlertDialog.getLatestAlertDialog()!!.window!!.decorView
+            collectViews(settingsRoot).filterIsInstance<Button>().first { it.text == "Open search index" }.performClick()
+            waitForText(activity, decor, 720, 1600) { it.contains("Index device files") }
+
+            // Simulate folder discovery finishing AFTER manual indexing captured its initial snapshot.
+            activity.duringIndexBatchHookForTest = {
+                File(docs, "late_discovered.txt").writeText("late_discovery_preserved_token")
+                catalog.requestRefresh()
+                catalog.populate({}, {})
+            }
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Index device files" }.performClick()
+
+            val deadline = System.currentTimeMillis() + 8_000L
+            var foundLateFile = false
+            while (System.currentTimeMillis() < deadline) {
+                Shadows.shadowOf(activity.mainLooper).idle()
+                val hits = reader.sharedSearch(tempStorageRoot, "late_discovery_preserved_token", 10).first
+                if (hits.any { it.path == "Documents/late_discovered.txt" }) {
+                    foundLateFile = true
+                    break
+                }
+                Thread.sleep(25)
+            }
+            assertTrue("Files discovered mid-manual-indexing must be picked up by follow-up indexing", foundLateFile)
+        } finally {
+            reader.dispose()
+            controller.get().duringIndexBatchHookForTest = null
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun sparseLargestFilesFilterDoesNotAutoPaginateWithoutScrolling() {
+        val dl = File(tempStorageRoot, "Download").apply { mkdirs() }
+        // 1 largest audio file (guaranteed in initial 160-item page) + 199 non-audio files -> 200 total
+        File(dl, "voice_memo.mp3").writeBytes(ByteArray(4096) { 1 })
+        for (i in 1..199) {
+            File(dl, "blob_%03d.bin".format(i)).writeBytes(ByteArray(128 + i) { 2 })
+        }
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java)
+            .create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
+        try {
+            val activity = controller.get()
+            val decor = activity.window.decorView
+            waitForText(activity, decor, 720, 1600) { texts ->
+                texts.any { it.contains("200") } && texts.contains("Largest files")
+            }
+
+            // Open Largest files
+            val largestLabel = collectViews(decor).filterIsInstance<TextView>().first { it.text == "Largest files" }
+            var rowView: View? = largestLabel
+            while (rowView != null && !rowView.isClickable) rowView = rowView.parent as? View
+            rowView!!.performClick()
+
+            waitForText(activity, decor, 720, 1600) { texts ->
+                texts.any { it.startsWith("Load more (160 of ") }
+            }
+
+            // Switch to sparse Audio filter (1 matching item on screen) WITHOUT scrolling in List mode.
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Audio" }.performClick()
+            waitForText(activity, decor, 720, 1600) { texts ->
+                texts.any { it.contains("1 audio") }
+            }
+            repeat(3) {
+                measureAndLayout(decor, 720, 1600)
+                Thread.sleep(60)
+                Shadows.shadowOf(activity.mainLooper).idle()
+            }
+            val fileList = collectViews(decor).filterIsInstance<ListView>().first()
+            assertEquals("ListView must lay out the 1 matching audio file", 1, fileList.childCount)
+            val listTexts = visibleTexts(decor)
+            assertTrue(
+                "Sparse Audio filter in List mode must NOT auto-fetch more pages on layout: $listTexts",
+                listTexts.any { it.startsWith("Load more (160 of ") }
+            )
+
+            // Switch to Grid mode (still 1 matching tile, NO scrolling) -> must STILL stay at 160 loaded.
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Grid" }.performClick()
+            repeat(3) {
+                measureAndLayout(decor, 720, 1600)
+                Thread.sleep(60)
+                Shadows.shadowOf(activity.mainLooper).idle()
+            }
+            val fileGrid = collectViews(decor).filterIsInstance<GridView>().first()
+            assertEquals("GridView must lay out the 1 matching audio tile", 1, fileGrid.childCount)
+            val gridTexts = visibleTexts(decor)
+            assertTrue(
+                "Sparse Audio filter in Grid mode must NOT auto-fetch more pages on layout: $gridTexts",
+                gridTexts.any { it.startsWith("Load more (160 of ") }
+            )
+
+            // Explicit tap on Load more button still fetches the next page.
+            collectViews(decor).filterIsInstance<Button>()
+                .first { it.visibility == View.VISIBLE && it.text.toString().startsWith("Load more (160 of ") }
+                .performClick()
+            val afterLoadMore = waitForText(activity, decor, 720, 1600) { texts ->
+                texts.none { it.startsWith("Load more (") }
+            }
+            assertTrue(
+                "Explicit Load more tap must load the remaining files: $afterLoadMore",
+                afterLoadMore.none { it.startsWith("Load more (") }
+            )
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    @Config(sdk = [35])
+    fun goalPlannerPreservesUnicodeNumberCategoriesInNarrowNamedScope() {
+        assertEquals(listOf("project", "m²"), GoalPlanner.subjectTokens("Project m²"))
+        assertEquals(listOf("phase", "ⅳ"), GoalPlanner.subjectTokens("Phase Ⅳ"))
+
+        val m2Dir = File(tempStorageRoot, "Documents/Project m²").apply { mkdirs() }
+        val mDir = File(tempStorageRoot, "Documents/Project m").apply { mkdirs() }
+        val m2File = File(m2Dir, "floorplan.txt").apply { writeText("area metrics") }
+        val mFile = File(mDir, "unrelated.txt").apply { writeText("generic note") }
+
+        val m2Item = Recovery.Item(m2File, "Documents/Project m²/floorplan.txt", m2File.length(), m2File.lastModified())
+        val mItem = Recovery.Item(mFile, "Documents/Project m/unrelated.txt", mFile.length(), mFile.lastModified())
+
+        val intent = GoalPlanner.parseIntent("Organize \"Project m²\" into Archive/AreaPlans")
+        assertTrue("Exact Unicode superscript subject must be permitted", GoalPlanner.permitsScope(intent, m2Item))
+        assertFalse(
+            "Goal scoped to 'Project m²' must NOT admit files from 'Project m'",
+            GoalPlanner.permitsScope(intent, mItem)
+        )
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val dbName = "goal_unicode_scope_${UUID.randomUUID()}.db"
+        val store = GoalPlanStore(context, dbName)
+        val idx = Index(context)
+        try {
+            val plan = GoalPlanner.buildLocalPlan(
+                goalText = "Organize \"Project m²\" into Archive/AreaPlans",
+                scopeFolder = "",
+                storageRoot = tempStorageRoot,
+                snapshot = Recovery.Snapshot(tempStorageRoot, listOf(m2Item, mItem), 0L, 10L),
+                index = idx,
+                store = store,
+                selectedModel = Haiku.ClaudeModel.HAIKU
+            )
+            val actionPaths = plan.actions.map { it.sourcePath }
+            assertTrue("Plan must include Documents/Project m²/floorplan.txt: $actionPaths", actionPaths.contains(m2Item.path))
+            assertFalse(
+                "Plan for 'Project m²' must NEVER include mutation for Documents/Project m/unrelated.txt: $actionPaths",
+                actionPaths.contains(mItem.path)
+            )
+        } finally {
+            idx.dispose()
+            store.close()
+            context.deleteDatabase(dbName)
+        }
+    }
+
     class InMemoryDocsProvider : ContentProvider() {
         companion object {
             var file: File? = null

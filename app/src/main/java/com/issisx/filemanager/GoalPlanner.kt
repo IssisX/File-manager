@@ -239,6 +239,9 @@ object GoalPlanner {
         )
     }
 
+    private val WORD_TOKEN_REGEX = Regex("""[\p{L}\p{N}]+""")
+    private val CAMEL_SPLIT_REGEX = Regex("""([a-z0-9])([A-Z])""")
+
     private fun checkActive() {
         if (Thread.currentThread().isInterrupted) throw InterruptedException("Cancelled")
     }
@@ -246,41 +249,36 @@ object GoalPlanner {
     internal fun subjectTokens(text: String): List<String> {
         val len = text.length
         if (len == 0) return emptyList()
+        for (i in 0 until len) {
+            if (text[i].code >= 128) {
+                return WORD_TOKEN_REGEX.findAll(CAMEL_SPLIT_REGEX.replace(text, "$1 $2").lowercase(Locale.ROOT))
+                    .map { it.value }.toList()
+            }
+        }
         val out = ArrayList<String>(8)
         val sb = StringBuilder(24)
-        var hasNonAscii = false
         var prevChar = '\u0000'
 
         fun flush() {
             if (sb.isNotEmpty()) {
-                val raw = sb.toString()
-                out.add(if (hasNonAscii) raw.lowercase(Locale.ROOT) else raw)
+                out.add(sb.toString())
                 sb.setLength(0)
-                hasNonAscii = false
             }
         }
 
-        var i = 0
-        while (i < len) {
+        for (i in 0 until len) {
             val ch = text[i]
-            if (Character.isLetterOrDigit(ch)) {
-                if (sb.isNotEmpty() &&
-                    ch in 'A'..'Z' &&
-                    (prevChar in 'a'..'z' || prevChar in '0'..'9')
-                ) {
+            if (ch in 'a'..'z' || ch in '0'..'9') {
+                sb.append(ch)
+            } else if (ch in 'A'..'Z') {
+                if (sb.isNotEmpty() && (prevChar in 'a'..'z' || prevChar in '0'..'9')) {
                     flush()
                 }
-                if (ch in 'A'..'Z') {
-                    sb.append((ch.code + 32).toChar())
-                } else {
-                    if (ch.code > 127) hasNonAscii = true
-                    sb.append(ch)
-                }
+                sb.append((ch.code + 32).toChar())
             } else {
                 flush()
             }
             prevChar = ch
-            i++
         }
         flush()
         return out

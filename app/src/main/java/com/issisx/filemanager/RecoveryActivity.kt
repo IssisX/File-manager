@@ -83,7 +83,9 @@ class RecoveryActivity : Activity() {
     private var automaticIndexGeneration = 0L
     private var automaticIndexProgress = ""
     private var automaticIndexNeeded = false
+    private var automaticIndexRequestSeq = 0L
     private var automaticIndexPaused = false
+    @Volatile private var tearingDown = false
     private var automaticIndexModelAttempted = false
     private var indexOverviewLoading = false
     private var indexOverviewError: String? = null
@@ -91,6 +93,7 @@ class RecoveryActivity : Activity() {
     private var cleanupAnalyzing = false
     internal var automaticIndexDownloadModelForTest = true
     internal var beforeGoalLocalPlanHookForTest: (() -> Unit)? = null
+    internal var duringIndexBatchHookForTest: (() -> Unit)? = null
 
     private var queryGeneration = 0L
     private var browseGeneration = 0L
@@ -287,7 +290,9 @@ class RecoveryActivity : Activity() {
         goalStore.reconcileInterrupted()
         reloadGoalPlans()
         permissionPrompted = savedInstanceState?.getBoolean("permissionPrompted") ?: false
-        gridMode = getSharedPreferences("file_presentation", MODE_PRIVATE).getBoolean("grid", false)
+        val uiPrefs = getSharedPreferences("file_presentation", MODE_PRIVATE)
+        gridMode = uiPrefs.getBoolean("grid", false)
+        automaticIndexPaused = uiPrefs.getBoolean("automatic_index_paused", false)
 
         val hPad = UiKit.horizontalContentPadding(this, 12)
         lastWideLayout = UiKit.isWideScreen(this)
@@ -415,10 +420,14 @@ class RecoveryActivity : Activity() {
         listControls = UiKit.vertical(this).apply { setPadding(hPad, dp(6), hPad, dp(2)) }
         listPanel.addView(listControls)
 
-        val autoPaginateListener = object : AbsListView.OnScrollListener {
-            override fun onScrollStateChanged(view: AbsListView?, scrollState: Int) = Unit
+        fun createAutoPaginateListener() = object : AbsListView.OnScrollListener {
+            private var userScrolling = false
+            override fun onScrollStateChanged(view: AbsListView?, scrollState: Int) {
+                userScrolling = scrollState != AbsListView.OnScrollListener.SCROLL_STATE_IDLE
+            }
             override fun onScroll(view: AbsListView?, firstVisibleItem: Int, visibleItemCount: Int, totalItemCount: Int) {
-                if (page == "Largest" && !loadingMoreCatalog && visibleItemCount > 0 && totalItemCount > 0) {
+                if (!userScrolling) return
+                if (page == "Largest" && !loadingMoreCatalog && visibleItemCount > 0 && totalItemCount > visibleItemCount) {
                     val totalScanned = catalogSummary?.count ?: 0L
                     if (totalScanned > largestItems.size && firstVisibleItem + visibleItemCount >= totalItemCount - 4) {
                         requestMoreLargestFiles()
@@ -433,7 +442,7 @@ class RecoveryActivity : Activity() {
             setPadding(hPad, dp(2), hPad, dp(8))
             clipToPadding = false
             itemsCanFocus = true
-            setOnScrollListener(autoPaginateListener)
+            setOnScrollListener(createAutoPaginateListener())
         }
         fileAdapter = object : BaseAdapter() {
             override fun getCount() = publishedEntries.size
@@ -470,7 +479,7 @@ class RecoveryActivity : Activity() {
             setPadding(hPad, dp(4), hPad, dp(8))
             clipToPadding = false
             visibility = View.GONE
-            setOnScrollListener(autoPaginateListener)
+            setOnScrollListener(createAutoPaginateListener())
         }
         gridAdapter = object : BaseAdapter() {
             override fun getCount() = publishedEntries.size
@@ -887,8 +896,22 @@ class RecoveryActivity : Activity() {
 
     private fun isIndexingActive(): Boolean = laneBusy(TaskLane.INDEX) || automaticIndexJob != null
 
+    private fun setAutomaticIndexPaused(paused: Boolean) {
+        automaticIndexPaused = paused
+        getSharedPreferences("file_presentation", MODE_PRIVATE)
+            .edit()
+            .putBoolean("automatic_index_paused", paused)
+            .apply()
+    }
+
+    private fun requestAutomaticIndex() {
+        automaticIndexRequestSeq++
+        automaticIndexNeeded = true
+        scheduleAutomaticIndex()
+    }
+
     private fun pauseDeviceIndexing() {
-        automaticIndexPaused = true
+        setAutomaticIndexPaused(true)
         val hadAuto = automaticIndexJob != null
         val hadLane = laneBusy(TaskLane.INDEX)
         cancelAutomaticIndex()
@@ -901,7 +924,7 @@ class RecoveryActivity : Activity() {
 
     private fun stopWork() {
         // Hitting Stop or Pause on any task must keep background auto-indexing paused so it never auto-restarts right behind the user's Stop tap.
-        automaticIndexPaused = true
+        setAutomaticIndexPaused(true)
         val hadAutoIndex = automaticIndexJob != null
         val activeLane = prioritizedActiveLane()
         when {
@@ -2587,10 +2610,7 @@ class RecoveryActivity : Activity() {
                         if (page == "Home" || page == "Largest") render(false)
                         if (page == "Largest" && limit > 160) refreshCatalogView()
                         if (final.pending > 0) scan(false)
-                        else {
-                            automaticIndexNeeded = true
-                            scheduleAutomaticIndex()
-                        }
+                        else requestAutomaticIndex()
                     }
                 }
             } catch (e: Exception) {
@@ -2620,11 +2640,13 @@ class RecoveryActivity : Activity() {
             analyzing || anyLaneBusy() || !inForeground || !granted() || isFinishing || isDestroyed ||
             DriveTransferService.isRunning()) return
         val generation = ++automaticIndexGeneration
+        val requestSeqAtStart = automaticIndexRequestSeq
         val prepareModel = !automaticIndexModelAttempted && automaticIndexDownloadModelForTest
         automaticIndexProgress = "Preparing content indexing…"
         automaticIndexJob = indexWorker.submit {
             var lastProgress = 0L
             try {
+                val startRevision = files.revision()
                 val snapshot = files.snapshot()
                 val batch = if (snapshot.items.isEmpty()) null else
                     // A single incremental pass avoids repeatedly walking the whole catalog.
@@ -2642,11 +2664,14 @@ class RecoveryActivity : Activity() {
                         }
                     }
                 val ov = StorageToolkit.readSharedIndexOverview(index, storageRoot())
+                val catalogAdvanced = files.revision() != startRevision
                 ui {
                     if (generation == automaticIndexGeneration) {
                         automaticIndexJob = null
                         automaticIndexModelAttempted = true
-                        automaticIndexNeeded = batch?.hasMore == true
+                        automaticIndexNeeded = (batch?.hasMore == true) ||
+                            automaticIndexRequestSeq != requestSeqAtStart ||
+                            catalogAdvanced
                         automaticIndexProgress = ""
                         indexOverview = ov
                         val autoRep = batch?.report.orEmpty()
@@ -2666,7 +2691,7 @@ class RecoveryActivity : Activity() {
                     if (generation == automaticIndexGeneration) {
                         automaticIndexJob = null
                         automaticIndexProgress = ""
-                        automaticIndexPaused = true
+                        setAutomaticIndexPaused(true)
                         setStatus("Content indexing paused. Resume from Search inside files.")
                         if (page == "Index" || page == "Home") render(false)
                     }
@@ -2714,11 +2739,17 @@ class RecoveryActivity : Activity() {
     /** Single unified on-device indexer: resumes incremental indexing across device storage without spawning duplicate follow-up jobs. */
     private fun indexBatch(scopeFolder: String? = null) {
         if (laneBusy(TaskLane.INDEX) || !allowed()) return
-        automaticIndexPaused = false
+        setAutomaticIndexPaused(false)
         cancelAutomaticIndex()
+        val requestSeqAtStart = automaticIndexRequestSeq
         val suffix = if (scopeFolder.isNullOrEmpty()) "" else " (/$scopeFolder)"
         runLaneTaskWithNext(TaskLane.INDEX, "Indexing file contents$suffix…") { progress ->
+            val startRevision = files.revision()
             val full = files.snapshot()
+            duringIndexBatchHookForTest?.let { hook ->
+                duringIndexBatchHookForTest = null
+                hook()
+            }
             require(full.items.isNotEmpty()) { "Wait for folder scan to finish first" }
             val targetSnapshot = if (scopeFolder.isNullOrEmpty()) full else {
                 val scope = Recovery.SearchScope(scopeFolder, true)
@@ -2738,9 +2769,14 @@ class RecoveryActivity : Activity() {
             }) { progress(it) }
             val stats = index.sharedStats(full)
             val ov = StorageToolkit.readSharedIndexOverview(index, storageRoot())
+            val catalogAdvanced = files.revision() != startRevision
             return@runLaneTaskWithNext {
                 automaticIndexModelAttempted = true
-                automaticIndexNeeded = if (scopeFolder.isNullOrEmpty()) batch.hasMore else automaticIndexNeeded
+                if (scopeFolder.isNullOrEmpty()) {
+                    automaticIndexNeeded = batch.hasMore ||
+                        automaticIndexRequestSeq != requestSeqAtStart ||
+                        catalogAdvanced
+                }
                 indexStats = stats
                 indexOverview = ov
                 indexOverviewError = null
@@ -5335,7 +5371,7 @@ class RecoveryActivity : Activity() {
     }
 
     private fun ui(action: () -> Unit) {
-        runOnUiThread { if (!isDestroyed && !isFinishing) action() }
+        runOnUiThread { if (!tearingDown && !isDestroyed && !isFinishing) action() }
     }
 
     private fun update(message: String) {
@@ -5385,7 +5421,7 @@ class RecoveryActivity : Activity() {
             } catch (_: InterruptedException) {
                 wasInterrupted = true
                 ui {
-                    automaticIndexPaused = true
+                    setAutomaticIndexPaused(true)
                     setStatus(if (lane == TaskLane.INDEX) "Content indexing paused" else "Stopped")
                 }
             } catch (e: Exception) {
@@ -5404,7 +5440,7 @@ class RecoveryActivity : Activity() {
                     if (page in taskGatedPages) {
                         render(false)
                     }
-                    if (!interrupted && !automaticIndexPaused && lane != TaskLane.INDEX) {
+                    if (!interrupted && !automaticIndexPaused && automaticIndexNeeded) {
                         scheduleAutomaticIndex()
                     }
                 }
@@ -5445,6 +5481,7 @@ class RecoveryActivity : Activity() {
     }
 
     override fun onDestroy() {
+        tearingDown = true
         DriveTransferService.removeListener(driveTransferListener)
         stopAll()
         browseWorker.shutdownNow()
