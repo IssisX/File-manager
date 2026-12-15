@@ -91,8 +91,8 @@ From the repository root, with a booted SDK 35 emulator, Python 3 and ADB:
 gradle --no-daemon :app:assembleDebug
 python3 tools/agent_ui.py prepare --profile cover
 python3 tools/agent_ui.py tap Files
-python3 tools/agent_ui.py tap Download
-python3 tools/agent_ui.py tap AgentUiFixture
+python3 tools/agent_ui.py tap Download --scroll
+python3 tools/agent_ui.py tap AgentUiFixture --scroll
 python3 tools/agent_ui.py capture ui-evidence/files
 ```
 

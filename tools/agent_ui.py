@@ -47,25 +47,44 @@ class Device:
         ET.fromstring(data)
         return data
 
-    def wait(self, label, seconds=45):
+    @staticmethod
+    def bounds(node):
+        values = list(map(int, re.findall(r"\d+", node.get("bounds", ""))))
+        if len(values) == 4 and values[2] > values[0] and values[3] > values[1]:
+            return values
+        return None
+
+    def wait(self, label, seconds=45, scroll=False):
         deadline = time.monotonic() + seconds
+        swipes = 0
         while time.monotonic() < deadline:
             try:
                 root = ET.fromstring(self.dump())
-                for n in root.iter("node"):
-                    if label in (n.get("text"), n.get("content-desc")):
-                        if n.get("enabled") == "false":
-                            continue
-                        bounds = list(map(int, re.findall(r"\d+", n.get("bounds", ""))))
-                        if len(bounds) == 4 and bounds[2] > bounds[0] and bounds[3] > bounds[1]:
-                            return bounds
+                matches = [n for n in root.iter("node")
+                           if label in (n.get("text"), n.get("content-desc"))
+                           and n.get("enabled") != "false" and self.bounds(n)]
+                if matches:
+                    # Prefer an actionable navigation control over a duplicate page heading.
+                    matches.sort(key=lambda n: n.get("clickable") != "true")
+                    return self.bounds(matches[0])
+                if scroll and swipes < 8:
+                    containers = [self.bounds(n) for n in root.iter("node")
+                                  if n.get("scrollable") == "true"
+                                  and n.get("package") == PKG and self.bounds(n)]
+                    if containers:
+                        x1, y1, x2, y2 = max(containers, key=lambda b: (b[2]-b[0])*(b[3]-b[1]))
+                        x = (x1 + x2) // 2
+                        height = y2 - y1
+                        self.shell("input", "swipe", x, y1 + height * 4 // 5,
+                                   x, y1 + height // 5, 400)
+                        swipes += 1
             except (ET.ParseError, subprocess.SubprocessError):
                 pass
             time.sleep(0.4)
         raise RuntimeError("Enabled visible control not found: " + label)
 
-    def tap(self, label):
-        x1, y1, x2, y2 = self.wait(label)
+    def tap(self, label, scroll=False):
+        x1, y1, x2, y2 = self.wait(label, scroll=scroll)
         self.shell("input", "tap", (x1 + x2) // 2, (y1 + y2) // 2)
 
     def launch(self):
@@ -131,12 +150,12 @@ def suite(device, out, profile):
             device.wait("Internal storage")
             device.capture(out / (size + "-storage"))
             device.tap("Files")
-            device.tap("Download")
-            device.tap("AgentUiFixture")
-            device.wait("report.txt")
+            device.tap("Download", scroll=True)
+            device.tap("AgentUiFixture", scroll=True)
+            device.wait("report.txt", scroll=True)
             device.capture(out / (size + "-files"))
             device.tap("Storage")
-            device.tap("Goal planner")
+            device.tap("Goal planner", scroll=True)
             device.wait("File management goal")
             device.capture(out / (size + "-goals"))
             device.tap("Settings")
@@ -167,6 +186,7 @@ def main():
     cap.add_argument("output", type=Path, help="output basename (PNG/XML)")
     tap = commands.add_parser("tap", help="tap exact visible text or accessibility label")
     tap.add_argument("label")
+    tap.add_argument("--scroll", action="store_true", help="search down the visible scrollable container")
     xy = commands.add_parser("tap-xy", help="tap actual screenshot coordinates")
     xy.add_argument("x", type=int)
     xy.add_argument("y", type=int)
@@ -192,7 +212,7 @@ def main():
     elif args.command == "capture":
         device.capture(args.output)
     elif args.command == "tap":
-        device.tap(args.label)
+        device.tap(args.label, scroll=args.scroll)
     elif args.command == "tap-xy":
         device.shell("input", "tap", args.x, args.y)
     elif args.command == "swipe":
