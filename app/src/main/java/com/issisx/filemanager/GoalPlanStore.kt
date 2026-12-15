@@ -286,7 +286,7 @@ class GoalPlanStore(
     fun saveIntel(entries: Collection<FileIntel>) {
         if (entries.isEmpty()) return
         val db = writableDatabase
-        db.beginTransaction()
+        db.beginTransactionNonExclusive()
         try {
             for (e in entries) {
                 // Remove stale intelligence for older versions of the same path before storing current version.
@@ -328,6 +328,7 @@ class GoalPlanStore(
         val result = HashMap<String, FileIntel>()
         val db = readableDatabase
         expected.keys.chunked(200).forEach { batch ->
+            if (Thread.currentThread().isInterrupted) throw InterruptedException("Cancelled")
             val placeholders = batch.joinToString(",") { "?" }
             db.rawQuery(
                 """
@@ -408,7 +409,7 @@ class GoalPlanStore(
 
     fun recordFileMutation(change: FileActions.Change) {
         val db = writableDatabase
-        db.beginTransaction()
+        db.beginTransactionNonExclusive()
         try {
             val src = change.source
             val dst = change.destination
@@ -419,6 +420,41 @@ class GoalPlanStore(
                     "UPDATE OR REPLACE file_intel SET path=?, bytes=?, modified=?, updated_at=? WHERE path=? AND bytes=? AND modified=?",
                     arrayOf<Any>(dst.path, dst.bytes, dst.modified, System.currentTimeMillis(), src.path, src.bytes, src.modified)
                 )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun recordFolderMutation(sourceFolder: String, destinationFolder: String?) {
+        if (sourceFolder.isEmpty()) return
+        val db = writableDatabase
+        val srcPrefix = "$sourceFolder/"
+        db.beginTransactionNonExclusive()
+        try {
+            if (destinationFolder == null) {
+                db.delete("file_intel", "path>=? AND path<?", arrayOf(srcPrefix, sourceFolder + "0"))
+            } else {
+                val dstPrefix = "$destinationFolder/"
+                val now = System.currentTimeMillis()
+                val updates = ArrayList<Triple<String, Long, Long>>()
+                db.rawQuery(
+                    "SELECT path,bytes,modified FROM file_intel WHERE path>=? AND path<?",
+                    arrayOf(srcPrefix, sourceFolder + "0")
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        val p = c.getString(0)
+                        if (p.startsWith(srcPrefix)) updates.add(Triple(p, c.getLong(1), c.getLong(2)))
+                    }
+                }
+                for ((oldPath, b, m) in updates) {
+                    val newPath = dstPrefix + oldPath.substring(srcPrefix.length)
+                    db.execSQL(
+                        "UPDATE OR REPLACE file_intel SET path=?, updated_at=? WHERE path=? AND bytes=? AND modified=?",
+                        arrayOf<Any>(newPath, now, oldPath, b, m)
+                    )
+                }
             }
             db.setTransactionSuccessful()
         } finally {

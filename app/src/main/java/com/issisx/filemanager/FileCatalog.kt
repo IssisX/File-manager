@@ -271,6 +271,41 @@ class FileCatalog(context:Context,private val databaseName:String="file_catalog.
             }
         }
     }
+    /** Record a deleted folder subtree immediately and schedule parent reconciliation. */
+    fun recordFolderDeleted(relPath:String) {
+        if(!safe(relPath))return
+        write {db->
+            removeSubtree(db,relPath)
+            val p=parent(relPath)
+            db.execSQL("INSERT OR IGNORE INTO dirs(path,parent,pending,priority) VALUES(?,?,1,2)",arrayOf<Any>(p,parent(p)))
+            db.execSQL("UPDATE dirs SET pending=1,priority=max(priority,2),revision=revision+1 WHERE path=?",arrayOf<Any>(p))
+        }
+    }
+    /** Record a moved or renamed folder subtree immediately so folder totals and search update without delay. */
+    fun recordFolderMoved(sourcePath:String,destinationPath:String) {
+        if(!safe(sourcePath)||!safe(destinationPath))return
+        write {db->
+            val srcPrefix="$sourcePath/"
+            val dstPrefix="$destinationPath/"
+            val movedFiles=ArrayList<Recovery.Item>()
+            db.rawQuery("SELECT path,bytes,modified FROM files WHERE path>=? AND path<?",arrayOf(srcPrefix,sourcePath+"0")).use { c->
+                while(c.moveToNext()) {
+                    val oldPath=c.getString(0)
+                    if(oldPath.startsWith(srcPrefix)) {
+                        val newPath=dstPrefix+oldPath.substring(srcPrefix.length)
+                        movedFiles.add(item(newPath,c.getLong(1),c.getLong(2)))
+                    }
+                }
+            }
+            removeSubtree(db,sourcePath)
+            movedFiles.forEach { put(db,it,true) }
+            val parents=listOf(parent(sourcePath),parent(destinationPath),destinationPath).distinct()
+            parents.forEach { p->
+                db.execSQL("INSERT OR IGNORE INTO dirs(path,parent,pending,priority) VALUES(?,?,1,2)",arrayOf<Any>(p,parent(p)))
+                db.execSQL("UPDATE dirs SET pending=1,priority=max(priority,2),revision=revision+1 WHERE path=?",arrayOf<Any>(p))
+            }
+        }
+    }
     fun largest(limit:Int):List<Recovery.Item> {
         active()
         return readableDatabase.rawQuery("SELECT path,bytes,modified FROM files ORDER BY bytes DESC,path LIMIT ?",arrayOf(limit.toString())).use { c->
@@ -281,9 +316,25 @@ class FileCatalog(context:Context,private val databaseName:String="file_catalog.
         active()
         val start=System.nanoTime()
         val items=ArrayList<Recovery.Item>()
-        readableDatabase.rawQuery("SELECT path,bytes,modified FROM files",null).use{c->
-            while(c.moveToNext()){if(Thread.currentThread().isInterrupted)throw InterruptedException()
-                val p=c.getString(0);if(scope.includes(p))items.add(item(p,c.getLong(1),c.getLong(2)))}
+        val args=ArrayList<String>(2)
+        val sql=buildString {
+            append("SELECT path,bytes,modified FROM files")
+            if(!scope.recursive) {
+                append(" WHERE parent=?")
+                args.add(scope.folder)
+            } else if(scope.folder.isNotEmpty()) {
+                append(" WHERE path>=? AND path<?")
+                args.add(scope.folder+"/")
+                args.add(scope.folder+"0")
+            }
+        }
+        readableDatabase.rawQuery(sql,args.toTypedArray()).use{c->
+            var visited=0L
+            while(c.moveToNext()){
+                if(visited++%256L==0L&&Thread.currentThread().isInterrupted)throw InterruptedException()
+                val p=c.getString(0)
+                if(scope.includes(p))items.add(item(p,c.getLong(1),c.getLong(2)))
+            }
         }
         return Recovery.Snapshot(base,items,summary().skipped,(System.nanoTime()-start)/1_000_000)
     }

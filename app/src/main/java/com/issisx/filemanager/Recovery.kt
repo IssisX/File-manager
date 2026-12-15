@@ -81,13 +81,15 @@ object Recovery {
         progress(visited,skipped)
         return visited to skipped
     }
-    fun scan(root:File,progress:(String)->Unit={}):Snapshot {
+    fun scan(root:File,progress:(String)->Unit={}):Snapshot = scan(root,"",progress)
+    fun scan(root:File,startPath:String,progress:(String)->Unit={}):Snapshot {
         val start=System.nanoTime()
         val canonical=root.canonicalFile
         val items=mutableListOf<Item>()
         val directories=mutableListOf<String>()
-        val (_,skipped)=walk(canonical,onDirectory={directories.add(it)},onFile={items.add(it)},
-            progress={count,_->progress("Storage analysis · "+count+" files")})
+        val label=if(startPath.isEmpty()) "Storage analysis" else "Scanning /$startPath"
+        val (_,skipped)=walk(canonical,startPath=startPath,onDirectory={directories.add(it)},onFile={items.add(it)},
+            progress={count,_->progress("$label · "+count+" files")})
         return Snapshot(canonical,items,skipped,(System.nanoTime()-start)/1_000_000,directories)
     }
     data class SearchScope(val folder:String="",val recursive:Boolean=true) {

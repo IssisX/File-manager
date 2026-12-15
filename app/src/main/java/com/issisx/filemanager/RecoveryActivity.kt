@@ -43,11 +43,37 @@ import java.util.Locale
 import java.util.concurrent.Executors
 
 class RecoveryActivity : Activity() {
-    private val worker = Executors.newSingleThreadExecutor()
+    private enum class TaskLane { INDEX, ANALYSIS, MUTATION }
+
+    private class LaneState {
+        var busy: Boolean = false
+        @Volatile var thread: Thread? = null
+        var message: String = ""
+        var ai: Boolean = false
+    }
+
+    private val indexWorker = Executors.newSingleThreadExecutor()
+    private val analysisWorker = Executors.newSingleThreadExecutor()
+    private val mutationWorker = Executors.newSingleThreadExecutor()
     private val browseWorker = Executors.newSingleThreadExecutor()
     private val searchWorker = Executors.newSingleThreadExecutor()
     private val contentSearchWorker = Executors.newSingleThreadExecutor()
     private val censusWorker = Executors.newSingleThreadExecutor()
+
+    private val lanes = mapOf(
+        TaskLane.INDEX to LaneState(),
+        TaskLane.ANALYSIS to LaneState(),
+        TaskLane.MUTATION to LaneState()
+    )
+
+    private fun laneState(lane: TaskLane): LaneState = lanes.getValue(lane)
+    private fun laneBusy(lane: TaskLane): Boolean = laneState(lane).busy
+    private fun anyLaneBusy(): Boolean = lanes.values.any { it.busy }
+    private fun laneExecutor(lane: TaskLane) = when (lane) {
+        TaskLane.INDEX -> indexWorker
+        TaskLane.ANALYSIS -> analysisWorker
+        TaskLane.MUTATION -> mutationWorker
+    }
 
     private var contentSearchJob: java.util.concurrent.Future<*>? = null
     private var browseJob: java.util.concurrent.Future<*>? = null
@@ -64,6 +90,7 @@ class RecoveryActivity : Activity() {
     private var copiesScanning = false
     private var cleanupAnalyzing = false
     internal var automaticIndexDownloadModelForTest = true
+    internal var beforeGoalLocalPlanHookForTest: (() -> Unit)? = null
 
     private var queryGeneration = 0L
     private var browseGeneration = 0L
@@ -83,6 +110,7 @@ class RecoveryActivity : Activity() {
     private lateinit var files: FileCatalog
     private lateinit var index: Index
     private lateinit var searchIndex: Index
+    private lateinit var analysisIndex: Index
     private lateinit var keys: ApiKeyStore
     private lateinit var offloadJournal: OffloadJournal
     private lateinit var goalStore: GoalPlanStore
@@ -176,11 +204,15 @@ class RecoveryActivity : Activity() {
 
     private var receipts = emptyList<OffloadJournal.Entry>()
     private val tabs = linkedMapOf<String, Button>()
-    private var busy = false
     private val taskGatedPages = setOf("Goals", "Copies", "Cleanup", "Index", "Home")
-    @Volatile private var running: Thread? = null
     @Volatile private var page = "Home"
-    internal fun isBusyForTest(): Boolean = busy
+    internal fun isBusyForTest(): Boolean = anyLaneBusy()
+    internal fun isLaneBusyForTest(laneName: String): Boolean = when (laneName.uppercase(Locale.ROOT)) {
+        "INDEX" -> laneBusy(TaskLane.INDEX)
+        "ANALYSIS" -> laneBusy(TaskLane.ANALYSIS)
+        "MUTATION" -> laneBusy(TaskLane.MUTATION)
+        else -> anyLaneBusy()
+    }
     internal fun currentPageForTest(): String = page
     @Volatile private var folder = ""
     private var sizeSort = false
@@ -202,6 +234,13 @@ class RecoveryActivity : Activity() {
     private var duplicates: Recovery.DuplicateScan? = null
     private var indexStats: Index.Stats? = null
     private val selected = linkedMapOf<String, Recovery.Item>()
+    private val selectedFolders = linkedSetOf<String>()
+
+    private fun hasSelection(): Boolean = selected.isNotEmpty() || selectedFolders.isNotEmpty()
+    private fun clearSelection() {
+        selected.clear()
+        selectedFolders.clear()
+    }
 
     private var pendingListFirst = -1
     private var pendingListOffset = 0
@@ -237,6 +276,7 @@ class RecoveryActivity : Activity() {
         CrashReport.install(applicationContext)
         index = Index(applicationContext)
         searchIndex = Index(applicationContext)
+        analysisIndex = Index(applicationContext)
         keys = ApiKeyStore(this)
         files = FileCatalog.get(applicationContext)
         offloadJournal = OffloadJournal(applicationContext)
@@ -452,7 +492,7 @@ class RecoveryActivity : Activity() {
         }
         selectionBar.addView(selectionLabel, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(6) })
         selectionBar.addView(
-            UiKit.button(this, "×", primary = false) { selected.clear(); render(false) }.apply {
+            UiKit.button(this, "×", primary = false) { clearSelection(); render(false) }.apply {
                 contentDescription = "Clear selection"
                 textSize = 18f
                 setPadding(0, 0, 0, 0)
@@ -460,8 +500,8 @@ class RecoveryActivity : Activity() {
             LinearLayout.LayoutParams(dp(48), dp(48))
         )
         selectionBar.addView(
-            UiKit.button(this, "Upload", primary = true) { startOffload(selected.values.toList()) }.apply {
-                contentDescription = "Upload selected files to Google Drive"
+            UiKit.button(this, "Upload", primary = true) { startOffloadSelection() }.apply {
+                contentDescription = "Upload selected items to Google Drive"
             },
             LinearLayout.LayoutParams(-2, dp(48)).apply { marginStart = dp(6) }
         )
@@ -623,7 +663,7 @@ class RecoveryActivity : Activity() {
 
     private fun saveSelection() {
         try {
-            if (selected.isEmpty()) {
+            if (!hasSelection()) {
                 selectionFile().delete()
                 return
             }
@@ -635,6 +675,8 @@ class RecoveryActivity : Activity() {
                     out.writeLong(item.bytes)
                     out.writeLong(item.modified)
                 }
+                out.writeInt(selectedFolders.size)
+                selectedFolders.forEach { rel -> out.writeUTF(rel) }
             }
             if (!tmp.renameTo(selectionFile())) tmp.delete()
         } catch (_: Exception) {
@@ -653,9 +695,18 @@ class RecoveryActivity : Activity() {
                     val modified = input.readLong()
                     selected[path] = Recovery.Item(File(storageRoot(), path), path, size, modified)
                 }
+                try {
+                    val folderCount = input.readInt()
+                    repeat(folderCount) {
+                        val rel = input.readUTF().trim('/')
+                        if (rel.isNotEmpty()) selectedFolders.add(rel)
+                    }
+                } catch (_: java.io.EOFException) {
+                    // Legacy selection-state.bin without folder entries.
+                }
             }
         } catch (_: Exception) {
-            selected.clear()
+            clearSelection()
         }
     }
 
@@ -790,6 +841,15 @@ class RecoveryActivity : Activity() {
         contentSearching = false
     }
 
+    private fun prioritizedActiveLane(): TaskLane? {
+        val order = when (page) {
+            "Index" -> listOf(TaskLane.INDEX, TaskLane.MUTATION, TaskLane.ANALYSIS)
+            "Goals", "Copies", "Cleanup", "Groups" -> listOf(TaskLane.ANALYSIS, TaskLane.MUTATION, TaskLane.INDEX)
+            else -> listOf(TaskLane.MUTATION, TaskLane.ANALYSIS, TaskLane.INDEX)
+        }
+        return order.firstOrNull { laneBusy(it) }
+    }
+
     private fun stopAll() {
         cancelAutomaticIndex()
         browseGeneration++
@@ -798,7 +858,7 @@ class RecoveryActivity : Activity() {
         browseJob?.cancel(true)
         censusJob?.cancel(true)
         activeDriveClient?.cancel()
-        running?.interrupt()
+        lanes.values.forEach { it.thread?.interrupt() }
         searching = false
         analyzing = false
         analysisMessage = ""
@@ -806,12 +866,13 @@ class RecoveryActivity : Activity() {
     }
 
     private fun stopWork() {
+        val activeLane = prioritizedActiveLane()
         when {
-            DriveTransferService.isRunning() -> DriveTransferService.requestPause()
-            busy -> {
-                activeDriveClient?.cancel()
-                running?.interrupt()
+            activeLane != null -> {
+                if (activeLane == TaskLane.MUTATION) activeDriveClient?.cancel()
+                laneState(activeLane).thread?.interrupt()
             }
+            DriveTransferService.isRunning() -> DriveTransferService.requestPause()
             searching || contentSearching -> {
                 cancelSearch()
                 searchDetail = "Search stopped · ${localHits.size} matches kept"
@@ -838,15 +899,18 @@ class RecoveryActivity : Activity() {
     private fun refreshWork() {
         if (!::statusStrip.isInitialized) return
         val driveRunning = DriveTransferService.isRunning()
-        val hasStoppable = busy || searching || contentSearching || analyzing || automaticIndexJob != null
+        val activeLane = prioritizedActiveLane()
+        val activeState = activeLane?.let(::laneState)
+        val hasStoppable = activeState != null || searching || contentSearching || analyzing || automaticIndexJob != null
         cancel.visibility = if (hasStoppable) View.VISIBLE else View.GONE
         cancel.text = when {
-            busy -> "Stop"
+            activeState != null -> "Stop"
             searching || contentSearching -> "Stop"
             else -> "Pause"
         }
         val line = when {
-            busy && statusMessage.isNotBlank() -> statusMessage
+            activeState != null && activeState.message.isNotBlank() -> activeState.message
+            activeState != null -> "Working…"
             searching || contentSearching -> searchDetail.ifBlank { "Searching…" }
             analyzing && analysisMessage.isNotBlank() -> analysisMessage
             !driveRunning && automaticIndexJob != null -> automaticIndexProgress.ifBlank { "Preparing content indexing…" }
@@ -857,7 +921,7 @@ class RecoveryActivity : Activity() {
         status.setTextColor(if (hasStoppable) UiKit.INK else UiKit.MUTED)
         status.setTypeface(null, if (hasStoppable) Typeface.BOLD else Typeface.NORMAL)
         statusSpinner.visibility = if (hasStoppable) View.VISIBLE else View.GONE
-        val showAi = statusUsesAi || (page == "Groups" && openedGroup?.ai == true)
+        val showAi = (activeState?.ai == true) || (activeState == null && statusUsesAi) || (page == "Groups" && openedGroup?.ai == true)
         statusIcon.visibility = if (showAi && line.isNotBlank()) View.VISIBLE else View.GONE
         val stripVis = if (line.isNotBlank() || hasStoppable) View.VISIBLE else View.GONE
         statusStrip.visibility = stripVis
@@ -908,12 +972,36 @@ class RecoveryActivity : Activity() {
         liveDriveBanner.bind(driveTransferState, visibleOnCurrentPage = page != "Drive")
     }
 
+    private fun knownFolderBytes(relPath: String): Long? =
+        browseFolders[relPath]?.bytes ?: homeFolders.firstOrNull { it.path == relPath }?.bytes
+
     private fun updateSelectionBar() {
-        val vis = if (selected.isEmpty()) View.GONE else View.VISIBLE
+        val vis = if (!hasSelection()) View.GONE else View.VISIBLE
         selectionBar.visibility = vis
         selectionDivider.visibility = vis
-        if (selected.isNotEmpty()) {
-            selectionLabel.text = "${selected.size} selected · ${bytes(selected.values.sumOf { it.bytes })}"
+        if (!hasSelection()) return
+        val fileBytes = selected.values.sumOf { it.bytes }
+        if (selectedFolders.isEmpty()) {
+            selectionLabel.text = "${selected.size} selected · ${bytes(fileBytes)}"
+            return
+        }
+        var folderBytes = 0L
+        var allFoldersKnown = true
+        for (rel in selectedFolders) {
+            val kb = knownFolderBytes(rel)
+            if (kb == null) allFoldersKnown = false else folderBytes += kb
+        }
+        selectionLabel.text = buildString {
+            append(UiKit.plural(selectedFolders.size, "folder"))
+            if (selected.isEmpty()) {
+                append(" selected")
+                if (allFoldersKnown && folderBytes > 0L) append(" · ").append(bytes(folderBytes))
+            } else {
+                append(", ").append(UiKit.plural(selected.size, "file"))
+                val total = folderBytes + fileBytes
+                if (allFoldersKnown && total > 0L) append(" · ").append(bytes(total))
+                else if (fileBytes > 0L) append(" · ").append(bytes(fileBytes)).append("+")
+            }
         }
     }
 
@@ -1155,7 +1243,7 @@ class RecoveryActivity : Activity() {
             "Find identical copies without deleting anything",
             duplicates?.let { "${bytes(it.groups.sumOf { g -> g.potentialBytes })} possible" } ?: ""
         ) {
-            if (!busy) scanCopies() else setStatus("Wait for the current task to finish first")
+            if (!laneBusy(TaskLane.ANALYSIS)) scanCopies() else setStatus("Wait for the current analysis task to finish first")
         }
         recoveryRow(
             recovery,
@@ -1280,6 +1368,7 @@ class RecoveryActivity : Activity() {
     private class FolderRowHolder(
         val outer: LinearLayout,
         val row: LinearLayout,
+        val checkbox: CheckBox,
         val nameLabel: TextView,
         val countLabel: TextView,
         val sizeLabel: TextView,
@@ -1315,8 +1404,12 @@ class RecoveryActivity : Activity() {
         val row = UiKit.horizontal(this).apply {
             gravity = Gravity.CENTER_VERTICAL
             minimumHeight = dp(52)
-            setPadding(dp(4), dp(6), dp(4), dp(6))
+            setPadding(dp(2), dp(6), dp(4), dp(6))
         }
+        val checkbox = CheckBox(this).apply {
+            buttonTintList = ColorStateList.valueOf(UiKit.ACCENT)
+        }
+        row.addView(checkbox, LinearLayout.LayoutParams(dp(48), dp(48)))
         row.addView(
             UiKit.iconBadge(this, R.drawable.ic_folder_outline, UiKit.FOLDER_TINT, 36),
             LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(12) }
@@ -1348,7 +1441,7 @@ class RecoveryActivity : Activity() {
         })
         val divider = UiKit.divider(this)
         outer.addView(divider, LinearLayout.LayoutParams(-1, dp(1)))
-        val holder = FolderRowHolder(outer, row, nameLabel, countLabel, sizeLabel, meter, divider)
+        val holder = FolderRowHolder(outer, row, checkbox, nameLabel, countLabel, sizeLabel, meter, divider)
         outer.tag = holder
         return holder
     }
@@ -1361,7 +1454,23 @@ class RecoveryActivity : Activity() {
         showDivider: Boolean
     ) {
         val total = if (isHome) homeFolders.firstOrNull { it.path == path } else browseFolders[path]
-        holder.row.background = UiKit.rippleRound(this, if (isHome) UiKit.SURFACE else UiKit.BG, 8)
+        val isChosen = !isHome && path in selectedFolders
+        holder.row.background = UiKit.rippleRound(this, if (isHome) UiKit.SURFACE else if (isChosen) UiKit.RAISED else UiKit.BG, 8)
+        holder.checkbox.setOnCheckedChangeListener(null)
+        if (isHome) {
+            holder.checkbox.visibility = View.GONE
+            holder.checkbox.isChecked = false
+            holder.checkbox.contentDescription = null
+        } else {
+            holder.checkbox.visibility = View.VISIBLE
+            holder.checkbox.isChecked = isChosen
+            holder.checkbox.contentDescription = "Select folder " + path.substringAfterLast('/')
+            holder.checkbox.setOnCheckedChangeListener { _, checked ->
+                if (checked) selectedFolders.add(path) else selectedFolders.remove(path)
+                holder.row.background = UiKit.rippleRound(this, if (checked) UiKit.RAISED else UiKit.BG, 8)
+                updateSelectionBar()
+            }
+        }
         holder.nameLabel.text = path.substringAfterLast('/')
         holder.countLabel.text = when {
             total != null -> UiKit.plural(total.count, "file")
@@ -1383,12 +1492,24 @@ class RecoveryActivity : Activity() {
         }
         holder.divider.visibility = if (showDivider) View.VISIBLE else View.GONE
         holder.row.setOnClickListener {
-            folder = path
-            page = "Files"
-            openedGroup = null
-            groupParent = null
-            limit = 80
-            render()
+            if (!isHome && hasSelection()) {
+                holder.checkbox.isChecked = !holder.checkbox.isChecked
+            } else {
+                folder = path
+                page = "Files"
+                openedGroup = null
+                groupParent = null
+                limit = 80
+                render()
+            }
+        }
+        if (!isHome) {
+            holder.row.setOnLongClickListener {
+                holder.checkbox.isChecked = !holder.checkbox.isChecked
+                true
+            }
+        } else {
+            holder.row.setOnLongClickListener(null)
         }
     }
 
@@ -1467,7 +1588,7 @@ class RecoveryActivity : Activity() {
         }
         holder.sizeLabel.text = bytes(item.bytes)
         holder.row.setOnClickListener {
-            if (selected.isNotEmpty()) holder.checkbox.isChecked = !holder.checkbox.isChecked else open(item)
+            if (hasSelection()) holder.checkbox.isChecked = !holder.checkbox.isChecked else open(item)
         }
         holder.row.isClickable = true
         holder.row.setOnLongClickListener {
@@ -1540,24 +1661,22 @@ class RecoveryActivity : Activity() {
         val path = if (entry is ListEntry.Folder) entry.path else requireNotNull(item).path
         val folderEntry = entry is ListEntry.Folder
         val total = if (folderEntry) browseFolders[path] else null
-        val chosen = item != null && selected.containsKey(path)
+        val chosen = if (folderEntry) path in selectedFolders else (item != null && selected.containsKey(path))
 
         holder.tile.background = UiKit.rippleRound(this, if (chosen) UiKit.RAISED else UiKit.SURFACE, 10, if (chosen) UiKit.ACCENT else UiKit.LINE)
         holder.typeLabel.text = if (folderEntry) "FOLDER" else item!!.file.extension.uppercase(Locale.ROOT).take(10).ifEmpty { "FILE" }
         holder.checkbox.setOnCheckedChangeListener(null)
-        if (item == null) {
-            holder.checkbox.visibility = View.GONE
-            holder.checkbox.isChecked = false
-            holder.checkbox.contentDescription = null
-        } else {
-            holder.checkbox.visibility = View.VISIBLE
-            holder.checkbox.isChecked = chosen
-            holder.checkbox.contentDescription = "Select " + item.file.name
-            holder.checkbox.setOnCheckedChangeListener { _, checked ->
+        holder.checkbox.visibility = View.VISIBLE
+        holder.checkbox.isChecked = chosen
+        holder.checkbox.contentDescription = if (folderEntry) "Select folder " + path.substringAfterLast('/') else "Select " + item!!.file.name
+        holder.checkbox.setOnCheckedChangeListener { _, checked ->
+            if (folderEntry) {
+                if (checked) selectedFolders.add(path) else selectedFolders.remove(path)
+            } else if (item != null) {
                 if (checked) selected[path] = item else selected.remove(path)
-                holder.tile.background = UiKit.rippleRound(this, if (checked) UiKit.RAISED else UiKit.SURFACE, 10, if (checked) UiKit.ACCENT else UiKit.LINE)
-                updateSelectionBar()
             }
+            holder.tile.background = UiKit.rippleRound(this, if (checked) UiKit.RAISED else UiKit.SURFACE, 10, if (checked) UiKit.ACCENT else UiKit.LINE)
+            updateSelectionBar()
         }
         holder.iconView.setImageResource(if (folderEntry) R.drawable.ic_folder_outline else R.drawable.ic_file_outline)
         holder.iconView.imageTintList = ColorStateList.valueOf(if (folderEntry) UiKit.FOLDER_TINT else UiKit.FILE_TINT)
@@ -1575,26 +1694,22 @@ class RecoveryActivity : Activity() {
             holder.matchLabel.visibility = View.GONE
         }
         holder.tile.setOnClickListener {
-            if (folderEntry) {
+            if (hasSelection()) {
+                holder.checkbox.isChecked = !holder.checkbox.isChecked
+            } else if (folderEntry) {
                 folder = path
                 page = "Files"
                 openedGroup = null
                 groupParent = null
                 limit = 80
                 render()
-            } else if (selected.isNotEmpty()) {
-                holder.checkbox.isChecked = !holder.checkbox.isChecked
             } else {
                 open(item!!)
             }
         }
-        if (item != null) {
-            holder.tile.setOnLongClickListener {
-                holder.checkbox.isChecked = !holder.checkbox.isChecked
-                true
-            }
-        } else {
-            holder.tile.setOnLongClickListener(null)
+        holder.tile.setOnLongClickListener {
+            holder.checkbox.isChecked = !holder.checkbox.isChecked
+            true
         }
     }
 
@@ -1884,12 +1999,15 @@ class RecoveryActivity : Activity() {
 
     private fun orderedHits() = localHits
 
-    private fun visibleHits(): List<Match> {
+    private fun visibleEntries(): List<ListEntry> {
         val active = activeFileView()
         val start = active.firstVisiblePosition.coerceAtLeast(0)
         val end = (active.lastVisiblePosition + 1).coerceAtMost(publishedEntries.size)
-        return if (start < end) publishedEntries.subList(start, end).mapNotNull { (it as? ListEntry.Entry)?.match } else emptyList()
+        return if (start < end) publishedEntries.subList(start, end) else emptyList()
     }
+
+    private fun visibleHits(): List<Match> =
+        visibleEntries().mapNotNull { (it as? ListEntry.Entry)?.match }
 
     // Inline choices avoid modal dialogs and keep tools/check_sort_ui.py selectors intact.
     private fun selectSort(next: Recovery.SortOrder) {
@@ -2086,7 +2204,7 @@ class RecoveryActivity : Activity() {
             this,
             if (copiesScanning) "Scanning duplicates…" else "Scan for duplicates",
             primary = duplicates == null && !copiesScanning,
-            enabled = !copiesScanning && !busy
+            enabled = !copiesScanning && !laneBusy(TaskLane.ANALYSIS)
         ) { scanCopies() }
         content.addView(scanBtn, LinearLayout.LayoutParams(-1, dp(48)).apply { bottomMargin = dp(8) })
         val result = duplicates
@@ -2248,15 +2366,15 @@ class RecoveryActivity : Activity() {
         refreshWork()
     }
 
-    /** Run only while the app is usable and idle; interactive tasks preempt the same serial index worker. */
+    /** Run only while the app is usable and idle; interactive index work preempts the index worker without blocking file actions or goal planning. */
     private fun scheduleAutomaticIndex() {
         if (!automaticIndexNeeded || automaticIndexPaused || automaticIndexJob != null ||
-            analyzing || busy || !inForeground || !granted() || isFinishing || isDestroyed ||
+            analyzing || anyLaneBusy() || !inForeground || !granted() || isFinishing || isDestroyed ||
             DriveTransferService.isRunning()) return
         val generation = ++automaticIndexGeneration
         val prepareModel = !automaticIndexModelAttempted && automaticIndexDownloadModelForTest
         automaticIndexProgress = "Preparing content indexing…"
-        automaticIndexJob = worker.submit {
+        automaticIndexJob = indexWorker.submit {
             var lastProgress = 0L
             try {
                 val snapshot = files.snapshot()
@@ -2340,9 +2458,9 @@ class RecoveryActivity : Activity() {
     }
 
     private fun indexBatch(scopeFolder: String? = null) {
-        if (busy || !allowed()) return
+        if (laneBusy(TaskLane.INDEX) || !allowed()) return
         val suffix = if (scopeFolder.isNullOrEmpty()) "" else " (/$scopeFolder)"
-        runTaskWithNext("Indexing file contents$suffix…") {
+        runLaneTaskWithNext(TaskLane.INDEX, "Indexing file contents$suffix…") { progress ->
             val full = files.snapshot()
             require(full.items.isNotEmpty()) { "Wait for folder scan to finish first" }
             val targetSnapshot = if (scopeFolder.isNullOrEmpty()) full else {
@@ -2351,10 +2469,19 @@ class RecoveryActivity : Activity() {
                 require(subset.isNotEmpty()) { "No scanned files in /$scopeFolder yet" }
                 full.copy(items = subset)
             }
-            val report = index.scanShared(targetSnapshot, { ui { setStatus("Building smart search index…", ai = true) } }) { update(it) }
+            val report = index.scanShared(targetSnapshot, {
+                ui {
+                    val st = laneState(TaskLane.INDEX)
+                    if (st.busy) {
+                        st.ai = true
+                        st.message = "Building smart search index…"
+                        refreshWork()
+                    }
+                }
+            }) { progress(it) }
             val stats = index.sharedStats(full)
             val ov = StorageToolkit.readSharedIndexOverview(index, storageRoot())
-            return@runTaskWithNext {
+            return@runLaneTaskWithNext {
                 indexStats = stats
                 indexOverview = ov
                 indexOverviewError = null
@@ -2365,13 +2492,14 @@ class RecoveryActivity : Activity() {
     }
 
     private fun indexPage() {
+        val indexBusy = laneBusy(TaskLane.INDEX)
         IndexUi.renderIndexPage(
             activity = this,
             parent = content,
             overview = indexOverview,
             overviewLoading = indexOverviewLoading,
             overviewError = indexOverviewError,
-            busy = busy,
+            busy = indexBusy,
             latestReport = safIndexReport,
             showIssues = showIndexIssues,
             safTreeUri = safTreeUri,
@@ -2390,10 +2518,10 @@ class RecoveryActivity : Activity() {
                 )
             },
             onIndexExternalFolder = { tree, fullRescan ->
-                if (!busy) {
-                    runTaskWithNext(if (fullRescan) "Rescanning external folder…" else "Indexing external folder…") {
-                        val rep = index.scan(tree, fullRescan) { update(it) }
-                        return@runTaskWithNext {
+                if (!laneBusy(TaskLane.INDEX)) {
+                    runLaneTaskWithNext(TaskLane.INDEX, if (fullRescan) "Rescanning external folder…" else "Indexing external folder…") { progress ->
+                        val rep = index.scan(tree, fullRescan) { progress(it) }
+                        return@runLaneTaskWithNext {
                             safIndexReport = rep
                             setStatus("External folder indexed")
                         }
@@ -2401,11 +2529,11 @@ class RecoveryActivity : Activity() {
                 }
             },
             onSearchExternalFolder = { tree ->
-                if (!busy) {
+                if (!laneBusy(TaskLane.INDEX)) {
                     IndexUi.showExternalSearchDialog(this, query.text.toString().trim()) { term, semantic ->
-                        runTaskWithNext("Searching attached folder…") {
+                        runLaneTaskWithNext(TaskLane.INDEX, "Searching attached folder…") { _ ->
                             val hits = index.search(tree, term, semantic)
-                            return@runTaskWithNext {
+                            return@runLaneTaskWithNext {
                                 if (safTreeUri == tree) {
                                     safHits = hits
                                     safSearchPerformed = true
@@ -2416,14 +2544,14 @@ class RecoveryActivity : Activity() {
                 }
             },
             onCompareExternalModes = { tree ->
-                if (!busy) {
+                if (!laneBusy(TaskLane.INDEX)) {
                     IndexUi.showCompareModesDialog(this, query.text.toString().trim()) { qText, pText ->
-                        runTaskWithNext("Comparing search modes…", ai = true) {
+                        runLaneTaskWithNext(TaskLane.INDEX, "Comparing search modes…", ai = true) { _ ->
                             val trials = index.compare(tree, qText, pText)
                             val summary = trials.joinToString("\n") { t ->
                                 "${t.mode}: ${t.millis} ms · " + (t.rank?.let { "rank #$it" } ?: "not in top 20")
                             }
-                            return@runTaskWithNext {
+                            return@runLaneTaskWithNext {
                                 safIndexReport = "Comparison for '$qText' → $pText\n$summary"
                             }
                         }
@@ -2437,17 +2565,17 @@ class RecoveryActivity : Activity() {
     }
 
     private fun scanCopies() {
-        if (busy || !allowed()) return
+        if (laneBusy(TaskLane.ANALYSIS) || !allowed()) return
         page = "Copies"
         limit = 80
         duplicates = null
         copiesScanning = true
         render()
-        runTask("Scanning for duplicate files…") {
+        runLaneTask(TaskLane.ANALYSIS, "Scanning for duplicate files…") { progress ->
             try {
                 val s = files.snapshot()
                 require(s.items.isNotEmpty()) { "Wait for folder scan to finish first" }
-                val result = Recovery.duplicates(s) { update(it) }
+                val result = Recovery.duplicates(s) { progress(it) }
                 check(granted())
                 ui {
                     duplicates = result
@@ -2594,7 +2722,7 @@ class RecoveryActivity : Activity() {
     }
 
     private fun group(folderScope: Boolean = false) {
-        if (busy) return
+        if (laneBusy(TaskLane.ANALYSIS)) return
         if (!allowed()) return
         if (!keys.configured()) {
             preferences()
@@ -2608,7 +2736,7 @@ class RecoveryActivity : Activity() {
             find()
             return
         }
-        runTask("Preparing files for AI grouping…") {
+        runLaneTask(TaskLane.ANALYSIS, "Preparing files for AI grouping…") { progress ->
             val scoped = if (explicit.isEmpty() && folderScope) {
                 files.search("*", Recovery.SearchScope(targetFolder, true), Recovery.SortOrder.SIZE_DESC, 80)
             } else null
@@ -2627,8 +2755,8 @@ class RecoveryActivity : Activity() {
             require(items.isNotEmpty()) { "Select files or search first" }
             val modelCandidates = items.mapIndexed { i, item ->
                 if (Thread.currentThread().isInterrupted) throw InterruptedException()
-                update("Preparing file ${i + 1} of ${items.size}…")
-                val excerpt = try { index.localExcerpt(item.file) } catch (e: InterruptedException) { throw e } catch (_: Exception) { "" }
+                progress("Preparing file ${i + 1} of ${items.size}…")
+                val excerpt = try { analysisIndex.localExcerpt(item.file) } catch (e: InterruptedException) { throw e } catch (_: Exception) { "" }
                 check(Recovery.unchanged(item)) { "A file changed; refresh and try again" }
                 Haiku.Candidate(item.path, excerpt, item.bytes, item.modified)
             }
@@ -2650,7 +2778,7 @@ class RecoveryActivity : Activity() {
             details = plan.payload,
             positiveLabel = "Run ${plan.model.shortName}",
             onPositive = {
-                runTask("Organizing with ${plan.model.shortName}…", ai = true) {
+                runLaneTask(TaskLane.ANALYSIS, "Organizing with ${plan.model.shortName}…", ai = true) { _ ->
                     check(granted() && items.all(Recovery::unchanged)) { "Files changed; refresh and try again" }
                     val key = keys.read() ?: error("Add your Anthropic API key in Settings")
                     val response = Haiku.execute(plan, key, haikuTransportForTest ?: Haiku.HttpsTransport)
@@ -2700,7 +2828,7 @@ class RecoveryActivity : Activity() {
             selectedModel = keys.selectedModel(),
             apiKeyConfigured = keys.configured(),
             intelCount = goalIntelCount,
-            busy = busy,
+            busy = laneBusy(TaskLane.ANALYSIS) || laneBusy(TaskLane.MUTATION),
             callbacks = GoalPlanUi.Callbacks(
                 onDraftGoalChanged = { draftGoalText = it },
                 onScopeChanged = {
@@ -2765,25 +2893,31 @@ class RecoveryActivity : Activity() {
     }
 
     private fun buildLocalGoalPlan(goalText: String, scopeFolder: String) {
-        if (busy || !allowed()) return
-        runTaskWithNext("Building local plan ($0)…") {
+        if (laneBusy(TaskLane.ANALYSIS) || !allowed()) return
+        runLaneTaskWithNext(TaskLane.ANALYSIS, "Building local plan ($0)…") { progress ->
+            beforeGoalLocalPlanHookForTest?.invoke()
+            if (Thread.currentThread().isInterrupted) throw InterruptedException()
             val rootDir = storageRoot()
             val scope = Recovery.SearchScope(scopeFolder, recursive = true)
+            val pendingDirs = files.pending(scope)
             var snap = files.snapshot(scope)
-            if (snap.items.isEmpty() || files.pending(scope) > 0L) {
-                snap = Recovery.scan(rootDir) { msg -> update(msg) }
+            var effectivePending = pendingDirs
+            if (snap.items.isEmpty()) {
+                snap = Recovery.scan(rootDir, scopeFolder) { msg -> progress(msg) }
+                effectivePending = 0L
             }
             val plan = GoalPlanner.buildLocalPlan(
                 goalText = goalText,
                 scopeFolder = scopeFolder,
                 storageRoot = rootDir,
                 snapshot = snap,
-                index = index,
+                index = analysisIndex,
                 store = goalStore,
                 selectedModel = keys.selectedModel(),
-                progress = { msg -> update(msg) }
+                pendingCatalogDirs = effectivePending,
+                progress = { msg -> progress(msg) }
             )
-            return@runTaskWithNext {
+            return@runLaneTaskWithNext {
                 activeGoalPlanId = plan.id
                 reloadGoalPlans()
                 setStatus("Local plan ready ($0) · ${UiKit.plural(plan.actions.size, "item")} across ${UiKit.plural(plan.distinctDirectories, "folder")}")
@@ -2794,28 +2928,28 @@ class RecoveryActivity : Activity() {
     }
 
     private fun refineGoalPlanWithClaude(planId: String, model: Haiku.ClaudeModel) {
-        if (busy || !allowed()) return
+        if (laneBusy(TaskLane.ANALYSIS) || !allowed()) return
         if (!keys.configured()) {
             preferences()
             return
         }
-        runTaskWithNext("Preparing Claude batch…") {
+        runLaneTaskWithNext(TaskLane.ANALYSIS, "Preparing Claude batch…") { progress ->
             val rootDir = storageRoot()
             val plan = goalStore.getPlan(planId) ?: error("Goal plan not found")
             val scope = Recovery.SearchScope(plan.scopeFolder, recursive = true)
             var snap = files.snapshot(scope)
-            if (snap.items.isEmpty() || files.pending(scope) > 0L) {
-                snap = Recovery.scan(rootDir) { msg -> update(msg) }
+            if (snap.items.isEmpty()) {
+                snap = Recovery.scan(rootDir, plan.scopeFolder) { msg -> progress(msg) }
             }
             val batch = GoalPlanner.prepareNextAiBatch(
                 planId = planId,
                 storageRoot = rootDir,
                 snapshot = snap,
-                index = index,
+                index = analysisIndex,
                 store = goalStore,
                 model = model
             )
-            return@runTaskWithNext {
+            return@runLaneTaskWithNext {
                 val summary = buildString {
                     append("Batch ${batch.batchIndex} of ${batch.totalBatches} · ${UiKit.plural(batch.newlyAnalyzedCount, "file")}")
                     if (batch.reusedIntelCount > 0) append(" (${batch.reusedIntelCount} with cached intelligence)")
@@ -2830,7 +2964,7 @@ class RecoveryActivity : Activity() {
                     details = batch.request.payload,
                     positiveLabel = "Run ${model.shortName}",
                     onPositive = {
-                        runTaskWithNext("Refining batch ${batch.batchIndex} with ${model.shortName}…", ai = true) {
+                        runLaneTaskWithNext(TaskLane.ANALYSIS, "Refining batch ${batch.batchIndex} with ${model.shortName}…", ai = true) { _ ->
                             val key = keys.read() ?: error("Add your Anthropic API key in Settings")
                             val response = Haiku.executeGoalPlan(
                                 request = batch.request,
@@ -2838,7 +2972,7 @@ class RecoveryActivity : Activity() {
                                 transport = haikuTransportForTest ?: Haiku.HttpsTransport
                             )
                             val updated = GoalPlanner.applyAiBatch(batch, response, goalStore)
-                            return@runTaskWithNext {
+                            return@runLaneTaskWithNext {
                                 activeGoalPlanId = updated.id
                                 reloadGoalPlans()
                                 setStatus("Consolidated batch ${batch.batchIndex} · ${response.usage}", ai = true)
@@ -2854,7 +2988,7 @@ class RecoveryActivity : Activity() {
     }
 
     private fun confirmAndApplyGoalPlan(planId: String) {
-        if (busy || !allowed()) return
+        if (!mutationReady()) return
         val plan = goalStore.getPlan(planId) ?: return
         val actionable = plan.actions.filter { it.isActionable }
         if (actionable.isEmpty()) {
@@ -2892,20 +3026,20 @@ class RecoveryActivity : Activity() {
     }
 
     private fun executeGoalPlan(planId: String) {
-        if (busy || !allowed()) return
-        runTaskWithNext("Applying approved plan…") {
+        if (!mutationReady()) return
+        runLaneTaskWithNext(TaskLane.MUTATION, "Applying approved plan…") { progress ->
             val report = GoalPlanExecutor.executeApproved(
                 storageRoot = storageRoot(),
                 planId = planId,
                 store = goalStore,
                 catalog = files,
                 storageAllowed = { granted() },
-                onProgress = { done, total, msg -> update("Step ${done + 1}/$total · $msg") }
+                onProgress = { done, total, msg -> progress("Step ${done + 1}/$total · $msg") }
             )
             if (report.mediaScanPaths.isNotEmpty()) {
                 MediaScannerConnection.scanFile(applicationContext, report.mediaScanPaths.toTypedArray(), null, null)
             }
-            return@runTaskWithNext {
+            return@runLaneTaskWithNext {
                 invalidateBrowse()
                 refreshCatalogView()
                 activeGoalPlanId = planId
@@ -2924,7 +3058,7 @@ class RecoveryActivity : Activity() {
         SettingsUi.show(
             activity = this,
             keys = keys,
-            isBusy = { busy },
+            isBusy = { laneBusy(TaskLane.INDEX) },
             onStatus = { setStatus(it) },
             onOpenIndex = { switch("Index") },
             onIndexBatch = { indexBatch() },
@@ -2933,15 +3067,43 @@ class RecoveryActivity : Activity() {
     }
 
     private fun selectListed() {
-        val shown = visibleHits().map { it.item }
-        val all = listEntries.mapNotNull { (it as? ListEntry.Entry)?.match?.item }
+        val shownEntries = visibleEntries()
+        val shownFolders = shownEntries.mapNotNull { (it as? ListEntry.Folder)?.path }
+        val shownFiles = shownEntries.mapNotNull { (it as? ListEntry.Entry)?.match?.item }
+        val allFolders = listEntries.mapNotNull { (it as? ListEntry.Folder)?.path }
+        val allFiles = listEntries.mapNotNull { (it as? ListEntry.Entry)?.match?.item }
+        val options = if (allFolders.isEmpty()) {
+            arrayOf("Select visible (${shownFiles.size})", "Select all listed (${allFiles.size})", "Clear selection")
+        } else {
+            arrayOf(
+                "Select visible (${shownEntries.size})",
+                "Select all listed (${allFolders.size + allFiles.size})",
+                "Select all folders (${allFolders.size})",
+                "Clear selection"
+            )
+        }
         val d = UiKit.dialogBuilder(this)
-            .setTitle("Select files")
-            .setItems(arrayOf("Select visible (${shown.size})", "Select all listed (${all.size})", "Clear selection")) { _, i ->
-                when (i) {
-                    0 -> shown.forEach { selected[it.path] = it }
-                    1 -> all.forEach { selected[it.path] = it }
-                    else -> selected.clear()
+            .setTitle(if (allFolders.isEmpty()) "Select files" else "Select items")
+            .setItems(options) { _, i ->
+                if (allFolders.isEmpty()) {
+                    when (i) {
+                        0 -> shownFiles.forEach { selected[it.path] = it }
+                        1 -> allFiles.forEach { selected[it.path] = it }
+                        else -> clearSelection()
+                    }
+                } else {
+                    when (i) {
+                        0 -> {
+                            shownFolders.forEach { selectedFolders.add(it) }
+                            shownFiles.forEach { selected[it.path] = it }
+                        }
+                        1 -> {
+                            allFolders.forEach { selectedFolders.add(it) }
+                            allFiles.forEach { selected[it.path] = it }
+                        }
+                        2 -> allFolders.forEach { selectedFolders.add(it) }
+                        else -> clearSelection()
+                    }
                 }
                 render(false)
             }
@@ -2951,13 +3113,13 @@ class RecoveryActivity : Activity() {
     }
 
     private fun analyzeCleanup() {
-        if (busy || !allowed()) return
+        if (laneBusy(TaskLane.ANALYSIS) || !allowed()) return
         page = "Cleanup"
         openedGroup = null
         limit = 80
         cleanupAnalyzing = true
         render()
-        runTask("Reviewing storage opportunities…") {
+        runLaneTask(TaskLane.ANALYSIS, "Reviewing storage opportunities…") { _ ->
             try {
                 val snapshot = files.snapshot()
                 val ranked = Cleanup.rank(snapshot.items)
@@ -2978,13 +3140,14 @@ class RecoveryActivity : Activity() {
     }
 
     private fun cleanupPage() {
+        val analysisBusy = laneBusy(TaskLane.ANALYSIS)
         val bar = UiKit.horizontal(this)
         bar.addView(
-            UiKit.button(this, if (cleanupAnalyzing) "Reviewing…" else "Refresh", primary = false, enabled = !cleanupAnalyzing && !busy) { analyzeCleanup() },
+            UiKit.button(this, if (cleanupAnalyzing) "Reviewing…" else "Refresh", primary = false, enabled = !cleanupAnalyzing && !analysisBusy) { analyzeCleanup() },
             LinearLayout.LayoutParams(0, dp(48), 1f)
         )
         bar.addView(
-            UiKit.button(this, "Find duplicates", primary = false, enabled = !busy) { scanCopies() },
+            UiKit.button(this, "Find duplicates", primary = false, enabled = !analysisBusy) { scanCopies() },
             LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginStart = dp(8) }
         )
         content.addView(bar, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
@@ -3028,13 +3191,13 @@ class RecoveryActivity : Activity() {
     }
 
     private fun analyzeGroup(g: ReviewGroup) {
-        if (busy || !granted()) return
+        if (laneBusy(TaskLane.ANALYSIS) || !granted()) return
         if (!keys.configured()) {
             preferences()
             return
         }
         val previous = cleanupReviews[g.name]
-        runTask("Preparing files for AI review…") {
+        runLaneTask(TaskLane.ANALYSIS, "Preparing files for AI review…") { progress ->
             val items = g.members.asSequence()
                 .filter { reviewKey(it) !in previous?.reviewed.orEmpty() }
                 .filter(Recovery::unchanged)
@@ -3042,8 +3205,8 @@ class RecoveryActivity : Activity() {
                 .toList()
             require(items.isNotEmpty()) { "All current files in this group have been reviewed" }
             val candidates = items.mapIndexed { i, item ->
-                update("Preparing file ${i + 1} of ${items.size}…")
-                val excerpt = try { index.localExcerpt(item.file) } catch (e: InterruptedException) { throw e } catch (_: Exception) { "" }
+                progress("Preparing file ${i + 1} of ${items.size}…")
+                val excerpt = try { analysisIndex.localExcerpt(item.file) } catch (e: InterruptedException) { throw e } catch (_: Exception) { "" }
                 check(Recovery.unchanged(item)) { "A file changed; refresh and try again" }
                 Haiku.Candidate(item.path, excerpt, item.bytes, item.modified)
             }
@@ -3302,9 +3465,9 @@ class RecoveryActivity : Activity() {
 
     private fun driveAuthorize(next: (String) -> Unit) {
         if (!allowed()) return
-        if (busy) {
-            setStatus("Wait for the current task to finish first")
-            Toast.makeText(this, "Please wait for the current task to finish", Toast.LENGTH_SHORT).show()
+        if (laneBusy(TaskLane.MUTATION)) {
+            setStatus("Wait for the current file operation to finish first")
+            Toast.makeText(this, "Please wait for the current file operation to finish", Toast.LENGTH_SHORT).show()
             return
         }
         if (driveContinuation != null) {
@@ -3479,6 +3642,59 @@ class RecoveryActivity : Activity() {
         return Triple(valid, rejected, rounded)
     }
 
+    private fun startOffloadSelection() {
+        if (!hasSelection()) return
+        if (selectedFolders.isEmpty()) {
+            startOffload(selected.values.toList())
+            return
+        }
+        if (!mutationReady()) return
+        if (DriveTransferService.isRunning()) {
+            setStatus("An upload is already running")
+            openDrivePage()
+            return
+        }
+        val foldersSnapshot = selectedFolders.toList()
+        val filesSnapshot = selected.values.toList()
+        runLaneTaskWithNext(TaskLane.MUTATION, "Inspecting selected folders…") { progress ->
+            val (dedupedFolders, dedupedFiles) = FileActions.dedupeSelection(foldersSnapshot, filesSnapshot)
+            val expanded = ArrayList<Recovery.Item>()
+            val rejected = ArrayList<String>()
+            for ((idx, rel) in dedupedFolders.withIndex()) {
+                progress("Inspecting folder ${idx + 1} of ${dedupedFolders.size}…")
+                try {
+                    val info = FileActions.inspectFolder(storageRoot(), rel)
+                    expanded.addAll(info.files)
+                    rejected.addAll(info.skipped)
+                } catch (e: InterruptedException) {
+                    throw e
+                } catch (e: Exception) {
+                    rejected.add("$rel · ${e.message ?: e.javaClass.simpleName}")
+                }
+            }
+            val (validFiles, fileRejected, _) = preflightForDrive(dedupedFiles)
+            rejected.addAll(fileRejected)
+            val combined = (expanded + validFiles).distinctBy { it.path }
+            return@runLaneTaskWithNext {
+                if (granted()) {
+                    if (combined.isEmpty()) {
+                        UiKit.showPlainDialog(
+                            context = this,
+                            title = "No files ready to upload",
+                            summary = "The selected folders contain no regular files ready to upload.",
+                            details = rejected.take(25).joinToString("\n").ifBlank { null },
+                            positiveLabel = "OK"
+                        )
+                    } else {
+                        driveAuthorize { token ->
+                            openDriveDestinationBrowser(token, combined, rejected, null)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private fun startOffload(
         items: List<Recovery.Item>,
         goalHandoff: DriveTransferService.GoalHandoff? = null
@@ -3489,9 +3705,9 @@ class RecoveryActivity : Activity() {
             openDrivePage()
             return
         }
-        runTaskWithNext("Checking selected files…") {
+        runLaneTaskWithNext(TaskLane.MUTATION, "Checking selected files…") { _ ->
             val (valid, rejected, _) = preflightForDrive(items)
-            return@runTaskWithNext {
+            return@runLaneTaskWithNext {
                 if (granted()) {
                     if (valid.isEmpty()) {
                         UiKit.showPlainDialog(
@@ -3517,7 +3733,7 @@ class RecoveryActivity : Activity() {
         extraNotes: List<String>,
         goalHandoff: DriveTransferService.GoalHandoff? = null
     ) {
-        runTask("Checking Google Drive account…") {
+        runLaneTask(TaskLane.MUTATION, "Checking Google Drive account…") { _ ->
             val client = driveClientFactoryForTest?.invoke(token)
                 ?: DriveOffload(token, offloadJournal, tokenRefresher = { refreshDriveTokenSync() })
             activeDriveClient = client
@@ -3713,7 +3929,7 @@ class RecoveryActivity : Activity() {
         }
         if (!mutationReady()) return
         driveAuthorize { token ->
-            runTask("Preparing resume…") {
+            runLaneTask(TaskLane.MUTATION, "Preparing resume…") { _ ->
                 val client = DriveOffload(token, offloadJournal, tokenRefresher = { refreshDriveTokenSync() })
                 activeDriveClient = client
                 try {
@@ -3789,7 +4005,7 @@ class RecoveryActivity : Activity() {
 
     private fun connectDriveAccount() {
         driveAuthorize { token ->
-            runTask("Connecting Google Drive…") {
+            runLaneTask(TaskLane.MUTATION, "Connecting Google Drive…") { _ ->
                 val client = DriveOffload(token, offloadJournal, tokenRefresher = { refreshDriveTokenSync() })
                 activeDriveClient = client
                 try {
@@ -3832,10 +4048,10 @@ class RecoveryActivity : Activity() {
             live = driveTransferState,
             driveAccount = driveAccount,
             receipts = directReceipts,
-            selectedCount = selected.size,
+            selectedCount = selected.size + selectedFolders.size,
             limit = limit,
             onConnectAccount = { connectDriveAccount() },
-            onUploadSelected = { startOffload(selected.values.toList()) },
+            onUploadSelected = { startOffloadSelection() },
             onResumeEntries = { resumePendingEntries(it) },
             onRemovePending = { entry ->
                 if (DriveTransferService.isRunning()) {
@@ -3895,7 +4111,7 @@ class RecoveryActivity : Activity() {
     }
 
     private fun removeVerifiedReceipts(token: String, entries: List<OffloadJournal.Entry>) {
-        runTask("Verifying backups on Google Drive…") {
+        runLaneTask(TaskLane.MUTATION, "Verifying backups on Google Drive…") { progress ->
             val apiEntries = entries.filter(::isDirectDriveReceipt)
             require(apiEntries.isNotEmpty()) { "No verified Google Drive backups selected" }
             val apiClient = DriveOffload(token, offloadJournal, tokenRefresher = { refreshDriveTokenSync() })
@@ -3918,7 +4134,7 @@ class RecoveryActivity : Activity() {
                 for (entry in matchingApi) {
                     if (Thread.currentThread().isInterrupted || !granted()) break
                     attempted++
-                    update("Verifying $attempted of ${matchingApi.size} · ${entry.path.substringAfterLast('/')}")
+                    progress("Verifying $attempted of ${matchingApi.size} · ${entry.path.substringAfterLast('/')}")
                     try {
                         val base = storageRoot().canonicalFile
                         val item = Recovery.Item(File(base, entry.path), entry.path, entry.bytes, entry.modified)
@@ -4059,12 +4275,13 @@ class RecoveryActivity : Activity() {
                 return@setOnClickListener
             }
             dlg.dismiss()
-            runTask("Renaming file…") {
+            runLaneTask(TaskLane.MUTATION, "Renaming file…") { _ ->
                 val change = StorageToolkit.renameFile(storageRoot(), item, newName)
                 val dest = requireNotNull(change.destination)
                 val interrupted = Thread.interrupted()
                 try {
                     files.recordChange(change)
+                    goalStore.recordFileMutation(change)
                 } finally {
                     if (interrupted) Thread.currentThread().interrupt()
                 }
@@ -4081,6 +4298,77 @@ class RecoveryActivity : Activity() {
                     setStatus("Renamed to ${dest.file.name}")
                     render(false)
                 }
+            }
+        }
+    }
+
+    private fun promptRenameFolder(relPath: String) {
+        if (!mutationReady() || relPath.isBlank()) return
+        val box = UiKit.vertical(this).apply {
+            setPadding(dp(16), dp(12), dp(16), dp(8))
+            setBackgroundColor(UiKit.SURFACE)
+        }
+        box.addView(UiKit.label(this, "/$relPath", 12f, UiKit.MUTED).apply { setPadding(0, 0, 0, dp(8)) })
+        val nameIn = UiKit.styledInput(this, "Folder name", relPath.substringAfterLast('/'))
+        box.addView(nameIn)
+        val dlg = UiKit.dialogBuilder(this)
+            .setTitle("Rename folder")
+            .setView(box)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Rename", null)
+            .create()
+        dlg.show()
+        UiKit.styleDialog(this, dlg)
+        dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val newName = nameIn.text.toString()
+            try {
+                StorageToolkit.validateSingleName(newName, "Folder name")
+            } catch (e: Exception) {
+                nameIn.error = e.message
+                return@setOnClickListener
+            }
+            dlg.dismiss()
+            runLaneTask(TaskLane.MUTATION, "Renaming folder…") { _ ->
+                val base = storageRoot().canonicalFile
+                val newRel = StorageToolkit.renameFolder(base, relPath, newName)
+                val interrupted = Thread.interrupted()
+                try {
+                    files.recordFolderMoved(relPath, newRel)
+                    goalStore.recordFolderMutation(relPath, newRel)
+                } finally {
+                    if (interrupted) Thread.currentThread().interrupt()
+                }
+                try {
+                    MediaScannerConnection.scanFile(
+                        this,
+                        arrayOf(File(base, relPath).absolutePath, File(base, newRel).absolutePath),
+                        null,
+                        null
+                    )
+                } catch (_: Exception) {
+                }
+                ui {
+                    if (selectedFolders.remove(relPath)) selectedFolders.add(newRel)
+                    remapSelectedInsideFolder(relPath, newRel)
+                    if (folder == relPath) folder = newRel
+                    else if (folder.startsWith("$relPath/")) folder = newRel + folder.removePrefix(relPath)
+                    invalidateBrowse()
+                    refreshCatalogView()
+                    setStatus("Renamed folder to ${newRel.substringAfterLast('/')}")
+                    render(false)
+                }
+            }
+        }
+    }
+
+    private fun remapSelectedInsideFolder(oldPrefix: String, newPrefix: String?) {
+        val base = storageRoot().canonicalFile
+        val affected = selected.entries.filter { (p, _) -> p.startsWith("$oldPrefix/") }.map { it.value }
+        affected.forEach { selected.remove(it.path) }
+        if (newPrefix != null) {
+            affected.forEach { item ->
+                val updatedPath = newPrefix + item.path.removePrefix(oldPrefix)
+                selected[updatedPath] = item.copy(file = File(base, updatedPath), path = updatedPath)
             }
         }
     }
@@ -4173,20 +4461,36 @@ class RecoveryActivity : Activity() {
     }
 
     private fun selectionActions() {
-        if (!mutationReady() || selected.isEmpty()) return
-        val items = selected.values.toList()
-        val single = items.singleOrNull()
+        if (!mutationReady() || !hasSelection()) return
+        val foldersSnapshot = selectedFolders.toList()
+        val itemsSnapshot = selected.values.toList()
+        val singleFile = if (foldersSnapshot.isEmpty()) itemsSnapshot.singleOrNull() else null
+        val singleFolder = if (itemsSnapshot.isEmpty()) foldersSnapshot.singleOrNull() else null
         val actions = mutableListOf<Pair<String, () -> Unit>>(
-            "Move to folder…" to { pickScope(folder, "Move to") { destination -> confirmMutation(items, destination) } }
+            "Move to folder…" to {
+                pickScope(folder, "Move to") { destination ->
+                    confirmSelectionMutation(foldersSnapshot, itemsSnapshot, destination)
+                }
+            }
         )
-        if (single != null) {
-            actions.add("Rename…" to { promptRenameFile(single) })
-            actions.add("File info" to { showFileDetailsDialog(single) })
+        if (singleFile != null) {
+            actions.add("Rename…" to { promptRenameFile(singleFile) })
+            actions.add("File info" to { showFileDetailsDialog(singleFile) })
         }
-        actions.add("Share…" to { share(items) })
-        actions.add("Delete from device…" to { confirmMutation(items, null) })
+        if (singleFolder != null) {
+            actions.add("Rename folder…" to { promptRenameFolder(singleFolder) })
+        }
+        if (foldersSnapshot.isEmpty()) {
+            actions.add("Share…" to { share(itemsSnapshot) })
+        }
+        actions.add("Delete from device…" to { confirmSelectionMutation(foldersSnapshot, itemsSnapshot, null) })
+        val dialogTitle = when {
+            foldersSnapshot.isEmpty() -> "${UiKit.plural(itemsSnapshot.size, "file")} · ${bytes(itemsSnapshot.sumOf { it.bytes })}"
+            itemsSnapshot.isEmpty() -> UiKit.plural(foldersSnapshot.size, "folder")
+            else -> "${UiKit.plural(foldersSnapshot.size, "folder")}, ${UiKit.plural(itemsSnapshot.size, "file")}"
+        }
         val d = UiKit.dialogBuilder(this)
-            .setTitle("${UiKit.plural(items.size, "file")} · ${bytes(items.sumOf { it.bytes })}")
+            .setTitle(dialogTitle)
             .setItems(actions.map { it.first }.toTypedArray()) { _, i -> actions[i].second() }
             .create()
         d.show()
@@ -4195,20 +4499,321 @@ class RecoveryActivity : Activity() {
 
     private fun mutationReady(): Boolean {
         if (!allowed()) return false
-        if (busy) {
-            setStatus("Wait for the current task to finish first")
-            Toast.makeText(this, "Please wait for the current task to finish", Toast.LENGTH_SHORT).show()
+        if (laneBusy(TaskLane.MUTATION)) {
+            setStatus("Wait for the current file operation to finish first")
+            Toast.makeText(this, "Please wait for the current file operation to finish", Toast.LENGTH_SHORT).show()
             return false
         }
         return true
     }
 
+    private fun confirmSelectionMutation(folders: List<String>, items: List<Recovery.Item>, destination: String?) {
+        if (folders.isEmpty()) {
+            confirmMutation(items, destination)
+            return
+        }
+        if (!mutationReady()) return
+        runLaneTaskWithNext(TaskLane.MUTATION, "Inspecting selected folders…") { progress ->
+            val base = storageRoot().canonicalFile
+            val (dedupedFolders, dedupedFiles) = FileActions.dedupeSelection(folders, items)
+            val inspected = ArrayList<FileActions.FolderInspection>()
+            val rejected = ArrayList<String>()
+            for ((idx, rel) in dedupedFolders.withIndex()) {
+                progress("Inspecting folder ${idx + 1} of ${dedupedFolders.size}…")
+                try {
+                    val info = FileActions.inspectFolder(base, rel)
+                    if (destination != null) {
+                        val destClean = destination.trim('/')
+                        val parentRel = rel.substringBeforeLast('/', "")
+                        val targetRel = if (destClean.isEmpty()) rel.substringAfterLast('/') else "$destClean/${rel.substringAfterLast('/')}"
+                        when {
+                            destClean == rel || destClean.startsWith("$rel/") -> {
+                                rejected.add("$rel · Cannot move a folder into itself")
+                                continue
+                            }
+                            destClean == parentRel -> {
+                                rejected.add("$rel · Already in that folder")
+                                continue
+                            }
+                            File(base, targetRel).exists() -> {
+                                rejected.add("$rel · A folder named ${rel.substringAfterLast('/')} already exists there")
+                                continue
+                            }
+                        }
+                    }
+                    inspected.add(info)
+                } catch (e: InterruptedException) {
+                    throw e
+                } catch (e: Exception) {
+                    rejected.add("$rel · ${e.message ?: e.javaClass.simpleName}")
+                }
+            }
+            val (validFiles, fileRejected, _) = preflightForDrive(dedupedFiles)
+            rejected.addAll(fileRejected)
+            return@runLaneTaskWithNext {
+                if (granted()) showSelectionMutationReview(inspected, validFiles, rejected, destination)
+            }
+        }
+    }
+
+    private fun showSelectionMutationReview(
+        folders: List<FileActions.FolderInspection>,
+        items: List<Recovery.Item>,
+        rejected: List<String>,
+        destination: String?
+    ) {
+        val deleting = destination == null
+        val nestedFiles = folders.sumOf { it.files.size }
+        val totalFiles = nestedFiles + items.size
+        val totalBytes = folders.sumOf { it.totalBytes } + items.sumOf { it.bytes }
+        val body = UiKit.vertical(this).apply {
+            setPadding(dp(16), dp(10), dp(16), dp(8))
+            setBackgroundColor(UiKit.SURFACE)
+        }
+        val headline = buildString {
+            append(UiKit.plural(folders.size, "folder"))
+            if (items.isNotEmpty()) append(", ").append(UiKit.plural(items.size, "file"))
+            append(" · ").append(UiKit.plural(totalFiles, "file")).append(" total")
+            if (totalBytes > 0L) append(" · ").append(bytes(totalBytes))
+        }
+        body.addView(UiKit.label(this, headline, 15f, UiKit.INK, bold = true))
+        body.addView(
+            UiKit.label(
+                this,
+                if (deleting) "Permanently delete these folders and all files inside them from your device? This cannot be undone."
+                else "Move to ${if (destination!!.isEmpty()) "Internal storage" else "/$destination"}. Existing files and folders will not be overwritten.",
+                13f,
+                UiKit.MUTED
+            ).apply { setPadding(0, dp(4), 0, dp(8)) }
+        )
+        if (rejected.isNotEmpty()) {
+            body.addView(UiKit.label(this, "${UiKit.plural(rejected.size, "unavailable or conflicting item")} skipped.", 12.5f, UiKit.DANGER).apply {
+                setPadding(0, 0, 0, dp(6))
+            })
+        }
+        val entries = folders.map { f ->
+            buildString {
+                append("/").append(f.path).append("/ · ").append(UiKit.plural(f.files.size, "file"))
+                if (f.totalBytes > 0L) append(" · ").append(bytes(f.totalBytes))
+                if (f.skipped.isNotEmpty()) append(" · ${f.skipped.size} restricted/skipped")
+            }
+        } + items.map { "${it.path} · ${bytes(it.bytes)}" } + rejected.map { "Skipped: $it" }
+        val list = ListView(this).apply {
+            background = UiKit.round(this@RecoveryActivity, UiKit.BG, 10, UiKit.LINE)
+            adapter = object : ArrayAdapter<String>(this@RecoveryActivity, android.R.layout.simple_list_item_1, entries) {
+                override fun getView(position: Int, convertView: View?, parent: android.view.ViewGroup): View {
+                    val tv = (convertView as? TextView) ?: UiKit.label(this@RecoveryActivity, "", 12.5f, UiKit.INK).apply {
+                        setPadding(dp(12), dp(10), dp(12), dp(10))
+                    }
+                    val text = getItem(position).orEmpty()
+                    tv.text = text
+                    tv.setTextColor(if (text.startsWith("Skipped:")) UiKit.DANGER else UiKit.INK)
+                    return tv
+                }
+            }
+            divider = android.graphics.drawable.ColorDrawable(UiKit.LINE)
+            dividerHeight = dp(1)
+            isNestedScrollingEnabled = true
+        }
+        body.addView(list, LinearLayout.LayoutParams(-1, dp(minOf(300, maxOf(120, resources.configuration.screenHeightDp / 3)))))
+        val hasActionable = folders.isNotEmpty() || items.isNotEmpty()
+        val builder = UiKit.dialogBuilder(this)
+            .setTitle(if (deleting) "Delete folders" else "Move folders")
+            .setView(body)
+            .setNegativeButton("Cancel", null)
+        if (hasActionable) {
+            builder.setPositiveButton(if (deleting) "Delete permanently" else "Move") { _, _ ->
+                mutateSelection(folders, items, destination)
+            }
+        } else {
+            builder.setPositiveButton("OK", null)
+        }
+        val dlg = builder.create()
+        dlg.show()
+        UiKit.styleDialog(this, dlg, dangerPositive = deleting && hasActionable)
+    }
+
+    private fun mutateSelection(
+        folders: List<FileActions.FolderInspection>,
+        items: List<Recovery.Item>,
+        destination: String?
+    ) {
+        if (!mutationReady()) return
+        cancelSearch()
+        val deleting = destination == null
+        runLaneTask(TaskLane.MUTATION, if (deleting) "Deleting folders…" else "Moving folders…") { progress ->
+            val base = storageRoot().canonicalFile
+            var completedFolders = 0
+            var completedFolderFiles = 0
+            var totalBytes = 0L
+            val completedFolderPaths = HashSet<String>()
+            val movedFolderDestinations = HashMap<String, String>()
+            val doneFileChanges = ArrayList<FileActions.Change>()
+            val errors = ArrayList<String>()
+            val catalogErrors = ArrayList<String>()
+            val mediaPaths = ArrayList<String>()
+            var stopped = false
+
+            for ((idx, f) in folders.withIndex()) {
+                if (Thread.currentThread().isInterrupted || !granted()) {
+                    stopped = true
+                    break
+                }
+                val label = f.path.substringAfterLast('/')
+                progress("${if (deleting) "Deleting" else "Moving"} folder ${idx + 1} of ${folders.size} · $label")
+                try {
+                    if (deleting) {
+                        val res = FileActions.deleteFolder(base, f.path) { count ->
+                            progress("Deleting $label ($count files removed)…")
+                        }
+                        completedFolderFiles += res.deletedFiles
+                        totalBytes += res.deletedBytes
+                        mediaPaths.addAll(res.mediaScanPaths)
+                        if (res.skipped.isNotEmpty()) errors.addAll(res.skipped)
+                        if (!File(base, f.path).exists()) {
+                            completedFolders++
+                            completedFolderPaths.add(f.path)
+                        }
+                        val interrupted = Thread.interrupted()
+                        try {
+                            files.recordFolderDeleted(f.path)
+                            goalStore.recordFolderMutation(f.path, null)
+                        } catch (e: Exception) {
+                            catalogErrors.add("${f.path} · ${e.message ?: e.javaClass.simpleName}")
+                        } finally {
+                            if (interrupted) Thread.currentThread().interrupt()
+                        }
+                    } else {
+                        val res = FileActions.moveFolder(base, f.path, destination!!)
+                        completedFolders++
+                        completedFolderPaths.add(f.path)
+                        movedFolderDestinations[f.path] = res.destinationPath
+                        completedFolderFiles += f.files.size
+                        totalBytes += f.totalBytes
+                        mediaPaths.addAll(res.mediaScanPaths)
+                        val interrupted = Thread.interrupted()
+                        try {
+                            files.recordFolderMoved(f.path, res.destinationPath)
+                            goalStore.recordFolderMutation(f.path, res.destinationPath)
+                        } catch (e: Exception) {
+                            catalogErrors.add("${f.path} · ${e.message ?: e.javaClass.simpleName}")
+                        } finally {
+                            if (interrupted) Thread.currentThread().interrupt()
+                        }
+                    }
+                } catch (_: InterruptedException) {
+                    stopped = true
+                    break
+                } catch (e: Exception) {
+                    errors.add("${f.path} · ${e.message ?: e.javaClass.simpleName}")
+                }
+            }
+
+            for ((idx, item) in items.withIndex()) {
+                if (Thread.currentThread().isInterrupted || !granted()) {
+                    stopped = true
+                    break
+                }
+                progress("${if (deleting) "Deleting" else "Moving"} file ${idx + 1} of ${items.size}…")
+                val change = try {
+                    if (deleting) FileActions.delete(base, item) else FileActions.move(base, item, destination!!)
+                } catch (_: InterruptedException) {
+                    stopped = true
+                    break
+                } catch (e: Exception) {
+                    errors.add("${item.path} · ${e.message ?: e.javaClass.simpleName}")
+                    continue
+                }
+                doneFileChanges.add(change)
+                totalBytes += change.source.bytes
+                mediaPaths.add(change.source.file.absolutePath)
+                change.destination?.let { mediaPaths.add(it.file.absolutePath) }
+                val interrupted = Thread.interrupted()
+                try {
+                    files.recordChange(change)
+                    goalStore.recordFileMutation(change)
+                } catch (e: Exception) {
+                    catalogErrors.add("${item.path} · ${e.message ?: e.javaClass.simpleName}")
+                } finally {
+                    if (interrupted) Thread.currentThread().interrupt()
+                }
+            }
+
+            mediaPaths.distinct().chunked(200).forEach { paths ->
+                try {
+                    MediaScannerConnection.scanFile(this, paths.toTypedArray(), null, null)
+                } catch (_: Exception) {
+                }
+            }
+
+            val removedFiles = doneFileChanges.mapTo(HashSet()) { it.source.path }
+            val report = buildString {
+                append(if (deleting) "Deleted " else "Moved ")
+                append("$completedFolders of ${folders.size} ")
+                append(if (folders.size == 1) "folder" else "folders")
+                if (items.isNotEmpty()) append(", ${doneFileChanges.size} of ${items.size} files")
+                if (completedFolderFiles > 0) append(" (${UiKit.plural(completedFolderFiles, "nested file")})")
+                if (totalBytes > 0L) append(" · ${bytes(totalBytes)}")
+                if (stopped) append(" · stopped")
+            }
+            ui {
+                if (completedFolders > 0 || doneFileChanges.isNotEmpty()) cancelSearch()
+                completedFolderPaths.forEach { rel ->
+                    selectedFolders.remove(rel)
+                    selectedFolders.removeAll { it.startsWith("$rel/") }
+                    remapSelectedInsideFolder(rel, null)
+                    if (folder == rel || folder.startsWith("$rel/")) {
+                        folder = rel.substringBeforeLast('/', "")
+                    }
+                }
+                removedFiles.forEach { selected.remove(it) }
+                fun pathRemoved(p: String) = p in removedFiles || completedFolderPaths.any { fp -> p == fp || p.startsWith("$fp/") }
+                localHits = localHits.filterNot { pathRemoved(it.item.path) }
+                contentMatches = contentMatches.filterNot { pathRemoved(it.item.path) }
+                aiGroups = aiGroups.map { it.copy(members = it.members.filterNot { f -> pathRemoved(f.path) }) }.filter { it.members.isNotEmpty() }
+                openedGroup = null
+                groupParent = null
+                duplicates = null
+                cleanupGroups = emptyList()
+                cleanupReviews.clear()
+                invalidateBrowse()
+                setStatus(report)
+                if ((completedFolders > 0 || doneFileChanges.isNotEmpty()) && searchTerm.isNotEmpty()) {
+                    searchDetail = "Files changed · refresh search"
+                }
+                render(false)
+                refreshCatalogView()
+                if ((completedFolders > 0 || doneFileChanges.isNotEmpty()) && !analyzing) scan(catalogErrors.isNotEmpty())
+
+                val details = buildString {
+                    if (errors.isNotEmpty()) {
+                        append("Could not complete (${errors.size}):\n")
+                        append(errors.take(100).joinToString("\n"))
+                        if (errors.size > 100) append("\n+${errors.size - 100} more")
+                    }
+                    if (catalogErrors.isNotEmpty()) {
+                        if (isNotEmpty()) append("\n\n")
+                        append("Index refresh needed (${catalogErrors.size}):\n")
+                        append(catalogErrors.take(100).joinToString("\n"))
+                    }
+                }
+                UiKit.showPlainDialog(
+                    context = this,
+                    title = if (deleting) "Delete complete" else "Move complete",
+                    summary = report,
+                    details = details.ifBlank { null },
+                    positiveLabel = "Done"
+                )
+            }
+        }
+    }
+
     private fun confirmMutation(items: List<Recovery.Item>, destination: String?) {
         if (!mutationReady() || items.isEmpty()) return
         val requested = items.distinctBy { it.path }
-        runTask("Checking selected files…") {
+        runLaneTaskWithNext(TaskLane.MUTATION, "Checking selected files…") { _ ->
             val (valid, rejected, _) = preflightForDrive(requested)
-            ui { if (granted()) showMutationReview(valid, rejected, destination) }
+            return@runLaneTaskWithNext { if (granted()) showMutationReview(valid, rejected, destination) }
         }
     }
 
@@ -4269,7 +4874,7 @@ class RecoveryActivity : Activity() {
     private fun mutate(items: List<Recovery.Item>, destination: String?) {
         if (!mutationReady()) return
         cancelSearch()
-        runTask(if (destination == null) "Deleting files…" else "Moving files…") {
+        runLaneTask(TaskLane.MUTATION, if (destination == null) "Deleting files…" else "Moving files…") { progress ->
             val done = ArrayList<FileActions.Change>()
             val errors = ArrayList<String>()
             val catalogErrors = ArrayList<String>()
@@ -4282,7 +4887,7 @@ class RecoveryActivity : Activity() {
                 }
                 val now = System.nanoTime()
                 if (now - lastProgress >= 150_000_000L) {
-                    update((if (destination == null) "Deleting " else "Moving ") + "${i + 1} of ${items.size}…")
+                    progress((if (destination == null) "Deleting " else "Moving ") + "${i + 1} of ${items.size}…")
                     lastProgress = now
                 }
                 val change = try {
@@ -4298,6 +4903,7 @@ class RecoveryActivity : Activity() {
                 val interrupted = Thread.interrupted()
                 try {
                     files.recordChange(change)
+                    goalStore.recordFileMutation(change)
                 } catch (e: Exception) {
                     catalogErrors.add("${item.path} · ${e.message ?: e.javaClass.simpleName}")
                 } finally {
@@ -4417,35 +5023,57 @@ class RecoveryActivity : Activity() {
         ui { setStatus(message, statusUsesAi) }
     }
 
-    private fun runTask(initialMessage: String = "Working…", ai: Boolean = false, action: () -> Unit) {
-        runTaskWithNext(initialMessage, ai) {
-            action()
+    private fun runLaneTask(
+        lane: TaskLane,
+        initialMessage: String = "Working…",
+        ai: Boolean = false,
+        action: (progress: (String) -> Unit) -> Unit
+    ) {
+        runLaneTaskWithNext(lane, initialMessage, ai) { progress ->
+            action(progress)
             null
         }
     }
 
-    private fun runTaskWithNext(initialMessage: String = "Working…", ai: Boolean = false, action: () -> (() -> Unit)?) {
-        if (busy) return
-        cancelAutomaticIndex()
-        busy = true
-        setStatus(initialMessage, ai = ai)
-        if (page == "Index") render(false)
-        worker.execute {
-            running = Thread.currentThread()
+    private fun runLaneTaskWithNext(
+        lane: TaskLane,
+        initialMessage: String = "Working…",
+        ai: Boolean = false,
+        action: (progress: (String) -> Unit) -> (() -> Unit)?
+    ) {
+        val state = laneState(lane)
+        if (state.busy) return
+        if (lane == TaskLane.INDEX) cancelAutomaticIndex()
+        state.busy = true
+        state.message = initialMessage
+        state.ai = ai
+        refreshWork()
+        if (page in taskGatedPages) render(false)
+        laneExecutor(lane).execute {
+            state.thread = Thread.currentThread()
             var continuation: (() -> Unit)? = null
+            val progress: (String) -> Unit = { msg ->
+                ui {
+                    if (state.busy) {
+                        state.message = msg
+                        refreshWork()
+                    }
+                }
+            }
             try {
-                continuation = action()
+                continuation = action(progress)
             } catch (_: InterruptedException) {
-                update("Stopped")
+                ui { setStatus("Stopped") }
             } catch (e: Exception) {
-                update(e.message ?: e.javaClass.simpleName)
+                ui { setStatus(e.message ?: e.javaClass.simpleName) }
             } finally {
-                running = null
+                state.thread = null
                 Thread.interrupted()
                 val next = continuation
                 ui {
-                    busy = false
-                    statusUsesAi = false
+                    state.busy = false
+                    state.message = ""
+                    state.ai = false
                     refreshWork()
                     next?.invoke()
                     if (page in taskGatedPages) {
@@ -4497,12 +5125,15 @@ class RecoveryActivity : Activity() {
         searchWorker.shutdownNow()
         contentSearchWorker.execute { searchIndex.dispose() }
         contentSearchWorker.shutdown()
-        worker.execute {
-            index.dispose()
+        indexWorker.execute { index.dispose() }
+        indexWorker.shutdown()
+        analysisWorker.execute { analysisIndex.dispose() }
+        analysisWorker.shutdown()
+        mutationWorker.execute {
             offloadJournal.close()
             goalStore.close()
         }
-        worker.shutdown()
+        mutationWorker.shutdown()
         super.onDestroy()
     }
 

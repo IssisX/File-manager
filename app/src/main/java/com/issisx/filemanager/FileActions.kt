@@ -42,6 +42,207 @@ object FileActions {
         Files.delete(file.toPath())
         return Change(expected,null)
     }
+    data class FolderInspection(
+        val path: String,
+        val files: List<Recovery.Item>,
+        val totalBytes: Long,
+        val nestedFolders: Int,
+        val skipped: List<String>
+    )
+
+    data class FolderDeleteResult(
+        val path: String,
+        val deletedFiles: Int,
+        val deletedBytes: Long,
+        val deletedChanges: List<Change>,
+        val mediaScanPaths: List<String>,
+        val skipped: List<String>
+    )
+
+    data class FolderMoveResult(
+        val sourcePath: String,
+        val destinationPath: String,
+        val mediaScanPaths: List<String>
+    )
+
+    private fun isProtected(path: String): Boolean =
+        path == "Android/data" || path.startsWith("Android/data/") ||
+            path == "Android/obb" || path.startsWith("Android/obb/")
+
+    private fun resolveFolder(root: File, path: String): File {
+        require(path.isNotEmpty()) { "Cannot modify storage root" }
+        val dir = resolve(root, path)
+        val attrs = Files.readAttributes(dir.toPath(), BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+        require(attrs.isDirectory && !attrs.isSymbolicLink) { "Not a regular folder" }
+        return dir
+    }
+
+    /**
+     * Removes redundant descendant folders and files already covered by a selected parent folder
+     * so batch delete/move/upload never double-processes nested items.
+     */
+    fun dedupeSelection(
+        folders: Collection<String>,
+        items: Collection<Recovery.Item>
+    ): Pair<List<String>, List<Recovery.Item>> {
+        val sortedFolders = folders.map { it.trim('/') }.filter { it.isNotEmpty() }.distinct().sortedBy { it.length }
+        val keptFolders = ArrayList<String>()
+        for (f in sortedFolders) {
+            if (keptFolders.none { parent -> f == parent || f.startsWith("$parent/") }) {
+                keptFolders.add(f)
+            }
+        }
+        val keptItems = items.distinctBy { it.path }.filter { item ->
+            keptFolders.none { parent -> item.path.startsWith("$parent/") }
+        }
+        return keptFolders to keptItems
+    }
+
+    /** Recursively inspects a folder without following symlinks and respecting protected directories. */
+    fun inspectFolder(root: File, relPath: String): FolderInspection {
+        active()
+        val base = root.canonicalFile
+        val top = resolveFolder(base, relPath)
+        val files = ArrayList<Recovery.Item>()
+        val skipped = ArrayList<String>()
+        var totalBytes = 0L
+        var nestedFolders = 0
+        val queue = ArrayDeque<Pair<File, String>>()
+        queue.add(top to relPath)
+        while (queue.isNotEmpty()) {
+            active()
+            val (dir, rel) = queue.removeFirst()
+            val children = dir.listFiles()
+            if (children == null) {
+                skipped.add("$rel · Folder unreadable")
+                continue
+            }
+            for (child in children) {
+                active()
+                val childRel = "$rel/${child.name}"
+                if (isProtected(childRel)) {
+                    skipped.add("$childRel · Protected location")
+                    continue
+                }
+                try {
+                    val attrs = Files.readAttributes(child.toPath(), BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+                    when {
+                        attrs.isSymbolicLink -> skipped.add("$childRel · Symbolic link skipped")
+                        attrs.isDirectory -> {
+                            nestedFolders++
+                            queue.add(child to childRel)
+                        }
+                        attrs.isRegularFile -> {
+                            val item = Recovery.Item(child, childRel, attrs.size(), attrs.lastModifiedTime().toMillis())
+                            files.add(item)
+                            totalBytes += item.bytes
+                        }
+                        else -> skipped.add("$childRel · Special file skipped")
+                    }
+                } catch (e: InterruptedException) {
+                    throw e
+                } catch (e: Exception) {
+                    skipped.add("$childRel · ${e.message ?: e.javaClass.simpleName}")
+                }
+            }
+        }
+        return FolderInspection(relPath, files, totalBytes, nestedFolders, skipped)
+    }
+
+    /**
+     * Deletes a folder bottom-up without following symlinks or touching protected directories.
+     * Any protected or symlinked entries are skipped and leave their parent directory intact.
+     */
+    fun deleteFolder(root: File, relPath: String, onProgress: (Int) -> Unit = {}): FolderDeleteResult {
+        active()
+        val base = root.canonicalFile
+        val top = resolveFolder(base, relPath)
+        val changes = ArrayList<Change>()
+        val mediaPaths = ArrayList<String>()
+        val skipped = ArrayList<String>()
+        var deletedFiles = 0
+        var deletedBytes = 0L
+
+        fun removeDir(dir: File, rel: String): Boolean {
+            active()
+            val children = dir.listFiles()
+            if (children == null) {
+                skipped.add("$rel · Folder unreadable")
+                return false
+            }
+            var allClean = true
+            for (child in children) {
+                active()
+                val childRel = "$rel/${child.name}"
+                if (isProtected(childRel)) {
+                    skipped.add("$childRel · Protected location")
+                    allClean = false
+                    continue
+                }
+                try {
+                    val attrs = Files.readAttributes(child.toPath(), BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+                    when {
+                        attrs.isSymbolicLink -> {
+                            skipped.add("$childRel · Symbolic link skipped")
+                            allClean = false
+                        }
+                        attrs.isDirectory -> {
+                            if (!removeDir(child, childRel)) allClean = false
+                        }
+                        attrs.isRegularFile -> {
+                            val item = Recovery.Item(child, childRel, attrs.size(), attrs.lastModifiedTime().toMillis())
+                            Files.delete(child.toPath())
+                            changes.add(Change(item, null))
+                            mediaPaths.add(child.absolutePath)
+                            deletedFiles++
+                            deletedBytes += item.bytes
+                            if ((deletedFiles and 15) == 0) onProgress(deletedFiles)
+                        }
+                        else -> {
+                            skipped.add("$childRel · Special file skipped")
+                            allClean = false
+                        }
+                    }
+                } catch (e: InterruptedException) {
+                    throw e
+                } catch (e: Exception) {
+                    skipped.add("$childRel · ${e.message ?: e.javaClass.simpleName}")
+                    allClean = false
+                }
+            }
+            if (!allClean) return false
+            return try {
+                Files.delete(dir.toPath())
+                mediaPaths.add(dir.absolutePath)
+                true
+            } catch (e: Exception) {
+                skipped.add("$rel · ${e.message ?: e.javaClass.simpleName}")
+                false
+            }
+        }
+
+        removeDir(top, relPath)
+        return FolderDeleteResult(relPath, deletedFiles, deletedBytes, changes, mediaPaths, skipped)
+    }
+
+    /** Moves a folder into [destinationDir] with strict self/descendant and no-overwrite guards. */
+    fun moveFolder(root: File, relPath: String, destinationDir: String): FolderMoveResult {
+        active()
+        val base = root.canonicalFile
+        val from = resolveFolder(base, relPath)
+        val targetParent = resolve(base, destinationDir)
+        require(targetParent.isDirectory) { "Destination folder unavailable" }
+        require(destinationDir != relPath && !destinationDir.startsWith("$relPath/")) {
+            "Cannot move a folder into itself"
+        }
+        val destRel = if (destinationDir.isEmpty()) from.name else "$destinationDir/${from.name}"
+        val target = resolve(base, destRel)
+        require(target != from) { "Already in destination" }
+        require(!Files.exists(target.toPath(), LinkOption.NOFOLLOW_LINKS)) { "Destination already exists" }
+        Files.move(from.toPath(), target.toPath())
+        return FolderMoveResult(relPath, destRel, listOf(from.absolutePath, target.absolutePath))
+    }
+
     fun move(root:File,expected:Recovery.Item,directory:String):Change {
         val base=root.canonicalFile
         val from=validatedSource(base,expected)

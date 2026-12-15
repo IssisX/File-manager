@@ -1951,6 +1951,302 @@ class RecoveryActivityUiTest {
         }
     }
 
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun concurrentFileDeletionSucceedsWhileGoalPlanningRunsAndStopInterruptsGoalPlanner() {
+        // Reproduce Screenshot 2: two APK files in /Download/LuckyPatcher/Modified/SmartThings while
+        // Goal Planning (ANALYSIS lane) is actively running in the background.
+        val apk1 = File(tempStorageRoot, "Download/LuckyPatcher/Modified/SmartThings/SmartThings.MultiPatch.apk").apply {
+            parentFile?.mkdirs()
+            writeBytes(ByteArray(4096) { 0x41 })
+        }
+        val apk2 = File(tempStorageRoot, "Download/LuckyPatcher/Modified/SmartThings/SmartThings.dexKill.apk").apply {
+            parentFile?.mkdirs()
+            writeBytes(ByteArray(4096) { 0x42 })
+        }
+        File(tempStorageRoot, "Download/financial_watchdog_notes.txt").apply {
+            parentFile?.mkdirs()
+            writeText("Financial Watchdog old project notes")
+        }
+
+        val goalStarted = CountDownLatch(1)
+        val allowGoalFinish = CountDownLatch(1)
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also {
+            it.get().automaticIndexDownloadModelForTest = false
+            it.get().beforeGoalLocalPlanHookForTest = {
+                goalStarted.countDown()
+                allowGoalFinish.await(15, TimeUnit.SECONDS)
+            }
+        }.start().resume()
+        try {
+            val activity = controller.get()
+            val decor = activity.window.decorView
+            waitForText(activity, decor, 720, 1600) { it.contains("Goal planner") && it.contains("Files") }
+
+            fun tapRow(label: String) {
+                val tv = collectViews(decor).filterIsInstance<TextView>().first { it.text == label }
+                var v: View? = tv
+                while (v != null && !v.isClickable) v = v.parent as? View
+                assertNotNull("Row '$label' must be clickable", v)
+                v!!.performClick()
+            }
+
+            fun awaitDialog(previous: AlertDialog?, timeoutMs: Long = 5_000L): AlertDialog {
+                val deadline = System.currentTimeMillis() + timeoutMs
+                while (System.currentTimeMillis() < deadline) {
+                    Shadows.shadowOf(activity.mainLooper).idle()
+                    val dlg = ShadowAlertDialog.getLatestAlertDialog()
+                    if (dlg != null && dlg !== previous && dlg.isShowing) return dlg
+                    Thread.sleep(20)
+                }
+                throw AssertionError("Timed out waiting for dialog")
+            }
+
+            // 1. Open Goal planner and kick off a long-running local goal plan (held open by latch).
+            tapRow("Goal planner")
+            waitForText(activity, decor, 720, 1600) { it.contains("Build local plan ($0)") }
+            val goalField = collectViews(decor).filterIsInstance<EditText>().first { it.contentDescription == "File management goal" }
+            goalField.setText("Gather up my old \"financial Watchdog\" project files and get rid of them. No other projects.")
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Build local plan ($0)" }.performClick()
+            assertTrue("Goal planner analysis task should start", goalStarted.await(5, TimeUnit.SECONDS))
+            Shadows.shadowOf(activity.mainLooper).idle()
+            assertTrue("ANALYSIS lane must be active", activity.isLaneBusyForTest("ANALYSIS"))
+
+            // 2. While Goal planner is still running, navigate to Files -> Download -> LuckyPatcher -> Modified -> SmartThings.
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Files" }.performClick()
+            for (dirName in listOf("Download", "LuckyPatcher", "Modified", "SmartThings")) {
+                waitForText(activity, decor, 720, 1600) { it.contains(dirName) }
+                tapRow(dirName)
+            }
+            waitForText(activity, decor, 720, 1600) {
+                it.contains("SmartThings.MultiPatch.apk") && it.contains("SmartThings.dexKill.apk")
+            }
+
+            // 3. Select both APKs and delete them via selection bar More ▾ -> Delete from device… -> Delete permanently.
+            collectViews(decor).filterIsInstance<CheckBox>().first { it.contentDescription == "Select SmartThings.MultiPatch.apk" }.isChecked = true
+            collectViews(decor).filterIsInstance<CheckBox>().first { it.contentDescription == "Select SmartThings.dexKill.apk" }.isChecked = true
+            Shadows.shadowOf(activity.mainLooper).idle()
+            measureAndLayout(decor, 720, 1600)
+            assertTrue("Selection bar must show 2 selected", visibleTexts(decor).any { it.startsWith("2 selected") })
+
+            val selBarMore = collectViews(decor).filterIsInstance<Button>().last { it.visibility == View.VISIBLE && it.text == "More ▾" }
+            selBarMore.performClick()
+            val menuDlg = awaitDialog(null)
+            val toastAfterMore = org.robolectric.shadows.ShadowToast.getTextOfLatestToast()
+            assertFalse(
+                "Unrelated file deletion must NEVER show blocking toast while Goal Planner runs (got: $toastAfterMore)",
+                toastAfterMore?.contains("Please wait for the current task") == true
+            )
+            // Click "Delete from device…" (last item in menu)
+            val menuShadow = Shadows.shadowOf(menuDlg)
+            val deleteIdx = (0 until menuShadow.items.size).first { menuShadow.items[it].toString().contains("Delete from device") }
+            menuShadow.clickOnItem(deleteIdx)
+
+            val confirmDlg = awaitDialog(menuDlg)
+            confirmDlg.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+
+            val doneDlg = awaitDialog(confirmDlg)
+            doneDlg.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+
+            assertFalse("First APK must be deleted while Goal Planning is still running", apk1.exists())
+            assertFalse("Second APK must be deleted while Goal Planning is still running", apk2.exists())
+            assertTrue("Goal Planning ANALYSIS lane must STILL be running independently", activity.isLaneBusyForTest("ANALYSIS"))
+
+            // 4. Return to Goal planner and tap Stop -> ANALYSIS lane stops promptly and controls re-enable!
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Storage" }.performClick()
+            waitForText(activity, decor, 720, 1600) { it.contains("Goal planner") }
+            tapRow("Goal planner")
+            waitForText(activity, decor, 720, 1600) { it.contains("Stop") }
+            collectViews(decor).filterIsInstance<Button>().first { it.visibility == View.VISIBLE && it.text == "Stop" }.performClick()
+
+            val stopDeadline = System.currentTimeMillis() + 5_000L
+            while (System.currentTimeMillis() < stopDeadline && activity.isLaneBusyForTest("ANALYSIS")) {
+                Shadows.shadowOf(activity.mainLooper).idle()
+                Thread.sleep(25)
+            }
+            assertFalse("Tapping Stop on Goal planner must interrupt ANALYSIS lane", activity.isLaneBusyForTest("ANALYSIS"))
+            Shadows.shadowOf(activity.mainLooper).idle()
+            measureAndLayout(decor, 720, 1600)
+            val buildBtn = collectViews(decor).filterIsInstance<Button>().first { it.text == "Build local plan ($0)" }
+            assertTrue("Build local plan button must re-enable immediately after Stop", buildBtn.isEnabled)
+        } finally {
+            allowGoalFinish.countDown()
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun batchFolderSelectionSupportsListGridMoveDeleteRenameAndDriveUpload() {
+        val alphaFile = File(tempStorageRoot, "Download/AlphaPack/sub/doc_a.txt").apply {
+            parentFile?.mkdirs()
+            writeText("Alpha pack content")
+        }
+        val betaFile = File(tempStorageRoot, "Download/BetaPack/doc_b.txt").apply {
+            parentFile?.mkdirs()
+            writeText("Beta pack content")
+        }
+        val gammaFile = File(tempStorageRoot, "Download/GammaPack/doc_g.txt").apply {
+            parentFile?.mkdirs()
+            writeText("Gamma pack content")
+        }
+        val looseFile = File(tempStorageRoot, "Download/loose_note.txt").apply {
+            parentFile?.mkdirs()
+            writeText("Loose note content")
+        }
+        File(tempStorageRoot, "Download/ArchiveTarget").mkdirs()
+
+        val transport = DriveOffloadTest.LocalDriveTransport()
+        val journal = OffloadJournal(ApplicationProvider.getApplicationContext())
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also {
+            val act = it.get()
+            act.automaticIndexDownloadModelForTest = false
+            act.driveAuthOverrideForTest = { deliver -> deliver(transport.validToken) }
+            act.driveClientFactoryForTest = { token ->
+                DriveOffload(
+                    initialToken = token,
+                    journal = journal,
+                    transport = transport,
+                    storageAllowed = { true },
+                    sleepMillis = {}
+                )
+            }
+        }.start().resume()
+        try {
+            val activity = controller.get()
+            val decor = activity.window.decorView
+            waitForText(activity, decor, 720, 1600) { it.contains("Files") }
+
+            fun tapRow(label: String) {
+                val tv = collectViews(decor).filterIsInstance<TextView>().first { it.text == label }
+                var v: View? = tv
+                while (v != null && !v.isClickable) v = v.parent as? View
+                assertNotNull("Row '$label' must be clickable", v)
+                v!!.performClick()
+            }
+
+            fun awaitDialog(previous: AlertDialog?, timeoutMs: Long = 5_000L): AlertDialog {
+                val deadline = System.currentTimeMillis() + timeoutMs
+                while (System.currentTimeMillis() < deadline) {
+                    Shadows.shadowOf(activity.mainLooper).idle()
+                    val dlg = ShadowAlertDialog.getLatestAlertDialog()
+                    if (dlg != null && dlg !== previous && dlg.isShowing) return dlg
+                    Thread.sleep(20)
+                }
+                throw AssertionError("Timed out waiting for dialog")
+            }
+
+            // Open Files -> Download
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Files" }.performClick()
+            waitForText(activity, decor, 720, 1600) { it.contains("Download") }
+            tapRow("Download")
+            waitForText(activity, decor, 720, 1600) {
+                it.contains("AlphaPack") && it.contains("BetaPack") && it.contains("GammaPack") && it.contains("ArchiveTarget")
+            }
+
+            // 1. LIST MODE: select TWO folders (AlphaPack + BetaPack) and batch MOVE them into ArchiveTarget.
+            collectViews(decor).filterIsInstance<CheckBox>().first { it.contentDescription == "Select folder AlphaPack" }.isChecked = true
+            collectViews(decor).filterIsInstance<CheckBox>().first { it.contentDescription == "Select folder BetaPack" }.isChecked = true
+            Shadows.shadowOf(activity.mainLooper).idle()
+            measureAndLayout(decor, 720, 1600)
+            assertTrue(
+                "Selection bar must report 2 folders selected: ${visibleTexts(decor)}",
+                visibleTexts(decor).any { it.startsWith("2 folders selected") }
+            )
+
+            collectViews(decor).filterIsInstance<Button>().last { it.visibility == View.VISIBLE && it.text == "More ▾" }.performClick()
+            val moveMenu = awaitDialog(null)
+            Shadows.shadowOf(moveMenu).clickOnItem(0) // "Move to folder…"
+
+            val pickDest1 = awaitDialog(moveMenu)
+            val pickShadow1 = Shadows.shadowOf(pickDest1)
+            val archiveIdx = (0 until pickShadow1.items.size).first { pickShadow1.items[it].toString() == "ArchiveTarget" }
+            pickShadow1.clickOnItem(archiveIdx)
+
+            val pickDest2 = awaitDialog(pickDest1)
+            Shadows.shadowOf(pickDest2).clickOnItem(0) // "Use this folder"
+
+            val confirmMove = awaitDialog(pickDest2)
+            confirmMove.getButton(AlertDialog.BUTTON_POSITIVE).performClick() // "Move"
+
+            val doneMove = awaitDialog(confirmMove)
+            doneMove.getButton(AlertDialog.BUTTON_POSITIVE).performClick() // "Done"
+            Shadows.shadowOf(activity.mainLooper).idle()
+
+            assertFalse("AlphaPack should be moved out of Download", alphaFile.exists())
+            assertFalse("BetaPack should be moved out of Download", betaFile.exists())
+            assertTrue("AlphaPack nested file must exist inside ArchiveTarget", File(tempStorageRoot, "Download/ArchiveTarget/AlphaPack/sub/doc_a.txt").isFile)
+            assertTrue("BetaPack nested file must exist inside ArchiveTarget", File(tempStorageRoot, "Download/ArchiveTarget/BetaPack/doc_b.txt").isFile)
+
+            // 2. GRID MODE: switch to Grid, select GammaPack folder + loose_note.txt file (mixed batch), and DELETE.
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Grid" }.performClick()
+            waitForText(activity, decor, 720, 1600) { it.contains("GammaPack") && it.contains("loose_note.txt") }
+            collectViews(decor).filterIsInstance<CheckBox>().first { it.contentDescription == "Select folder GammaPack" }.isChecked = true
+            collectViews(decor).filterIsInstance<CheckBox>().first { it.contentDescription == "Select loose_note.txt" }.isChecked = true
+            Shadows.shadowOf(activity.mainLooper).idle()
+            measureAndLayout(decor, 720, 1600)
+            assertTrue(
+                "Selection bar must report mixed folder + file selection: ${visibleTexts(decor)}",
+                visibleTexts(decor).any { it.contains("1 folder, 1 file") }
+            )
+
+            collectViews(decor).filterIsInstance<Button>().last { it.visibility == View.VISIBLE && it.text == "More ▾" }.performClick()
+            val delMenu = awaitDialog(doneMove)
+            val delMenuShadow = Shadows.shadowOf(delMenu)
+            val delIdx = (0 until delMenuShadow.items.size).first { delMenuShadow.items[it].toString().contains("Delete from device") }
+            delMenuShadow.clickOnItem(delIdx)
+
+            val confirmDel = awaitDialog(delMenu)
+            confirmDel.getButton(AlertDialog.BUTTON_POSITIVE).performClick() // "Delete permanently"
+
+            val doneDel = awaitDialog(confirmDel)
+            doneDel.getButton(AlertDialog.BUTTON_POSITIVE).performClick() // "Done"
+            Shadows.shadowOf(activity.mainLooper).idle()
+
+            assertFalse("GammaPack must be deleted", gammaFile.exists())
+            assertFalse("GammaPack folder must be deleted", File(tempStorageRoot, "Download/GammaPack").exists())
+            assertFalse("Standalone loose_note.txt must be deleted", looseFile.exists())
+
+            // 3. Switch back to List, enter ArchiveTarget, RENAME single selected folder AlphaPack -> AlphaRenamed.
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "List" }.performClick()
+            waitForText(activity, decor, 720, 1600) { it.contains("ArchiveTarget") }
+            tapRow("ArchiveTarget")
+            waitForText(activity, decor, 720, 1600) { it.contains("AlphaPack") && it.contains("BetaPack") }
+
+            collectViews(decor).filterIsInstance<CheckBox>().first { it.contentDescription == "Select folder AlphaPack" }.isChecked = true
+            Shadows.shadowOf(activity.mainLooper).idle()
+            collectViews(decor).filterIsInstance<Button>().last { it.visibility == View.VISIBLE && it.text == "More ▾" }.performClick()
+            val renMenu = awaitDialog(doneDel)
+            val renMenuShadow = Shadows.shadowOf(renMenu)
+            val renIdx = (0 until renMenuShadow.items.size).first { del -> renMenuShadow.items[del].toString().contains("Rename folder") }
+            renMenuShadow.clickOnItem(renIdx)
+
+            val renDlg = awaitDialog(renMenu)
+            collectViews(renDlg.window!!.decorView).filterIsInstance<EditText>().first().setText("AlphaRenamed")
+            renDlg.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+            waitForText(activity, decor, 720, 1600) { it.contains("AlphaRenamed") }
+            assertTrue("Renamed folder must keep nested file", File(tempStorageRoot, "Download/ArchiveTarget/AlphaRenamed/sub/doc_a.txt").isFile)
+
+            // 4. Select BOTH AlphaRenamed and BetaPack -> tap Upload -> Drive destination dialog opens with 2 nested files!
+            collectViews(decor).filterIsInstance<CheckBox>().first { it.contentDescription == "Select folder AlphaRenamed" }.isChecked = true
+            collectViews(decor).filterIsInstance<CheckBox>().first { it.contentDescription == "Select folder BetaPack" }.isChecked = true
+            Shadows.shadowOf(activity.mainLooper).idle()
+            collectViews(decor).filterIsInstance<Button>().first { it.visibility == View.VISIBLE && it.text == "Upload" }.performClick()
+
+            val driveDlg = awaitDialog(renDlg)
+            val driveTexts = visibleTexts(driveDlg.window!!.decorView)
+            assertTrue(
+                "Drive destination browser must receive all nested files from both selected folders: $driveTexts",
+                driveTexts.any { it.contains("2 files") }
+            )
+            driveDlg.dismiss()
+        } finally {
+            journal.close()
+            controller.pause().stop().destroy()
+        }
+    }
+
     class InMemoryDocsProvider : ContentProvider() {
         companion object {
             var file: File? = null

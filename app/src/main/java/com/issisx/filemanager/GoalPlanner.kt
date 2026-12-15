@@ -239,8 +239,15 @@ object GoalPlanner {
         )
     }
 
+    private val WORD_TOKEN_REGEX = Regex("""[\p{L}\p{N}]+""")
+    private val CAMEL_SPLIT_REGEX = Regex("""([a-z0-9])([A-Z])""")
+
+    private fun checkActive() {
+        if (Thread.currentThread().isInterrupted) throw InterruptedException("Cancelled")
+    }
+
     private fun subjectTokens(text: String): List<String> =
-        Regex("""[\p{L}\p{N}]+""").findAll(text.replace(Regex("""([a-z0-9])([A-Z])"""), "$1 $2").lowercase(Locale.ROOT))
+        WORD_TOKEN_REGEX.findAll(CAMEL_SPLIT_REGEX.replace(text, "$1 $2").lowercase(Locale.ROOT))
             .map { it.value }.toList()
 
     private fun normalizedTerm(term: String): String = when {
@@ -254,15 +261,19 @@ object GoalPlanner {
         """(?i)\b(?:into|to folder|in folder|move to)\s+(?:"([^"]+)"|“([^”]+)”|'([^']+)'|([A-Za-z0-9 _./-]{2,80}?)(?=\s+(?:and|also|then|for|from|before|after|without|with)\b|[;,!?]|\.$|$))"""
     )
 
-    internal fun matchesNamedSubject(intent: GoalIntent, vararg evidence: String): Boolean =
-        evidence.any { field ->
+    internal fun matchesNamedSubject(intent: GoalIntent, vararg evidence: String): Boolean {
+        val targets = intent.namedSubjects.map { subjectTokens(it) }.filter { it.isNotEmpty() }
+        if (targets.isEmpty()) return false
+        return evidence.any { field ->
+            if (field.isEmpty()) return@any false
             val words = subjectTokens(field)
-            intent.namedSubjects.any { name ->
-                val target = subjectTokens(name)
-                target.isNotEmpty() && (words.windowed(target.size).any { it == target } ||
-                    words.any { it == target.joinToString("") })
+            if (words.isEmpty()) return@any false
+            targets.any { target ->
+                words.windowed(target.size).any { it == target } ||
+                    words.any { it == target.joinToString("") }
             }
         }
+    }
 
     private fun matchesSubject(intent: GoalIntent, vararg evidence: String): Boolean {
         if (intent.namedSubjects.isNotEmpty()) return matchesNamedSubject(intent, *evidence)
@@ -323,8 +334,10 @@ object GoalPlanner {
         index: Index?,
         store: GoalPlanStore,
         selectedModel: Haiku.ClaudeModel,
-        progress: (String) -> Unit = {}
+        progress: (String) -> Unit = {},
+        pendingCatalogDirs: Long = 0L
     ): GoalPlanStore.PlanRecord {
+        checkActive()
         val cleanGoal = goalText.trim()
         require(cleanGoal.isNotEmpty()) { "Enter a goal first" }
 
@@ -334,68 +347,140 @@ object GoalPlanner {
         val totalCatalogFiles = scopedItems.size
 
         progress("Checking saved file intelligence…")
+        checkActive()
         val cachedIntel = store.getIntelForItems(scopedItems)
         progress("Searching indexed file contents…")
+        checkActive()
         val contentHits = LinkedHashMap<String, Retrieval.Hit>()
         if (index != null && intent.keywords.isNotEmpty()) {
             try {
                 val query = intent.keywords.joinToString(" ")
-                val (hits, _) = index.sharedSearch(snapshot, query, limit = 80)
+                // Exact named-project scopes only admit literal evidence matches, so skip vector scans there.
+                val (hits, _) = index.sharedContentSearch(
+                    snapshot = snapshot,
+                    query = query,
+                    scope = scope,
+                    limit = 80,
+                    includeSemantic = intent.namedSubjects.isEmpty(),
+                    maxSemanticMillis = 2_500L
+                )
                 for (h in hits) {
                     if (scope.includes(h.path) && !contentHits.containsKey(h.path)) {
                         contentHits[h.path] = h
                     }
                 }
-            } catch (_: Exception) {
+            } catch (ie: InterruptedException) {
+                throw ie
+            } catch (e: VirtualMachineError) {
+                throw e
+            } catch (_: Throwable) {
                 // Content search falls back gracefully if index is empty or permission is absent in unit tests.
             }
         }
 
-        // Read cached excerpts for all scoped items (bounded fast SQLite read)
+        val indexedInScope = if (index != null) {
+            try {
+                index.sharedIndexedCount(storageRoot, scope)
+            } catch (ie: InterruptedException) {
+                throw ie
+            } catch (_: Exception) {
+                0
+            }
+        } else {
+            0
+        }
+
+        // Prioritize path/content matches first so large scopes (>800 files) never miss relevant cached excerpts.
+        checkActive()
+        val excerptCandidates = if (scopedItems.size <= 800) {
+            scopedItems
+        } else {
+            val prioritized = ArrayList<Recovery.Item>(800)
+            val seen = HashSet<String>(1024)
+            for (item in scopedItems) {
+                checkActive()
+                if (item.path in contentHits ||
+                    (intent.keywords.isNotEmpty() && intent.keywords.any { item.path.contains(it, ignoreCase = true) })
+                ) {
+                    if (seen.add(item.path)) {
+                        prioritized.add(item)
+                        if (prioritized.size >= 800) break
+                    }
+                }
+            }
+            if (prioritized.size < 800) {
+                for (item in scopedItems) {
+                    if (seen.add(item.path)) {
+                        prioritized.add(item)
+                        if (prioritized.size >= 800) break
+                    }
+                }
+            }
+            prioritized
+        }
         val cachedExcerpts = try {
-            index?.cachedExcerpts(storageRoot, scopedItems.take(800), maxChars = 500).orEmpty()
+            index?.cachedExcerpts(storageRoot, excerptCandidates, maxChars = 500).orEmpty()
+        } catch (ie: InterruptedException) {
+            throw ie
         } catch (_: Exception) {
             emptyMap()
         }
 
-        // Fast bounded local text sniff for unindexed small plain-text files so local planning sees content immediately
+        // Fast bounded local text sniff for unindexed small plain-text files so local planning works even with incomplete indexes.
         val localExcerpts = HashMap<String, String>(cachedExcerpts)
         // Only reuse actual excerpts, never a previous goal's inferred topic or summary as proof.
         cachedIntel.forEach { (path, intel) ->
             if (intel.excerpt.isNotBlank()) localExcerpts.putIfAbsent(path, intel.excerpt)
         }
+        val sniffCandidates = scopedItems.filter { item ->
+            !localExcerpts.containsKey(item.path) &&
+                item.bytes in 1L..MAX_LOCAL_TEXT_BYTES &&
+                item.file.extension.lowercase(Locale.ROOT) in PLAIN_TEXT_EXTS
+        }.sortedWith(
+            compareByDescending<Recovery.Item> { item ->
+                intent.keywords.isNotEmpty() && intent.keywords.any { item.path.contains(it, ignoreCase = true) }
+            }.thenByDescending { it.modified }
+        )
         var quickReadCount = 0
-        for (item in scopedItems.sortedByDescending { it.modified }) {
+        for (item in sniffCandidates) {
+            checkActive()
             if (quickReadCount >= MAX_LOCAL_EXCERPT_FILES) break
-            if (localExcerpts.containsKey(item.path)) continue
-            if (item.bytes in 1L..MAX_LOCAL_TEXT_BYTES && item.file.extension.lowercase(Locale.ROOT) in PLAIN_TEXT_EXTS) {
-                val snippet = readSmallTextSnippet(item.file)
-                if (snippet.isNotBlank()) {
-                    localExcerpts[item.path] = snippet
-                    quickReadCount++
-                }
+            val snippet = readSmallTextSnippet(item.file)
+            if (snippet.isNotBlank()) {
+                localExcerpts[item.path] = snippet
+                quickReadCount++
             }
         }
 
+        progress("Matching files to your goal…")
         fun subjectMatches(item: Recovery.Item): Boolean {
-            if (!permitsScope(intent, item, localExcerpts[item.path].orEmpty(), contentHits[item.path]?.text.orEmpty())) return false
+            val excerpt = localExcerpts[item.path].orEmpty()
+            val hitText = contentHits[item.path]?.text.orEmpty()
+            if (!permitsScope(intent, item, excerpt, hitText)) return false
             return when {
                 intent.namedSubjects.isNotEmpty() || intent.keywords.isNotEmpty() ->
-                    matchesSubject(intent, item.path, localExcerpts[item.path].orEmpty(), contentHits[item.path]?.text.orEmpty())
+                    matchesSubject(intent, item.path, excerpt, hitText)
                 else -> matchesTypeFilter(item, intent.typeFilters)
             }
         }
-        val relevantPaths = scopedItems.asSequence().filter(::subjectMatches).map { it.path }.toHashSet()
+        val relevantPaths = HashSet<String>()
+        scopedItems.forEachIndexed { idx, item ->
+            if ((idx and 255) == 0) checkActive()
+            if (subjectMatches(item)) relevantPaths.add(item.path)
+        }
 
         // Exact duplicates are a separate operation, not a fallback for a failed project search.
         val duplicateGroups = if (intent.wantsDuplicates || intent.broadRecovery) {
             progress("Checking exact duplicate copies…")
+            checkActive()
             val minBytes = if (intent.wantsDuplicates) 1L else 1024L * 1024L
             val duplicateItems = if (intent.hasSubject) scopedItems.filter { it.path in relevantPaths }
                 else scopedItems.filter { permitsScope(intent, it, localExcerpts[it.path].orEmpty()) }
             val subSnap = Recovery.Snapshot(snapshot.root, duplicateItems, snapshot.skipped, 0L)
             try {
                 Recovery.duplicates(subSnap, minBytes = minBytes, progress = progress).groups
+            } catch (ie: InterruptedException) {
+                throw ie
             } catch (_: Exception) {
                 emptyList()
             }
@@ -404,6 +489,7 @@ object GoalPlanner {
         }
 
         progress("Analyzing cross-folder relationships…")
+        checkActive()
         val planId = UUID.randomUUID().toString()
         val actions = ArrayList<GoalPlanStore.PlanAction>()
         val assignedPaths = HashSet<String>()
@@ -765,7 +851,10 @@ object GoalPlanner {
             else -> scopedItems.size.coerceAtMost(MAX_PLAN_CANDIDATES)
         }
         val batchCount = if (intent.duplicateOnly || candidateCount == 0) 0 else ceil(candidateCount.toDouble() / DEFAULT_AI_BATCH_SIZE).toInt()
-        val indexedCount = scopedItems.count { localExcerpts.containsKey(it.path) || contentHits.containsKey(it.path) }
+        val indexedCount = maxOf(
+            indexedInScope.coerceAtMost(totalCatalogFiles),
+            scopedItems.count { localExcerpts.containsKey(it.path) || contentHits.containsKey(it.path) }
+        )
         val reusedCount = cachedIntel.size
         val distinctDirs = actions.map { it.sourcePath.substringBeforeLast('/', "") }.toSet().size
 
@@ -776,6 +865,12 @@ object GoalPlanner {
             if (distinctDirs > 1) append(" · related files found across $distinctDirs folders")
             if (totalCatalogFiles > actions.size) {
                 append(" · ${actions.size} prioritized for this plan")
+            }
+            if (pendingCatalogDirs > 0L) {
+                append(" · folder scan still running ($pendingCatalogDirs pending)")
+            }
+            if (index != null && indexedInScope < totalCatalogFiles) {
+                append(" · content index partial ($indexedInScope/$totalCatalogFiles indexed)")
             }
             append(".")
         }
@@ -855,9 +950,12 @@ object GoalPlanner {
         require(unanalyzed.isNotEmpty()) { "All candidate files in this plan have already been analyzed." }
 
         val slice = unanalyzed.take(clampedSize)
+        checkActive()
         val cachedIntel = store.getIntelForItems(slice)
         val cachedExcerpts = try {
             index?.cachedExcerpts(storageRoot, slice, maxChars = 500).orEmpty()
+        } catch (ie: InterruptedException) {
+            throw ie
         } catch (_: Exception) {
             emptyMap()
         }

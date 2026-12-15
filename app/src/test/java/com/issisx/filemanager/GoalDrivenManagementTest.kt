@@ -773,4 +773,306 @@ class GoalDrivenManagementTest {
             refinedA2.included
         )
     }
+
+    @Test
+    fun largeCollectionGoalPlanningCompletesFastWithIncompleteIndexAndRespectsInterrupt() {
+        // Reproduce Screenshot 1 on a large realistic collection (1,500+ files, 2,400+ indexed chunks with BLOBs,
+        // partial index coverage, and pending catalog directories).
+        val targetPathMatched = writeFile(
+            "Download/old-projects/financial_watchdog_v2/architecture_notes.md",
+            "Financial Watchdog v2 architecture overview and alert rules"
+        )
+        val targetContentMatched = writeFile(
+            "Download/misc_archives/quarterly_audit_2022.bin",
+            "binary-placeholder"
+        )
+        val targetUnindexedPlainText = writeFile(
+            "Download/scratch/legacy_notes_2021.txt",
+            "Notes from the Financial Watchdog pilot deployment and retirement checklist"
+        )
+        val outsideScopeWatchdog = writeFile(
+            "Documents/financial_watchdog_keep/spec.txt",
+            "Financial Watchdog spec outside /Download scope must NOT be touched"
+        )
+        val unrelatedProject1 = writeFile(
+            "Download/CryptoTracker/ledger_report.txt",
+            "CryptoTracker 2025 bitcoin and ethereum portfolio ledger"
+        )
+        val unrelatedProject2 = writeFile(
+            "Download/SmartThings/MultiPatch.apk",
+            "apk-binary-data"
+        )
+
+        // Create 1,200 unrelated files under /Download and 300 outside /Download (1,500+ total).
+        val fillerDownloadItems = ArrayList<Recovery.Item>(1200)
+        for (i in 0 until 1200) {
+            val dir = File(rootDir, "Download/bulk_${i % 25}").apply { mkdirs() }
+            val f = File(dir, "item_$i.dat")
+            f.writeBytes(byteArrayOf(1, 2, 3, (i and 0xFF).toByte()))
+            fillerDownloadItems.add(Recovery.Item(f, "Download/bulk_${i % 25}/item_$i.dat", f.length(), f.lastModified()))
+        }
+        for (i in 0 until 300) {
+            val dir = File(rootDir, "Pictures/album_${i % 10}").apply { mkdirs() }
+            File(dir, "img_$i.jpg").writeBytes(byteArrayOf(9, 8, 7))
+        }
+
+        // Populate intelligence.db with 2,400+ chunks including 1,536-byte neural vector BLOBs (partial index:
+        // only 800 of the 1,200+ Download files are indexed, plus 300 outside-scope files).
+        val index = Index(context)
+        try {
+            val db = index.writableDatabase
+            val sharedRootKey = "shared:${rootDir.canonicalFile.absolutePath}"
+            val fakeVector = ByteArray(384 * 4) { 0x3F }
+            db.beginTransactionNonExclusive()
+            try {
+                // Index the content-only target inside /Download
+                val cvFile = android.content.ContentValues().apply {
+                    put("root", sharedRootKey)
+                    put("id", targetContentMatched.path)
+                    put("name", targetContentMatched.file.name)
+                    put("path", targetContentMatched.path)
+                    put("mime", "application/octet-stream")
+                    put("size", targetContentMatched.bytes)
+                    put("modified", targetContentMatched.modified)
+                    put("state", "indexed")
+                    put("detail", "ok")
+                    put("model", "test-model")
+                }
+                db.insert("files", null, cvFile)
+                db.insert("chunks", null, android.content.ContentValues().apply {
+                    put("root", sharedRootKey)
+                    put("id", targetContentMatched.path)
+                    put("part", "page 1")
+                    put("body", "Financial Watchdog compliance monitoring alert pipeline summary")
+                    put("vector", fakeVector)
+                })
+
+                // Index 800 filler Download files (2 chunks each = 1,600 chunks with BLOBs)
+                for (i in 0 until 800) {
+                    val item = fillerDownloadItems[i]
+                    db.insert("files", null, android.content.ContentValues().apply {
+                        put("root", sharedRootKey)
+                        put("id", item.path)
+                        put("name", item.file.name)
+                        put("path", item.path)
+                        put("mime", "application/octet-stream")
+                        put("size", item.bytes)
+                        put("modified", item.modified)
+                        put("state", "indexed")
+                        put("detail", "ok")
+                        put("model", "test-model")
+                    })
+                    for (c in 0 until 2) {
+                        db.insert("chunks", null, android.content.ContentValues().apply {
+                            put("root", sharedRootKey)
+                            put("id", item.path)
+                            put("part", "chunk $c")
+                            put("body", "Routine download cache payload batch $i part $c unrelated archive data")
+                            put("vector", fakeVector)
+                        })
+                    }
+                }
+
+                // Index outside-scope Financial Watchdog file (must NOT leak into /Download scope)
+                db.insert("files", null, android.content.ContentValues().apply {
+                    put("root", sharedRootKey)
+                    put("id", outsideScopeWatchdog.path)
+                    put("name", outsideScopeWatchdog.file.name)
+                    put("path", outsideScopeWatchdog.path)
+                    put("mime", "text/plain")
+                    put("size", outsideScopeWatchdog.bytes)
+                    put("modified", outsideScopeWatchdog.modified)
+                    put("state", "indexed")
+                    put("detail", "ok")
+                    put("model", "test-model")
+                })
+                db.insert("chunks", null, android.content.ContentValues().apply {
+                    put("root", sharedRootKey)
+                    put("id", outsideScopeWatchdog.path)
+                    put("part", "body")
+                    put("body", "Financial Watchdog architecture outside scope")
+                    put("vector", fakeVector)
+                })
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+
+            // Scoped scan walks ONLY /Download (verifying Recovery.scan(root, startPath))
+            val scopedSnap = Recovery.scan(rootDir, "Download")
+            assertTrue("Scoped scan must walk only Download files", scopedSnap.items.all { it.path.startsWith("Download/") })
+            assertTrue("Scoped scan should contain 1,200+ Download files", scopedSnap.items.size >= 1205)
+
+            val startedMs = System.currentTimeMillis()
+            val plan = GoalPlanner.buildLocalPlan(
+                goalText = "Gather up my old \"financial Watchdog\" project files and get rid of them. No other projects.",
+                scopeFolder = "Download",
+                storageRoot = rootDir,
+                snapshot = scopedSnap,
+                index = index,
+                store = store,
+                selectedModel = Haiku.ClaudeModel.HAIKU,
+                pendingCatalogDirs = 12L
+            )
+            val elapsedMs = System.currentTimeMillis() - startedMs
+            assertTrue("Large-collection goal planning must complete rapidly (took ${elapsedMs}ms)", elapsedMs < 8_000L)
+
+            val plannedPaths = plan.actions.map { it.sourcePath }.toSet()
+            assertTrue("Must find path-matched Financial Watchdog file: $plannedPaths", targetPathMatched.path in plannedPaths)
+            assertTrue("Must find content-indexed Financial Watchdog file: $plannedPaths", targetContentMatched.path in plannedPaths)
+            assertTrue("Must find unindexed plain-text Financial Watchdog file via local fallback: $plannedPaths", targetUnindexedPlainText.path in plannedPaths)
+            assertFalse("Must respect /Download scope boundary", outsideScopeWatchdog.path in plannedPaths)
+            assertFalse("Must exclude unrelated CryptoTracker project", unrelatedProject1.path in plannedPaths)
+            assertFalse("Must exclude unrelated SmartThings APK", unrelatedProject2.path in plannedPaths)
+            assertTrue(
+                "All heuristic DELETE actions must remain unchecked by default for safety",
+                plan.actions.filter { it.actionType == GoalPlanStore.ActionType.DELETE }.all { !it.included }
+            )
+            assertTrue(
+                "Coverage summary must report incomplete catalog & partial index clearly: ${plan.coverageSummary}",
+                plan.coverageSummary.contains("folder scan still running (12 pending)") &&
+                    plan.coverageSummary.contains("content index partial (801/1205 indexed)")
+            )
+
+            // Verify immediate interruptibility: pre-interrupted thread must throw InterruptedException, never stall or swallow it.
+            var threwInterrupted = false
+            val t = Thread {
+                Thread.currentThread().interrupt()
+                try {
+                    GoalPlanner.buildLocalPlan(
+                        goalText = "Gather up my old \"financial Watchdog\" project files and get rid of them. No other projects.",
+                        scopeFolder = "Download",
+                        storageRoot = rootDir,
+                        snapshot = scopedSnap,
+                        index = index,
+                        store = store,
+                        selectedModel = Haiku.ClaudeModel.HAIKU
+                    )
+                } catch (_: InterruptedException) {
+                    threwInterrupted = true
+                }
+            }
+            t.start()
+            t.join(3_000L)
+            assertFalse("Interrupted planning thread must exit promptly", t.isAlive)
+            assertTrue("GoalPlanner.buildLocalPlan must propagate InterruptedException", threwInterrupted)
+        } finally {
+            index.dispose()
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], shadows = [RecoveryActivityUiTest.TestEnvironmentShadow::class])
+    fun safeBatchFolderOperationsAndCatalogSync() {
+        val fA1 = writeFile("Download/BatchA/sub/a1.txt", "alpha-one")
+        val fA2 = writeFile("Download/BatchA/a2.txt", "alpha-two")
+        val fB1 = writeFile("Download/BatchB/b1.txt", "beta-one")
+        val fProtected = writeFile("Android/data/com.other/keep.txt", "protected")
+        val destDir = File(rootDir, "Download/MovedHere").apply { mkdirs() }
+        assertTrue(destDir.isDirectory)
+
+        // 1. Deduplication removes nested child folders and nested files already covered by parent folder.
+        val (dedupedFolders, dedupedFiles) = FileActions.dedupeSelection(
+            folders = listOf("Download/BatchA/sub", "Download/BatchA", "Download/BatchB"),
+            items = listOf(fA1, fA2, fProtected)
+        )
+        assertEquals(listOf("Download/BatchA", "Download/BatchB"), dedupedFolders)
+        assertEquals(listOf(fProtected.path), dedupedFiles.map { it.path })
+
+        // 2. Inspect folder counts nested files and bytes accurately.
+        val inspectedA = FileActions.inspectFolder(rootDir, "Download/BatchA")
+        assertEquals(2, inspectedA.files.size)
+        assertEquals(fA1.bytes + fA2.bytes, inspectedA.totalBytes)
+        assertEquals(1, inspectedA.nestedFolders)
+
+        // 3. Protected paths and self/descendant moves are rejected safely.
+        org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+            FileActions.deleteFolder(rootDir, "Android/data")
+        }
+        org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+            FileActions.moveFolder(rootDir, "Download/BatchA", "Download/BatchA/sub")
+        }
+
+        // 4. Move folder + verify no-overwrite collision guard.
+        val moveRes = FileActions.moveFolder(rootDir, "Download/BatchA", "Download/MovedHere")
+        assertEquals("Download/MovedHere/BatchA", moveRes.destinationPath)
+        assertFalse(File(rootDir, "Download/BatchA").exists())
+        assertTrue(File(rootDir, "Download/MovedHere/BatchA/sub/a1.txt").isFile)
+
+        // Recreate BatchA and verify moving into Download/MovedHere refuses to overwrite existing BatchA.
+        writeFile("Download/BatchA/conflict.txt", "do-not-overwrite")
+        org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+            FileActions.moveFolder(rootDir, "Download/BatchA", "Download/MovedHere")
+        }
+        assertTrue("Original moved folder must remain untouched", File(rootDir, "Download/MovedHere/BatchA/sub/a1.txt").isFile)
+
+        // 5. Rename folder safely via StorageToolkit.renameFolder.
+        val renamed = StorageToolkit.renameFolder(rootDir, "Download/MovedHere/BatchA", "BatchRenamed")
+        assertEquals("Download/MovedHere/BatchRenamed", renamed)
+        assertTrue(File(rootDir, "Download/MovedHere/BatchRenamed/sub/a1.txt").isFile)
+
+        // 6. Delete folder removes regular files & subdirs cleanly, while skipping symlinks without following them.
+        val outsideTarget = writeFile("Documents/symlink_target_keep.txt", "must-stay-intact")
+        val linkPath = File(rootDir, "Download/BatchB/escape_link.txt").toPath()
+        java.nio.file.Files.createSymbolicLink(linkPath, outsideTarget.file.toPath())
+        val delWithLink = FileActions.deleteFolder(rootDir, "Download/BatchB")
+        assertEquals("Regular file inside BatchB must be deleted", 1, delWithLink.deletedFiles)
+        assertTrue("Symlink must be reported skipped", delWithLink.skipped.any { it.contains("Symbolic link") })
+        assertTrue("Symlink target outside BatchB must NEVER be deleted", outsideTarget.file.isFile)
+        assertFalse("Regular file inside BatchB is gone", fB1.file.exists())
+
+        // Clean folder without symlinks is deleted completely.
+        val cleanDel = FileActions.deleteFolder(rootDir, "Download/BatchA")
+        assertEquals(1, cleanDel.deletedFiles)
+        assertFalse(File(rootDir, "Download/BatchA").exists())
+
+        // 7. Catalog & GoalPlanStore folder mutations stay consistent.
+        org.robolectric.shadows.ShadowEnvironment.setExternalStorageState(android.os.Environment.MEDIA_MOUNTED)
+        val envRoot = android.os.Environment.getExternalStorageDirectory().canonicalFile.apply { mkdirs() }
+        val catSample = File(envRoot, "Download/BatchCatTest/sub/file.txt").apply {
+            parentFile?.mkdirs()
+            writeText("catalog-folder-test")
+        }
+        val catalogDb = "cat-test-${UUID.randomUUID()}.db"
+        val catalog = FileCatalog(context, catalogDb)
+        try {
+            catalog.requestRefresh()
+            catalog.populate({}, {})
+            assertTrue(catalog.snapshot(Recovery.SearchScope("Download/BatchCatTest", true)).items.isNotEmpty())
+            catalog.recordFolderMoved("Download/BatchCatTest", "Download/BatchMovedCat")
+            assertTrue(catalog.snapshot(Recovery.SearchScope("Download/BatchCatTest", true)).items.isEmpty())
+            assertTrue(catalog.snapshot(Recovery.SearchScope("Download/BatchMovedCat", true)).items.isNotEmpty())
+            catalog.recordFolderDeleted("Download/BatchMovedCat")
+            assertTrue(catalog.snapshot(Recovery.SearchScope("Download/BatchMovedCat", true)).items.isEmpty())
+        } finally {
+            catalog.close()
+            context.deleteDatabase(catalogDb)
+            catSample.parentFile?.parentFile?.deleteRecursively()
+        }
+
+        store.saveIntel(
+            listOf(
+                GoalPlanStore.FileIntel(
+                    path = "Download/FolderX/doc.txt",
+                    bytes = 10,
+                    modified = 100,
+                    category = "Documents",
+                    topic = "Test",
+                    projectTag = "proj",
+                    summary = "sum",
+                    excerpt = "exc",
+                    evidenceSource = "test",
+                    uncertainty = "",
+                    confidence = GoalPlanStore.Confidence.HIGH,
+                    modelUsed = "local",
+                    updatedAt = 1L
+                )
+            )
+        )
+        store.recordFolderMutation("Download/FolderX", "Download/FolderY")
+        val movedItem = Recovery.Item(File(rootDir, "Download/FolderY/doc.txt"), "Download/FolderY/doc.txt", 10, 100)
+        assertEquals("proj", store.getIntelForItems(listOf(movedItem))[movedItem.path]?.projectTag)
+        store.recordFolderMutation("Download/FolderY", null)
+        assertTrue(store.getIntelForItems(listOf(movedItem)).isEmpty())
+    }
 }
