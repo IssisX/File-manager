@@ -1341,7 +1341,7 @@ class RecoveryActivityUiTest {
             val foldedRightHeading = collectViews(decor).filterIsInstance<TextView>().first { it.text == "Largest folders" }
             assertEquals("Folded Storage sections should stack vertically", screenLeft(foldedLeftHeading), screenLeft(foldedRightHeading))
             val grid = collectViews(decor).filterIsInstance<GridView>().first()
-            assertEquals("Folded GridView columnWidth should be 136dp", UiKit.dp(activity, 136), grid.requestedColumnWidth)
+            assertEquals("Folded GridView columnWidth should be 152dp", UiKit.dp(activity, 152), grid.requestedColumnWidth)
 
             // Live unfold via onConfigurationChanged (720dp wide): must reflow in place without Activity recreation!
             val unfoldedConfig = Configuration(activity.resources.configuration).apply {
@@ -1362,7 +1362,7 @@ class RecoveryActivityUiTest {
                 "Unfolded Storage must place Largest folders beside Free up space (${screenLeft(unfoldedRight)} > ${screenLeft(unfoldedLeft)})",
                 screenLeft(unfoldedRight) > screenLeft(unfoldedLeft) + 200
             )
-            assertEquals("Unfolded GridView columnWidth should adapt to 152dp", UiKit.dp(activity, 152), grid.requestedColumnWidth)
+            assertEquals("Unfolded GridView columnWidth should adapt to 196dp", UiKit.dp(activity, 196), grid.requestedColumnWidth)
 
             // Refold back to 360dp -> cleanly returns to single-column vertical stack.
             val refoldedConfig = Configuration(activity.resources.configuration).apply {
@@ -1379,7 +1379,7 @@ class RecoveryActivityUiTest {
             val refoldedLeft = collectViews(decor).filterIsInstance<TextView>().first { it.text == "Free up space" }
             val refoldedRight = collectViews(decor).filterIsInstance<TextView>().first { it.text == "Largest folders" }
             assertEquals("Refolded Storage should return to vertical stack", screenLeft(refoldedLeft), screenLeft(refoldedRight))
-            assertEquals("Refolded GridView columnWidth should return to 136dp", UiKit.dp(activity, 136), grid.requestedColumnWidth)
+            assertEquals("Refolded GridView columnWidth should return to 152dp", UiKit.dp(activity, 152), grid.requestedColumnWidth)
         } finally {
             controller.pause().stop().destroy()
         }
@@ -1587,8 +1587,7 @@ class RecoveryActivityUiTest {
                 safHits = emptyList(),
                 safSearchPerformed = false,
                 onRefreshOverview = { retried = true },
-                onIndexNext250 = {},
-                onIndexChosenFolder = {},
+                onIndexDeviceFiles = {},
                 onToggleIssues = {},
                 onChooseExternalFolder = {},
                 onIndexExternalFolder = { _, _ -> },
@@ -1768,21 +1767,20 @@ class RecoveryActivityUiTest {
             val toolsShadow = Shadows.shadowOf(toolsDlg)
             toolsShadow.clickOnItem(1) // "Search inside files"
 
-            waitForText(activity, decor, 720, 1600) { it.contains("Index next 250") && it.contains("Choose folder…") }
+            waitForText(activity, decor, 720, 1600) { it.contains("Index device files") && it.contains("Choose folder…") }
 
-            // 1. Run "Index next 250" twice WITHOUT leaving Index screen.
-            awaitEnabledButton("Index next 250").performClick()
+            // 1. Run "Index device files" twice WITHOUT leaving Index screen.
+            awaitEnabledButton("Index device files").performClick()
             waitForText(activity, decor, 720, 1600) { it.contains("Latest index run") }
-            val idxNextAgain = awaitEnabledButton("Index next 250")
-            assertTrue("Index next 250 must re-enable after run", idxNextAgain.isEnabled)
-            assertTrue("Index folder… must re-enable after run", awaitEnabledButton("Index folder…").isEnabled)
+            val idxNextAgain = awaitEnabledButton("Index device files")
+            assertTrue("Index device files must re-enable after run", idxNextAgain.isEnabled)
             assertTrue("Choose folder… must re-enable after run", awaitEnabledButton("Choose folder…").isEnabled)
 
             idxNextAgain.performClick()
             waitForText(activity, decor, 720, 1600) { texts ->
                 texts.any { it.contains("Processed 0") && it.contains("reused") }
             }
-            assertTrue("Index next 250 must stay enabled after second tap", awaitEnabledButton("Index next 250").isEnabled)
+            assertTrue("Index device files must stay enabled after second tap", awaitEnabledButton("Index device files").isEnabled)
 
             // 2. Attach external folder via Choose folder… and persist tree permission.
             awaitEnabledButton("Choose folder…").performClick()
@@ -1852,7 +1850,7 @@ class RecoveryActivityUiTest {
                 "Search attached folder… must still re-enable after failed search without leaving Index",
                 awaitEnabledButton("Search attached folder…").isEnabled
             )
-            assertTrue("Index next 250 must still re-enable after failed search", awaitEnabledButton("Index next 250").isEnabled)
+            assertTrue("Index device files must still re-enable after failed search", awaitEnabledButton("Index device files").isEnabled)
         } finally {
             externalFile.delete()
             providerController.shutdown()
@@ -1901,10 +1899,10 @@ class RecoveryActivityUiTest {
             val toolsDlg = ShadowAlertDialog.getLatestAlertDialog()!!
             Shadows.shadowOf(toolsDlg).clickOnItem(1) // "Search inside files"
 
-            waitForText(activity, decor, 720, 1600) { it.contains("Index next 250") }
-            val indexBtn = awaitEnabledButton("Index next 250")
+            waitForText(activity, decor, 720, 1600) { it.contains("Index device files") }
+            val indexBtn = awaitEnabledButton("Index device files")
 
-            // Tap Index next 250 to start indexing in background...
+            // Tap Index device files to start indexing in background...
             indexBtn.performClick()
             Shadows.shadowOf(activity.mainLooper).idle()
 
@@ -2259,6 +2257,278 @@ class RecoveryActivityUiTest {
         } finally {
             FileActions.digestHookForTest = null
             journal.close()
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun haikuPricingIsSeparatedFromZeroDollarLocalPlanAndLargeCatalogBuildsFast() {
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also {
+            it.get().automaticIndexDownloadModelForTest = false
+        }.start().resume()
+        try {
+            val activity = controller.get()
+            val decor = activity.window.decorView
+            waitForText(activity, decor, 720, 1600) { it.contains("Goal planner") }
+
+            val gpLabel = collectViews(decor).filterIsInstance<TextView>().first { it.text == "Goal planner" }
+            var rowView: View? = gpLabel
+            while (rowView != null && !rowView.isClickable) rowView = rowView.parent as? View
+            rowView!!.performClick()
+
+            val texts = waitForText(activity, decor, 720, 1600) {
+                it.contains("On-device discovery (No AI)") && it.contains("Optional Claude AI refinement")
+            }
+            assertTrue("On-device section must carry '$0 · Local' badge: $texts", texts.contains("$0 · Local"))
+            assertTrue("On-device CTA must be 'Build local plan ($0)': $texts", texts.contains("Build local plan ($0)"))
+            assertTrue("Claude section must carry 'Paid API' badge: $texts", texts.contains("Paid API"))
+            assertTrue(
+                "Haiku cost guidance must explicitly warn that Haiku is a paid Anthropic API (not $0): $texts",
+                texts.any { it.contains("Paid Anthropic API") && it.contains("not $0") }
+            )
+            assertFalse(
+                "No label may pair Haiku with $0 or zero cost: $texts",
+                texts.any { it.contains("Haiku", ignoreCase = true) && (it.contains("zero cost", ignoreCase = true) || it.contains("Haiku ($0)", ignoreCase = true)) }
+            )
+
+            // Paid Claude CTA updates live when switching Haiku -> Sonnet without an API key configured
+            val paidBtn = collectViews(decor).filterIsInstance<Button>().first { it.text == "Add API key for paid Haiku…" }
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Sonnet · 20×" }.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            assertEquals("Paid CTA must update to Sonnet", "Add API key for paid Sonnet…", paidBtn.text.toString())
+
+            // Verify 50,000-file catalog local plan completes fast (< 3 seconds) with zero regex bottlenecks
+            val syntheticRoot = File(tempStorageRoot, "Synthetic50k")
+            File(syntheticRoot, "Projects/Taxes_2026").mkdirs()
+            val largeCatalog = ArrayList<Recovery.Item>(50_000)
+            for (i in 0 until 50_000) {
+                val rel = if (i % 500 == 0) "Projects/Taxes_2026/invoice_statement_$i.pdf"
+                else "Media/Archive_${i / 250}/clip_recording_$i.mp4"
+                val f = File(syntheticRoot, rel)
+                if (i % 500 == 0) f.writeBytes(ByteArray(64))
+                largeCatalog.add(Recovery.Item(f, rel, if (i % 500 == 0) 64L else 40_960L + (i % 1024), f.lastModified().takeIf { it > 0L } ?: 1_750_000_000_000L))
+            }
+            val perfStoreDb = "perf-goal-store-${UUID.randomUUID()}.db"
+            val perfStore = GoalPlanStore(activity, perfStoreDb)
+            try {
+                val t0 = System.nanoTime()
+                val fastBuild = GoalPlanner.buildLocalPlan(
+                    goalText = "Gather tax invoice statements into Documents/Taxes 2026",
+                    scopeFolder = "",
+                    storageRoot = syntheticRoot,
+                    snapshot = Recovery.Snapshot(syntheticRoot, largeCatalog, 0L, 10L),
+                    index = null,
+                    store = perfStore,
+                    selectedModel = Haiku.ClaudeModel.HAIKU
+                )
+                val elapsedMs = (System.nanoTime() - t0) / 1_000_000L
+                assertTrue("50k-file local plan took ${elapsedMs}ms (must be < 3000ms)", elapsedMs < 3_000L)
+                assertEquals("Expected bounded 40-item topic cluster across 50k files", 40, fastBuild.actions.size)
+            } finally {
+                perfStore.close()
+                activity.deleteDatabase(perfStoreDb)
+            }
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun gridListButtonLivesInFileToolbarLoadMoreSitsBelowFilesAndGridTilesStayReadable() {
+        // Seed >165 files (>160 initial catalog page) so Largest files renders pagination ("Load more") in the footer
+        val bulkDir = File(tempStorageRoot, "BulkMedia").apply { mkdirs() }
+        for (i in 1..175) {
+            File(bulkDir, "vacation_4k_highlight_reel_episode_%03d.mp4".format(i)).writeBytes(ByteArray(256 + i))
+        }
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also {
+            it.get().automaticIndexDownloadModelForTest = false
+        }.start().resume()
+        try {
+            val activity = controller.get()
+            val decor = activity.window.decorView
+            waitForText(activity, decor, 720, 1600) { it.contains("Refresh folder sizes") && it.contains("Largest files") }
+
+            fun screenTop(view: View): Int {
+                var y = view.top
+                var p = view.parent
+                while (p is View) {
+                    y += p.top
+                    p = p.parent
+                }
+                return y
+            }
+
+            // 1. Open Files: Grid/List button must NOT be in the top header bar alongside Settings; it must sit in the file toolbar.
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Files" }.performClick()
+            waitForText(activity, decor, 720, 1600) { it.contains("BulkMedia") && it.contains("Grid") }
+
+            val settingsBtn = collectViews(decor).filterIsInstance<Button>().first { it.text == "Settings" }
+            val topHeaderBar = settingsBtn.parent as ViewGroup
+            assertTrue(
+                "Top header bar must never contain Grid or List toggle",
+                collectViews(topHeaderBar).filterIsInstance<Button>().none { it.text == "Grid" || it.text == "List" }
+            )
+            val gridBtn = collectViews(decor).filterIsInstance<Button>().first { it.visibility == View.VISIBLE && it.text == "Grid" }
+            assertTrue(
+                "Grid toggle must sit inside the file organization toolbar below the search bar (${screenTop(gridBtn)} > ${screenTop(settingsBtn) + 80})",
+                screenTop(gridBtn) > screenTop(settingsBtn) + 80
+            )
+
+            // Switch to Grid inside BulkMedia and verify 2-line filename + size visibility without clipping
+            val bulkLabel = collectViews(decor).filterIsInstance<TextView>().first { it.text == "BulkMedia" }
+            var bulkRow: View? = bulkLabel
+            while (bulkRow != null && !bulkRow.isClickable) bulkRow = bulkRow.parent as? View
+            bulkRow!!.performClick()
+            waitForText(activity, decor, 720, 1600) { texts -> texts.any { it.startsWith("vacation_4k_") } }
+
+            collectViews(decor).filterIsInstance<Button>().first { it.visibility == View.VISIBLE && it.text == "Grid" }.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            measureAndLayout(decor, 720, 1600)
+
+            val fileGrid = collectViews(decor).filterIsInstance<GridView>().first()
+            assertEquals("GridView must be visible in Grid mode", View.VISIBLE, fileGrid.visibility)
+            val sampleTile = fileGrid.adapter.getView(0, null, fileGrid)
+            val colWidthPx = UiKit.dp(activity, 152)
+            sampleTile.measure(
+                View.MeasureSpec.makeMeasureSpec(colWidthPx, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+            )
+            sampleTile.layout(0, 0, sampleTile.measuredWidth, sampleTile.measuredHeight)
+            val tileLabels = collectViews(sampleTile).filterIsInstance<TextView>()
+            val nameView = tileLabels.first { it.text.toString().startsWith("vacation_4k_") }
+            val detailView = tileLabels.first { tv ->
+                val txt = tv.text.toString()
+                tv !== nameView && txt != "MP4" && txt.any { it.isDigit() }
+            }
+            assertEquals("Grid tile filename must allow 2 readable lines", 2, nameView.maxLines)
+            assertTrue("Grid tile size/detail must fit inside tile height without clipping", detailView.bottom <= sampleTile.measuredHeight)
+
+            // 2. Open Storage -> Largest files: verify duplicate 'Largest files' body heading is gone and 'Load more' sits BELOW the file list/grid
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Storage" }.performClick()
+            waitForText(activity, decor, 720, 1600) { it.contains("Largest files") }
+            val largestRowLabel = collectViews(decor).filterIsInstance<TextView>().first { it.text == "Largest files" }
+            var lr: View? = largestRowLabel
+            while (lr != null && !lr.isClickable) lr = lr.parent as? View
+            lr!!.performClick()
+
+            waitForText(activity, decor, 720, 1600) { texts -> texts.any { it.startsWith("Load more") } }
+            val largestHeadingCount = visibleTexts(decor).count { it == "Largest files" }
+            assertEquals("Only the single top app bar title should say 'Largest files' (no duplicate sub-heading)", 1, largestHeadingCount)
+
+            val loadMoreBtn = collectViews(decor).filterIsInstance<Button>().first { it.visibility == View.VISIBLE && it.text.toString().startsWith("Load more") }
+            val activeFileContainer = if (fileGrid.visibility == View.VISIBLE) fileGrid else collectViews(decor).filterIsInstance<ListView>().first()
+            assertTrue(
+                "Load more footer (${screenTop(loadMoreBtn)}) must sit BELOW the visible file container (${screenTop(activeFileContainer)})",
+                screenTop(loadMoreBtn) >= screenTop(activeFileContainer)
+            )
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun unifiedDeviceIndexingHasSingleEntryPointAndStaysPausedAfterStopOrPause() {
+        File(tempStorageRoot, "Documents/indexing_sample.txt").apply {
+            parentFile?.mkdirs()
+            writeText("Unified indexing verification content 2026")
+        }
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also {
+            it.get().automaticIndexDownloadModelForTest = false
+        }.start().resume()
+        try {
+            val activity = controller.get()
+            val decor = activity.window.decorView
+            waitForText(activity, decor, 720, 1600) { it.contains("Refresh folder sizes") }
+
+            // 1. Settings dialog must NOT expose a competing 'Index next 250' button — only 'Open search index'.
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Settings" }.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            val settingsDlg = ShadowAlertDialog.getLatestAlertDialog()!!
+            val settingsRoot = settingsDlg.window!!.decorView
+            measureAndLayout(settingsRoot, 700, 1400)
+            val settingsTexts = visibleTexts(settingsRoot)
+            assertTrue("Settings dialog must expose 'Open search index': $settingsTexts", settingsTexts.contains("Open search index"))
+            assertFalse("Settings must not have duplicate 'Index next 250' action: $settingsTexts", settingsTexts.contains("Index next 250"))
+
+            // Open Search inside files directly from Settings dialog
+            collectViews(settingsRoot).filterIsInstance<Button>().first { it.text == "Open search index" }.performClick()
+            val indexTexts = waitForText(activity, decor, 720, 1600) { it.contains("Index device files") }
+            assertFalse("Index screen must not show legacy 'Index next 250': $indexTexts", indexTexts.contains("Index next 250"))
+            assertFalse("Index screen must not show competing 'Index folder…': $indexTexts", indexTexts.contains("Index folder…"))
+            assertTrue(
+                "External SAF section must explain why removable SD/USB folders are separate: $indexTexts",
+                indexTexts.contains("External SD / USB folder (outside internal storage)")
+            )
+
+            // 2. Hitting Stop/Pause must keep indexing paused and NEVER auto-restart background indexing right after Stop.
+            val pauseContainer = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+            var pauseClicked = false
+            IndexUi.renderIndexPage(
+                activity = activity,
+                parent = pauseContainer,
+                overview = null,
+                overviewLoading = true,
+                overviewError = null,
+                busy = true,
+                latestReport = "",
+                showIssues = false,
+                safTreeUri = null,
+                safHits = emptyList(),
+                safSearchPerformed = false,
+                onRefreshOverview = {},
+                onIndexDeviceFiles = {},
+                onToggleIssues = {},
+                onChooseExternalFolder = {},
+                onIndexExternalFolder = { _, _ -> },
+                onSearchExternalFolder = {},
+                onCompareExternalModes = {},
+                onOpenExternalHit = { _, _ -> },
+                paused = false,
+                activeProgress = "Indexing device files: 12 / 100",
+                onPauseIndexing = { pauseClicked = true }
+            )
+            measureAndLayout(pauseContainer, 720, 1600)
+            val pauseBtn = collectViews(pauseContainer).filterIsInstance<Button>().first { it.text == "Pause indexing" }
+            pauseBtn.performClick()
+            assertTrue("Pause indexing button must invoke onPauseIndexing", pauseClicked)
+
+            // Trigger global Stop via stopButton while on Goal planner -> automaticIndexPaused must lock to true!
+            val latch = java.util.concurrent.CountDownLatch(1)
+            val started = java.util.concurrent.CountDownLatch(1)
+            activity.beforeGoalLocalPlanHookForTest = {
+                started.countDown()
+                latch.await(3, java.util.concurrent.TimeUnit.SECONDS)
+            }
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Storage" }.performClick()
+            waitForText(activity, decor, 720, 1600) { it.contains("Goal planner") }
+            val gpLabel = collectViews(decor).filterIsInstance<TextView>().first { it.text == "Goal planner" }
+            var gpRow: View? = gpLabel
+            while (gpRow != null && !gpRow.isClickable) gpRow = gpRow.parent as? View
+            gpRow!!.performClick()
+            waitForText(activity, decor, 720, 1600) { it.contains("Build local plan ($0)") }
+
+            val goalField = collectViews(decor).filterIsInstance<EditText>().first { it.contentDescription == "File management goal" }
+            goalField.setText("Organize documents")
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Build local plan ($0)" }.performClick()
+            assertTrue("Goal planning task started", started.await(3, java.util.concurrent.TimeUnit.SECONDS))
+            Shadows.shadowOf(activity.mainLooper).idle()
+            measureAndLayout(decor, 720, 1600)
+
+            // Tap Stop in the progress bar -> must pause automatic indexing and NOT kick off background indexing after Stop!
+            val stopBtn = collectViews(decor).filterIsInstance<Button>().first { it.visibility == View.VISIBLE && it.text == "Stop" }
+            stopBtn.performClick()
+            latch.countDown()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            Thread.sleep(80)
+            Shadows.shadowOf(activity.mainLooper).idle()
+
+            assertTrue("Automatic indexing must remain paused after hitting Stop", activity.isAutomaticIndexPausedForTest())
+            assertFalse("Indexing must not auto-restart behind the user's Stop tap", activity.isIndexingActiveForTest())
+        } finally {
+            controller.get().beforeGoalLocalPlanHookForTest = null
             controller.pause().stop().destroy()
         }
     }

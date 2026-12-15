@@ -104,6 +104,10 @@ class Device:
                 "report.txt": b"Synthetic UI fixture: project report\n",
                 "notes.txt": b"Separate synthetic notes\n",
                 "sample.bin": bytes(range(256)) * 128,
+                "Q4_2026_Tax_Invoice_Summary.pdf": b"%PDF-1.4 synthetic fixture\n" * 64,
+                "Fold_Demo_Clip_2026.mp4": bytes(range(256)) * 256,
+                "Project_Backup_Archive.zip": b"PK\x03\x04" + bytes(range(256)) * 96,
+                "Whiteboard_Scan.jpg": b"\xff\xd8\xff\xe0" + bytes(range(256)) * 48,
             }.items():
                 local = Path(folder) / name
                 local.write_bytes(contents)
@@ -154,13 +158,24 @@ def suite(device, out, profile):
             device.tap("AgentUiFixture", scroll=True)
             device.wait("report.txt", scroll=True)
             device.capture(out / (size + "-files"))
+            device.tap("Grid")
+            device.wait("List")
+            device.capture(out / (size + "-files-grid"))
+            device.tap("List")
+            device.wait("Grid")
+            device.tap("Storage")
+            device.tap("Largest files", scroll=True)
+            device.wait("Upload listed")
+            device.capture(out / (size + "-largest"))
             device.tap("Storage")
             device.tap("Goal planner", scroll=True)
             device.wait("File management goal")
             device.capture(out / (size + "-goals"))
             device.tap("Settings")
             device.capture(out / (size + "-settings"))
-            device.shell("input", "keyevent", "KEYCODE_BACK")
+            device.tap("Open search index", scroll=True)
+            device.wait("Index health")
+            device.capture(out / (size + "-index"))
         print("AGENT_UI_CAPTURE_PASS", flush=True)
     except Exception:
         # Capture failures too, without converting a failed interaction into success.

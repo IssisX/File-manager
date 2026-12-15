@@ -44,7 +44,52 @@ object UiKit {
     val SUCCESS_BG = Color.rgb(25, 48, 37)
     val ACCENT_BG = Color.rgb(54, 43, 25)
     val FOLDER_TINT = Color.rgb(225, 178, 106)
+    val FOLDER_BG = Color.rgb(52, 41, 24)
     val FILE_TINT = Color.rgb(160, 188, 215)
+    val VIDEO_TINT = Color.rgb(122, 196, 255)
+    val VIDEO_BG = Color.rgb(24, 42, 58)
+    val IMAGE_TINT = Color.rgb(154, 224, 173)
+    val IMAGE_BG = Color.rgb(25, 48, 36)
+    val AUDIO_TINT = Color.rgb(218, 168, 255)
+    val AUDIO_BG = Color.rgb(44, 30, 58)
+    val ARCHIVE_TINT = Color.rgb(242, 186, 118)
+    val ARCHIVE_BG = Color.rgb(54, 40, 24)
+    val APK_TINT = Color.rgb(138, 226, 196)
+    val APK_BG = Color.rgb(22, 49, 44)
+    val DOC_TINT = Color.rgb(168, 198, 248)
+    val DOC_BG = Color.rgb(28, 38, 56)
+
+    data class FileVisual(
+        val iconRes: Int,
+        val tint: Int,
+        val badgeBg: Int,
+        val tag: String
+    )
+
+    private val VIDEO_EXTS = setOf("mp4", "mkv", "mov", "webm", "avi", "m4v", "3gp", "ts")
+    private val IMAGE_EXTS = setOf("jpg", "jpeg", "png", "webp", "heic", "heif", "gif", "bmp", "svg", "dng", "raw")
+    private val AUDIO_EXTS = setOf("mp3", "m4a", "wav", "flac", "ogg", "opus", "aac")
+    private val ARCHIVE_EXTS = setOf("zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz", "iso")
+    private val APK_EXTS = setOf("apk", "apks", "xapk", "aab")
+    private val DOC_EXTS = setOf("pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "md", "csv", "json", "xml", "rtf", "epub")
+
+    fun fileVisual(nameOrPath: String): FileVisual {
+        val slash = nameOrPath.lastIndexOf('/')
+        val dot = nameOrPath.lastIndexOf('.')
+        val ext = if (dot > slash + 1 && dot < nameOrPath.length - 1) {
+            nameOrPath.substring(dot + 1).lowercase(java.util.Locale.ROOT)
+        } else ""
+        val upperTag = ext.uppercase(java.util.Locale.ROOT).take(7).ifEmpty { "FILE" }
+        return when (ext) {
+            in VIDEO_EXTS -> FileVisual(R.drawable.ic_video_outline, VIDEO_TINT, VIDEO_BG, upperTag)
+            in IMAGE_EXTS -> FileVisual(R.drawable.ic_image_outline, IMAGE_TINT, IMAGE_BG, upperTag)
+            in AUDIO_EXTS -> FileVisual(R.drawable.ic_audio_outline, AUDIO_TINT, AUDIO_BG, upperTag)
+            in ARCHIVE_EXTS -> FileVisual(R.drawable.ic_archive_outline, ARCHIVE_TINT, ARCHIVE_BG, upperTag)
+            in APK_EXTS -> FileVisual(R.drawable.ic_apk_outline, APK_TINT, APK_BG, upperTag)
+            in DOC_EXTS -> FileVisual(R.drawable.ic_file_outline, DOC_TINT, DOC_BG, upperTag)
+            else -> FileVisual(R.drawable.ic_file_outline, FILE_TINT, RAISED, upperTag)
+        }
+    }
 
     fun dp(context: Context, value: Int): Int =
         (value * context.resources.displayMetrics.density + 0.5f).toInt()
@@ -186,13 +231,17 @@ object UiKit {
     }
 
     fun applyChipStyle(context: Context, button: Button, selected: Boolean) {
-        button.background = rippleRound(
-            context,
-            if (selected) ACCENT else RAISED,
-            radiusDp = 24,
-            stroke = if (selected) null else LINE,
-            lightSurface = selected
+        val insetV = dp(context, 6)
+        val pill = android.graphics.drawable.InsetDrawable(
+            round(context, if (selected) ACCENT else RAISED, 18, if (selected) null else LINE),
+            0, insetV, 0, insetV
         )
+        val mask = android.graphics.drawable.InsetDrawable(
+            round(context, Color.WHITE, 18),
+            0, insetV, 0, insetV
+        )
+        val rippleColor = if (selected) 0x24000000 else 0x24ffffff
+        button.background = RippleDrawable(ColorStateList.valueOf(rippleColor), pill, mask)
         button.backgroundTintList = null
         button.setTextColor(if (selected) DARK_INK else INK)
         button.setTypeface(null, if (selected) Typeface.BOLD else Typeface.NORMAL)

@@ -324,10 +324,50 @@ class GoalPlanStore(
 
     fun getIntelForItems(items: Collection<Recovery.Item>): Map<String, FileIntel> {
         if (items.isEmpty()) return emptyMap()
+        val cachedTotal = intelCount()
+        if (cachedTotal <= 0) return emptyMap()
         val expected = items.associateBy { it.path }
-        val result = HashMap<String, FileIntel>()
+        val result = HashMap<String, FileIntel>(minOf(cachedTotal, expected.size))
         val db = readableDatabase
-        expected.keys.chunked(200).forEach { batch ->
+        if (expected.size > cachedTotal * 2) {
+            if (Thread.currentThread().isInterrupted) throw InterruptedException("Cancelled")
+            db.rawQuery(
+                """
+                SELECT path,bytes,modified,topic,project_tag,category,summary,excerpt,evidence_source,uncertainty,confidence,model_used,updated_at
+                FROM file_intel
+                """.trimIndent(),
+                null
+            ).use { c ->
+                var row = 0
+                while (c.moveToNext()) {
+                    if ((++row and 255) == 0 && Thread.currentThread().isInterrupted) {
+                        throw InterruptedException("Cancelled")
+                    }
+                    val path = c.getString(0)
+                    val item = expected[path] ?: continue
+                    val b = c.getLong(1)
+                    val m = c.getLong(2)
+                    if (b != item.bytes || m != item.modified) continue
+                    result[path] = FileIntel(
+                        path = path,
+                        bytes = b,
+                        modified = m,
+                        topic = c.getString(3),
+                        projectTag = c.getString(4),
+                        category = c.getString(5),
+                        summary = c.getString(6),
+                        excerpt = c.getString(7),
+                        evidenceSource = c.getString(8),
+                        uncertainty = c.getString(9),
+                        confidence = Confidence.fromName(c.getString(10)),
+                        modelUsed = c.getString(11),
+                        updatedAt = c.getLong(12)
+                    )
+                }
+            }
+            return result
+        }
+        expected.keys.chunked(400).forEach { batch ->
             if (Thread.currentThread().isInterrupted) throw InterruptedException("Cancelled")
             val placeholders = batch.joinToString(",") { "?" }
             db.rawQuery(

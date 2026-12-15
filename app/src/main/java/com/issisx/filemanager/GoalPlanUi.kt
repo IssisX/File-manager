@@ -41,7 +41,8 @@ object GoalPlanUi {
         val onUpdateAction: (GoalPlanStore.PlanAction) -> Unit,
         val onToggleGroup: (planId: String, actionIds: List<String>, included: Boolean) -> Unit,
         val onApplyApproved: (planId: String) -> Unit,
-        val onOpenSettings: () -> Unit
+        val onOpenSettings: () -> Unit,
+        val onBuildAndRefineWithClaude: ((goalText: String, scopeFolder: String, model: Haiku.ClaudeModel) -> Unit)? = null
     )
 
     fun render(
@@ -61,7 +62,7 @@ object GoalPlanUi {
         if (activePlan == null) {
             renderComposerAndPlans(
                 activity, container, savedPlans, draftGoal, scopeFolder, knownFolders,
-                selectedModel, intelCount, busy, callbacks
+                selectedModel, apiKeyConfigured, intelCount, busy, callbacks
             )
         } else {
             renderPlanDetail(
@@ -78,6 +79,7 @@ object GoalPlanUi {
         scopeFolder: String,
         knownFolders: List<String>,
         selectedModel: Haiku.ClaudeModel,
+        apiKeyConfigured: Boolean,
         intelCount: Int,
         busy: Boolean,
         callbacks: Callbacks
@@ -95,7 +97,7 @@ object GoalPlanUi {
         headText.addView(
             UiKit.label(
                 activity,
-                "Describe what you want to organize or free up. Starts locally on this device at $0.",
+                "Describe what you want to organize or free up. Run locally on this device ($0) or refine with paid Claude AI.",
                 12.5f,
                 UiKit.MUTED
             )
@@ -175,19 +177,27 @@ object GoalPlanUi {
         )
         composer.addView(scopeRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 12) })
 
-        composer.addView(UiKit.divider(activity), LinearLayout.LayoutParams(-1, UiKit.dp(activity, 1)).apply { bottomMargin = UiKit.dp(activity, 12) })
-
-        // Model selection is for the optional paid pass, not local discovery.
-        addModelSelector(
-            activity = activity,
-            parent = composer,
-            selectedModel = selectedModel,
-            disabled = busy,
-            subtitle = "Local discovery runs at $0 with no model. Pick a model for optional refinement afterward.",
-            onSelect = callbacks.onModelChanged
+        // 1. Strictly on-device ($0, zero AI tokens) section — completely separate from paid Claude models
+        val localBox = UiKit.vertical(activity).apply {
+            background = UiKit.round(activity, UiKit.RAISED, 10, UiKit.LINE)
+            setPadding(UiKit.dp(activity, 12), UiKit.dp(activity, 10), UiKit.dp(activity, 12), UiKit.dp(activity, 12))
+        }
+        val localHead = UiKit.horizontal(activity).apply { gravity = Gravity.CENTER_VERTICAL }
+        localHead.addView(
+            UiKit.label(activity, "On-device discovery (No AI)", 13f, UiKit.INK, bold = true),
+            LinearLayout.LayoutParams(0, -2, 1f)
         )
-
-        composer.addView(
+        localHead.addView(UiKit.badge(activity, "$0 · Local", UiKit.SUCCESS, UiKit.SUCCESS_BG))
+        localBox.addView(localHead)
+        localBox.addView(
+            UiKit.label(
+                activity,
+                "Matches filenames, SHA-256 duplicates, and indexed text on your phone. Sends nothing to Anthropic.",
+                11.5f,
+                UiKit.MUTED
+            ).apply { setPadding(0, UiKit.dp(activity, 4), 0, UiKit.dp(activity, 10)) }
+        )
+        localBox.addView(
             UiKit.button(activity, "Build local plan ($0)", primary = true, enabled = !busy) {
                 val text = goalInput.text.toString().trim()
                 if (text.isEmpty()) {
@@ -196,8 +206,69 @@ object GoalPlanUi {
                 }
                 callbacks.onBuildLocalPlan(text, scopeFolder)
             },
-            LinearLayout.LayoutParams(-1, UiKit.dp(activity, 48)).apply { topMargin = UiKit.dp(activity, 12) }
+            LinearLayout.LayoutParams(-1, UiKit.dp(activity, 48))
         )
+        composer.addView(localBox, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 10) })
+
+        // 2. Clearly separated Paid Claude AI section (Haiku, Sonnet, Opus are all paid per-token API models)
+        val paidBox = UiKit.vertical(activity).apply {
+            background = UiKit.round(activity, UiKit.BG, 10, UiKit.LINE)
+            setPadding(UiKit.dp(activity, 12), UiKit.dp(activity, 10), UiKit.dp(activity, 12), UiKit.dp(activity, 12))
+        }
+        val paidHead = UiKit.horizontal(activity).apply { gravity = Gravity.CENTER_VERTICAL }
+        paidHead.addView(
+            UiKit.label(activity, "Optional Claude AI refinement", 13f, UiKit.INK, bold = true),
+            LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = UiKit.dp(activity, 8) }
+        )
+        paidHead.addView(UiKit.badge(activity, "Paid API", UiKit.ACCENT, UiKit.ACCENT_BG))
+        paidBox.addView(paidHead, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 6) })
+
+        var activePaidModel = selectedModel
+        fun paidCtaLabel(m: Haiku.ClaudeModel): String =
+            if (apiKeyConfigured) "Build & refine with ${m.shortName} (Paid API)"
+            else "Add API key for paid ${m.shortName}…"
+
+        lateinit var paidButton: android.widget.Button
+        addModelSelector(
+            activity = activity,
+            parent = paidBox,
+            selectedModel = selectedModel,
+            disabled = busy,
+            subtitle = "Haiku, Sonnet, and Opus use your Anthropic API key and bill per token (you approve estimated cost before sending).",
+            onSelect = { chosen ->
+                activePaidModel = chosen
+                paidButton.text = paidCtaLabel(chosen)
+                callbacks.onModelChanged(chosen)
+            }
+        )
+        paidButton = UiKit.button(
+            activity,
+            paidCtaLabel(selectedModel),
+            primary = false,
+            raised = true,
+            enabled = !busy
+        ) {
+            if (!apiKeyConfigured) {
+                callbacks.onOpenSettings()
+                return@button
+            }
+            val text = goalInput.text.toString().trim()
+            if (text.isEmpty()) {
+                goalInput.error = "Describe what you want to organize or recover"
+                return@button
+            }
+            val handler = callbacks.onBuildAndRefineWithClaude
+            if (handler != null) {
+                handler(text, scopeFolder, activePaidModel)
+            } else {
+                callbacks.onBuildLocalPlan(text, scopeFolder)
+            }
+        }
+        paidBox.addView(
+            paidButton,
+            LinearLayout.LayoutParams(-1, UiKit.dp(activity, 48)).apply { topMargin = UiKit.dp(activity, 10) }
+        )
+        composer.addView(paidBox)
 
         if (intelCount > 0) {
             composer.addView(

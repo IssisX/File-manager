@@ -12,7 +12,8 @@ import android.widget.LinearLayout
 
 /**
  * Plain-language UI for on-device file content/OCR indexing and optional external-folder indexing.
- * Preserves external-folder SAF indexing cleanly without competing with Google Drive transfers.
+ * Unifies internal-storage indexing into a single Index/Pause/Resume flow and clearly separates
+ * removable SD / USB SAF folders outside internal storage.
  */
 object IndexUi {
 
@@ -29,14 +30,16 @@ object IndexUi {
         safHits: List<Retrieval.Hit>,
         safSearchPerformed: Boolean,
         onRefreshOverview: () -> Unit,
-        onIndexNext250: () -> Unit,
-        onIndexChosenFolder: () -> Unit,
+        onIndexDeviceFiles: () -> Unit,
         onToggleIssues: () -> Unit,
         onChooseExternalFolder: () -> Unit,
         onIndexExternalFolder: (Uri, Boolean) -> Unit,
         onSearchExternalFolder: (Uri) -> Unit,
         onCompareExternalModes: (Uri) -> Unit,
-        onOpenExternalHit: (Uri, Retrieval.Hit) -> Unit
+        onOpenExternalHit: (Uri, Retrieval.Hit) -> Unit,
+        paused: Boolean = false,
+        activeProgress: String = "",
+        onPauseIndexing: () -> Unit = {}
     ) {
         val hero = UiKit.card(activity).apply {
             background = GradientDrawable(
@@ -55,6 +58,8 @@ object IndexUi {
         val headText = UiKit.vertical(activity)
         headText.addView(UiKit.label(activity, "Search inside files", 16f, UiKit.INK, bold = true))
         val modeLabel = when {
+            busy -> activeProgress.ifBlank { "Indexing device files…" }
+            paused -> "Indexing paused — stays stopped until you tap Resume"
             overview == null && overviewError != null -> "Could not read search index"
             overview == null -> "Checking on-device search…"
             overview.neuralReady -> "Smart meaning + text search ready"
@@ -67,12 +72,17 @@ object IndexUi {
                 12f,
                 when {
                     overview == null && overviewError != null -> UiKit.DANGER
-                    overview?.neuralReady == true -> UiKit.ACCENT
+                    busy || overview?.neuralReady == true -> UiKit.ACCENT
                     else -> UiKit.MUTED
                 }
             )
         )
         head.addView(headText, LinearLayout.LayoutParams(0, -2, 1f))
+        if (paused && !busy) {
+            head.addView(UiKit.badge(activity, "Paused", UiKit.INK, UiKit.RAISED))
+        } else if (busy) {
+            head.addView(UiKit.badge(activity, "Running", UiKit.ACCENT, UiKit.ACCENT_BG))
+        }
         hero.addView(head)
 
         when {
@@ -106,11 +116,21 @@ object IndexUi {
         hero.addView(
             UiKit.label(
                 activity,
-                "Search in the top bar finds matching file names as well as text inside PDFs, Word documents, code, and images.",
+                "One on-device index powers top-bar search and Goal planner across PDFs, Office docs, text, code, and images. Already-indexed files are skipped automatically.",
                 12.5f,
                 UiKit.MUTED
-            ).apply { setPadding(0, UiKit.dp(activity, 4), 0, 0) }
+            ).apply { setPadding(0, UiKit.dp(activity, 4), 0, UiKit.dp(activity, 10)) }
         )
+
+        // Single unified primary control for internal-storage indexing
+        val primaryButton = if (busy) {
+            UiKit.button(activity, "Pause indexing", primary = false, raised = true, enabled = true, action = onPauseIndexing)
+        } else {
+            val label = if (paused) "Resume indexing" else "Index device files"
+            UiKit.button(activity, label, primary = true, enabled = true, action = onIndexDeviceFiles)
+        }
+        hero.addView(primaryButton, LinearLayout.LayoutParams(-1, UiKit.dp(activity, 48)))
+
         if (overview != null) {
             val tech = buildString {
                 append("Engine: ").append(overview.modelStatus).append('\n')
@@ -124,18 +144,6 @@ object IndexUi {
             )
         }
         parent.addView(hero, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 10) })
-
-        // Primary actions
-        val actionBar = UiKit.horizontal(activity)
-        actionBar.addView(
-            UiKit.button(activity, "Index next 250", primary = true, enabled = !busy, action = onIndexNext250),
-            LinearLayout.LayoutParams(0, UiKit.dp(activity, 48), 1f)
-        )
-        actionBar.addView(
-            UiKit.button(activity, "Index folder…", primary = false, enabled = !busy, action = onIndexChosenFolder),
-            LinearLayout.LayoutParams(0, UiKit.dp(activity, 48), 1f).apply { marginStart = UiKit.dp(activity, 8) }
-        )
-        parent.addView(actionBar, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 10) })
 
         if (latestReport.isNotBlank()) {
             val repCard = UiKit.card(activity)
@@ -206,15 +214,15 @@ object IndexUi {
         }
         parent.addView(covCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 10) })
 
-        // External folder indexing card (preserved cleanly)
+        // Separate external SD / USB SAF folder indexing — clearly states why it is separate from internal storage
         val extCard = UiKit.card(activity)
-        extCard.addView(UiKit.label(activity, "External folder search", 14.5f, UiKit.INK, bold = true))
+        extCard.addView(UiKit.label(activity, "External SD / USB folder (outside internal storage)", 14.5f, UiKit.INK, bold = true))
         extCard.addView(
             UiKit.label(
                 activity,
-                if (safTreeUri == null) "Attach a folder from Android's folder picker to index and search its documents on this device."
+                if (safTreeUri == null) "Internal storage is indexed above. Use this only for removable SD cards, USB drives, or external document providers that require Android's folder picker."
                 else "Attached: ${StorageToolkit.safFolderLabel(safTreeUri)} · ${safTreeUri.lastPathSegment.orEmpty()}",
-                12.5f,
+                12f,
                 UiKit.MUTED
             ).apply { setPadding(0, UiKit.dp(activity, 4), 0, UiKit.dp(activity, 10)) }
         )
