@@ -153,26 +153,39 @@ object GoalPlanUi {
         val scopeRow = UiKit.horizontal(activity).apply { gravity = Gravity.CENTER_VERTICAL }
         val scopeDisplay = if (scopeFolder.isEmpty()) "Scope: All of Internal storage" else "Scope: /$scopeFolder"
         scopeRow.addView(
-            UiKit.label(activity, scopeDisplay, 12.5f, UiKit.MUTED),
-            LinearLayout.LayoutParams(0, -2, 1f)
+            UiKit.label(activity, scopeDisplay, 12.5f, UiKit.MUTED).apply {
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.MIDDLE
+            },
+            LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = UiKit.dp(activity, 8) }
         )
         scopeRow.addView(
             UiKit.button(activity, "Change scope", primary = false, enabled = !busy) {
                 val options = (listOf("All of Internal storage") + knownFolders.distinct().sorted().take(25)).toTypedArray()
-                AlertDialog.Builder(activity)
+                val dlg = UiKit.dialogBuilder(activity)
                     .setTitle("Choose scope")
                     .setItems(options) { _, which ->
                         callbacks.onScopeChanged(if (which == 0) "" else options[which])
                     }
-                    .show()
+                    .create()
+                dlg.show()
+                UiKit.styleDialog(activity, dlg)
             },
             LinearLayout.LayoutParams(-2, UiKit.dp(activity, 48))
         )
-        composer.addView(scopeRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 10) })
+        composer.addView(scopeRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 12) })
+
+        composer.addView(UiKit.divider(activity), LinearLayout.LayoutParams(-1, UiKit.dp(activity, 1)).apply { bottomMargin = UiKit.dp(activity, 12) })
 
         // Model selection is for the optional paid pass, not local discovery.
-        composer.addView(UiKit.label(activity, "Local discovery uses no Claude model. Choose a model for optional refinement after discovery.", 12f, UiKit.MUTED))
-        addModelSelector(activity, composer, selectedModel, busy, callbacks.onModelChanged)
+        addModelSelector(
+            activity = activity,
+            parent = composer,
+            selectedModel = selectedModel,
+            disabled = busy,
+            subtitle = "Local discovery runs at $0 with no model. Pick a model for optional refinement afterward.",
+            onSelect = callbacks.onModelChanged
+        )
 
         composer.addView(
             UiKit.button(activity, "Build local plan ($0)", primary = true, enabled = !busy) {
@@ -183,14 +196,14 @@ object GoalPlanUi {
                 }
                 callbacks.onBuildLocalPlan(text, scopeFolder)
             },
-            LinearLayout.LayoutParams(-1, UiKit.dp(activity, 48)).apply { topMargin = UiKit.dp(activity, 10) }
+            LinearLayout.LayoutParams(-1, UiKit.dp(activity, 48)).apply { topMargin = UiKit.dp(activity, 12) }
         )
 
         if (intelCount > 0) {
             composer.addView(
                 UiKit.label(
                     activity,
-                    "$intelCount file(s) already analyzed and remembered on this device for faster reuse.",
+                    "${UiKit.plural(intelCount, "file")} already analyzed and remembered on this device for faster reuse.",
                     11.5f,
                     UiKit.MUTED
                 ).apply { setPadding(0, UiKit.dp(activity, 8), 0, 0) }
@@ -232,7 +245,7 @@ object GoalPlanUi {
             card.addView(top)
 
             val metaParts = ArrayList<String>()
-            metaParts.add("${plan.actions.size} item(s)")
+            metaParts.add(UiKit.plural(plan.actions.size, "item"))
             if (plan.doneCount > 0) metaParts.add("${plan.doneCount} done")
             if (plan.estimatedRecoverableBytes > 0L) {
                 metaParts.add("Saves ~${UiKit.formatBytes(activity, plan.estimatedRecoverableBytes)}")
@@ -345,19 +358,19 @@ object GoalPlanUi {
         covBox.addView(
             UiKit.label(
                 activity,
-                "${plan.distinctDirectories} folder(s) · ${plan.reusedIntelFiles} cached",
+                "${UiKit.plural(plan.distinctDirectories, "folder")} · ${plan.reusedIntelFiles} cached",
                 11f,
                 UiKit.MUTED
             )
         )
-        metricsRow.addView(savingsBox, LinearLayout.LayoutParams(0, -2, 1f))
-        metricsRow.addView(covBox, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = UiKit.dp(activity, 8) })
+        metricsRow.addView(savingsBox, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
+        metricsRow.addView(covBox, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply { marginStart = UiKit.dp(activity, 8) })
         summaryCard.addView(metricsRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 8) })
 
         val detailsText = buildString {
             append(plan.coverageSummary).append("\n")
-            append("Text content available: ").append(plan.indexedFiles).append(" file(s)\n")
-            append("Reused cached intelligence: ").append(plan.reusedIntelFiles).append(" file(s)\n")
+            append("Text content available: ").append(UiKit.plural(plan.indexedFiles, "file")).append('\n')
+            append("Reused cached intelligence: ").append(UiKit.plural(plan.reusedIntelFiles, "file")).append('\n')
             append("Batches completed: ").append(plan.batchesCompleted).append(" of ").append(plan.batchCount).append("\n")
             append("Cost / usage: ").append(plan.aiUsageSummary)
         }
@@ -382,21 +395,28 @@ object GoalPlanUi {
                     "Local analysis already ran at $0. You can refine or analyze another batch with Claude — you approve the exact request and cost before anything is sent.",
                     12f,
                     UiKit.MUTED
-                ).apply { setPadding(0, UiKit.dp(activity, 3), 0, UiKit.dp(activity, 8)) }
+                ).apply { setPadding(0, UiKit.dp(activity, 3), 0, UiKit.dp(activity, 10)) }
             )
-            addModelSelector(activity, aiCard, selectedModel, busy, callbacks.onModelChanged)
-    
-            val batchBtnLabel = when {
+            var currentModel = selectedModel
+            fun labelFor(m: Haiku.ClaudeModel): String = when {
                 !apiKeyConfigured -> "Add API key in Settings"
-                plan.batchesCompleted == 0 -> "Refine with ${selectedModel.shortName} (Batch 1)"
-                else -> "Analyze next batch with ${selectedModel.shortName} (${plan.batchesCompleted + 1}/${maxOf(plan.batchCount, plan.batchesCompleted + 1)})"
+                plan.batchesCompleted == 0 -> "Refine with ${m.shortName} (Batch 1)"
+                else -> "Analyze next batch with ${m.shortName} (${plan.batchesCompleted + 1}/${maxOf(plan.batchCount, plan.batchesCompleted + 1)})"
+            }
+            lateinit var batchBtn: android.widget.Button
+            addModelSelector(activity, aiCard, selectedModel, busy) { chosen ->
+                currentModel = chosen
+                batchBtn.text = labelFor(chosen)
+                callbacks.onModelChanged(chosen)
+            }
+
+            batchBtn = UiKit.button(activity, labelFor(currentModel), primary = false, enabled = !busy) {
+                if (!apiKeyConfigured) callbacks.onOpenSettings()
+                else callbacks.onRefineWithClaude(plan.id, currentModel)
             }
             aiCard.addView(
-                UiKit.button(activity, batchBtnLabel, primary = false, enabled = !busy) {
-                    if (!apiKeyConfigured) callbacks.onOpenSettings()
-                    else callbacks.onRefineWithClaude(plan.id, selectedModel)
-                },
-                LinearLayout.LayoutParams(-1, UiKit.dp(activity, 48)).apply { topMargin = UiKit.dp(activity, 8) }
+                batchBtn,
+                LinearLayout.LayoutParams(-1, UiKit.dp(activity, 48)).apply { topMargin = UiKit.dp(activity, 10) }
             )
         }
 
@@ -439,12 +459,12 @@ object GoalPlanUi {
                 gHeadText.addView(
                     UiKit.label(
                         activity,
-                        "${groupActions.size} file(s) · ${UiKit.formatBytes(activity, gBytes)} · $sourceTag",
+                        "${UiKit.plural(groupActions.size, "file")} · ${UiKit.formatBytes(activity, gBytes)} · $sourceTag",
                         12f,
                         UiKit.MUTED
                     )
                 )
-                gHead.addView(gHeadText, LinearLayout.LayoutParams(0, -2, 1f))
+                gHead.addView(gHeadText, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = UiKit.dp(activity, 8) })
 
                 val editableInGroup = groupActions.filter {
                     it.execStatus != GoalPlanStore.ExecStatus.DONE && it.execStatus != GoalPlanStore.ExecStatus.QUEUED_DRIVE
@@ -455,10 +475,10 @@ object GoalPlanUi {
                         UiKit.button(activity, if (allChecked) "Uncheck all" else "Check all", primary = false, enabled = !busy) {
                             callbacks.onToggleGroup(plan.id, editableInGroup.map { it.id }, !allChecked)
                         },
-                        LinearLayout.LayoutParams(-2, UiKit.dp(activity, 44))
+                        LinearLayout.LayoutParams(-2, UiKit.dp(activity, 48))
                     )
                 }
-                gCard.addView(gHead, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 6) })
+                gCard.addView(gHead, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 8) })
 
                 groupActions.forEachIndexed { idx, action ->
                     if (idx > 0) {
@@ -492,7 +512,7 @@ object GoalPlanUi {
             if (delN > 0) add("$delN delete")
         }.joinToString(" · ").ifEmpty { "Select actions above to apply" }
 
-        execCard.addView(UiKit.label(activity, "Ready to apply: ${actionable.size} action(s)", 14.5f, UiKit.INK, bold = true))
+        execCard.addView(UiKit.label(activity, "Ready to apply: ${UiKit.plural(actionable.size, "action")}", 14.5f, UiKit.INK, bold = true))
         execCard.addView(
             UiKit.label(activity, breakdown, 12.5f, if (delN > 0) UiKit.DANGER else UiKit.MUTED).apply {
                 setPadding(0, UiKit.dp(activity, 2), 0, UiKit.dp(activity, 10))
@@ -540,7 +560,7 @@ object GoalPlanUi {
         row.addView(check, LinearLayout.LayoutParams(UiKit.dp(activity, 48), UiKit.dp(activity, 48)))
 
         val body = UiKit.vertical(activity)
-        val badgeRow = UiKit.horizontal(activity).apply { gravity = Gravity.CENTER_VERTICAL }
+        val badgeRow = UiKit.FlowRow(activity, horizontalGapDp = 6, verticalGapDp = 6)
         val (actInk, actBg) = actionColors(action.actionType)
         badgeRow.addView(UiKit.badge(activity, action.actionType.label, actInk, actBg))
 
@@ -549,19 +569,13 @@ object GoalPlanUi {
             GoalPlanStore.Confidence.MEDIUM -> UiKit.ACCENT to UiKit.ACCENT_BG
             GoalPlanStore.Confidence.LOW -> UiKit.MUTED to UiKit.RAISED
         }
-        badgeRow.addView(
-            UiKit.badge(activity, action.confidence.label, confInk, confBg),
-            LinearLayout.LayoutParams(-2, -2).apply { marginStart = UiKit.dp(activity, 6) }
-        )
+        badgeRow.addView(UiKit.badge(activity, action.confidence.label, confInk, confBg))
 
         if (action.execStatus != GoalPlanStore.ExecStatus.PENDING) {
             val (exInk, exBg) = execColors(action.execStatus)
-            badgeRow.addView(
-                UiKit.badge(activity, action.execStatus.label, exInk, exBg),
-                LinearLayout.LayoutParams(-2, -2).apply { marginStart = UiKit.dp(activity, 6) }
-            )
+            badgeRow.addView(UiKit.badge(activity, action.execStatus.label, exInk, exBg))
         }
-        body.addView(badgeRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 4) })
+        body.addView(badgeRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 6) })
 
         val fileName = action.sourcePath.substringAfterLast('/')
         val folderPath = action.sourcePath.substringBeforeLast('/', "Internal storage")
@@ -610,7 +624,7 @@ object GoalPlanUi {
                 UiKit.button(activity, "Edit action", primary = false, enabled = !busy) {
                     showEditActionDialog(activity, action, onUpdateAction)
                 },
-                LinearLayout.LayoutParams(-2, UiKit.dp(activity, 44)).apply { topMargin = UiKit.dp(activity, 6) }
+                LinearLayout.LayoutParams(-2, UiKit.dp(activity, 48)).apply { topMargin = UiKit.dp(activity, 8) }
             )
         }
 
@@ -623,13 +637,21 @@ object GoalPlanUi {
         parent: LinearLayout,
         selectedModel: Haiku.ClaudeModel,
         disabled: Boolean,
+        subtitle: String? = null,
         onSelect: (Haiku.ClaudeModel) -> Unit
     ) {
         parent.addView(
             UiKit.label(activity, "Claude model (Haiku is economical default)", 12.5f, UiKit.INK, bold = true).apply {
-                setPadding(0, 0, 0, UiKit.dp(activity, 6))
+                setPadding(0, 0, 0, UiKit.dp(activity, if (subtitle != null) 2 else 6))
             }
         )
+        if (!subtitle.isNullOrBlank()) {
+            parent.addView(
+                UiKit.label(activity, subtitle, 11.5f, UiKit.MUTED).apply {
+                    setPadding(0, 0, 0, UiKit.dp(activity, 8))
+                }
+            )
+        }
         val chipRow = UiKit.horizontal(activity)
         val guidanceLabel = UiKit.label(activity, selectedModel.costGuidance, 11.5f, UiKit.MUTED)
         val buttons = ArrayList<Pair<Haiku.ClaudeModel, android.widget.Button>>()
@@ -637,9 +659,7 @@ object GoalPlanUi {
         fun refreshChips(current: Haiku.ClaudeModel) {
             guidanceLabel.text = current.costGuidance
             for ((m, b) in buttons) {
-                val active = m == current
-                b.background = UiKit.round(activity, if (active) UiKit.ACCENT else UiKit.RAISED, 22, if (active) null else UiKit.LINE)
-                b.setTextColor(if (active) UiKit.DARK_INK else UiKit.INK)
+                UiKit.applyChipStyle(activity, b, m == current)
             }
         }
 
@@ -654,12 +674,15 @@ object GoalPlanUi {
                     refreshChips(model)
                     onSelect(model)
                 }
+            }.apply {
+                textSize = 12f
+                setPadding(UiKit.dp(activity, 6), 0, UiKit.dp(activity, 6), 0)
             }
             UiKit.applyEnabledState(chip, !disabled)
             buttons.add(model to chip)
             chipRow.addView(
                 chip,
-                LinearLayout.LayoutParams(0, UiKit.dp(activity, 44), 1f).apply {
+                LinearLayout.LayoutParams(0, UiKit.dp(activity, 48), 1f).apply {
                     if (idx > 0) marginStart = UiKit.dp(activity, 6)
                 }
             )
@@ -693,7 +716,7 @@ object GoalPlanUi {
                 text = t.label
                 setTextColor(UiKit.INK)
                 textSize = 14f
-                minHeight = UiKit.dp(activity, 44)
+                minHeight = UiKit.dp(activity, 48)
                 buttonTintList = ColorStateList.valueOf(UiKit.ACCENT)
                 isChecked = t == action.actionType
             })
@@ -743,13 +766,14 @@ object GoalPlanUi {
         }
         body.addView(includeBox, LinearLayout.LayoutParams(-1, -2).apply { topMargin = UiKit.dp(activity, 8) })
 
-        val dialog = AlertDialog.Builder(activity)
+        val dialog = UiKit.dialogBuilder(activity)
             .setTitle("Edit action")
             .setView(ScrollView(activity).apply { addView(body) })
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Save", null)
             .create()
         dialog.show()
+        UiKit.styleDialog(activity, dialog)
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             val chosenType = radioByType.entries.firstOrNull { it.value == radioGroup.checkedRadioButtonId }?.key
                 ?: GoalPlanStore.ActionType.REVIEW_ONLY

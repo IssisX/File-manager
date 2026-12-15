@@ -2,12 +2,17 @@ package com.issisx.filemanager
 
 import android.app.AlertDialog
 import android.content.Context
+import android.content.res.Configuration
+import android.graphics.drawable.RippleDrawable
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.GridView
 import android.widget.LinearLayout
+import android.widget.ListView
+import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.test.core.app.ApplicationProvider
 import org.junit.After
@@ -1296,6 +1301,298 @@ class RecoveryActivityUiTest {
                 finished.any { it.startsWith("Content indexing finished") })
         } finally {
             reader.dispose()
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun liveFoldToUnfoldReflowsLayoutAdaptsGridAndPreservesState() {
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
+        try {
+            val activity = controller.get()
+            val decor = activity.window.decorView
+            waitForText(activity, decor, 720, 1600) { it.contains("Free up space") && it.contains("Largest folders") }
+
+            fun screenLeft(view: View): Int {
+                var x = view.left
+                var p = view.parent
+                while (p is View) {
+                    x += p.left
+                    p = p.parent
+                }
+                return x
+            }
+
+            // Folded (360dp): Free up space and Largest folders stack vertically (same left X).
+            val foldedLeftHeading = collectViews(decor).filterIsInstance<TextView>().first { it.text == "Free up space" }
+            val foldedRightHeading = collectViews(decor).filterIsInstance<TextView>().first { it.text == "Largest folders" }
+            assertEquals("Folded Storage sections should stack vertically", screenLeft(foldedLeftHeading), screenLeft(foldedRightHeading))
+            val grid = collectViews(decor).filterIsInstance<GridView>().first()
+            assertEquals("Folded GridView columnWidth should be 136dp", UiKit.dp(activity, 136), grid.requestedColumnWidth)
+
+            // Live unfold via onConfigurationChanged (720dp wide): must reflow in place without Activity recreation!
+            val unfoldedConfig = Configuration(activity.resources.configuration).apply {
+                screenWidthDp = 720
+                smallestScreenWidthDp = 720
+                screenHeightDp = 780
+            }
+            @Suppress("DEPRECATION")
+            activity.resources.updateConfiguration(unfoldedConfig, activity.resources.displayMetrics)
+            activity.onConfigurationChanged(unfoldedConfig)
+            Shadows.shadowOf(activity.mainLooper).idle()
+            measureAndLayout(decor, 1440, 1560)
+
+            assertTrue("Unfolded configuration must detect wide screen", UiKit.isWideScreen(activity))
+            val unfoldedLeft = collectViews(decor).filterIsInstance<TextView>().first { it.text == "Free up space" }
+            val unfoldedRight = collectViews(decor).filterIsInstance<TextView>().first { it.text == "Largest folders" }
+            assertTrue(
+                "Unfolded Storage must place Largest folders beside Free up space (${screenLeft(unfoldedRight)} > ${screenLeft(unfoldedLeft)})",
+                screenLeft(unfoldedRight) > screenLeft(unfoldedLeft) + 200
+            )
+            assertEquals("Unfolded GridView columnWidth should adapt to 152dp", UiKit.dp(activity, 152), grid.requestedColumnWidth)
+
+            // Refold back to 360dp -> cleanly returns to single-column vertical stack.
+            val refoldedConfig = Configuration(activity.resources.configuration).apply {
+                screenWidthDp = 360
+                smallestScreenWidthDp = 360
+                screenHeightDp = 800
+            }
+            @Suppress("DEPRECATION")
+            activity.resources.updateConfiguration(refoldedConfig, activity.resources.displayMetrics)
+            activity.onConfigurationChanged(refoldedConfig)
+            Shadows.shadowOf(activity.mainLooper).idle()
+            measureAndLayout(decor, 720, 1600)
+
+            val refoldedLeft = collectViews(decor).filterIsInstance<TextView>().first { it.text == "Free up space" }
+            val refoldedRight = collectViews(decor).filterIsInstance<TextView>().first { it.text == "Largest folders" }
+            assertEquals("Refolded Storage should return to vertical stack", screenLeft(refoldedLeft), screenLeft(refoldedRight))
+            assertEquals("Refolded GridView columnWidth should return to 136dp", UiKit.dp(activity, 136), grid.requestedColumnWidth)
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun fileListAndGridRecycleViewsAccuratelyWithoutStaleCheckboxOrFakeCalculatingCopy() {
+        File(tempStorageRoot, "EmptyBox").mkdirs()
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
+        try {
+            val activity = controller.get()
+            val decor = activity.window.decorView
+            // Wait until initial scan completes so analyzing == false.
+            waitForText(activity, decor, 720, 1600) { it.contains("Refresh folder sizes") }
+
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Files" }.performClick()
+            val rootTexts = waitForText(activity, decor, 720, 1600) { it.contains("EmptyBox") && it.contains("Documents") }
+            assertTrue("Idle empty folder should say 'Empty' instead of stuck 'Calculating size…': $rootTexts", rootTexts.contains("Empty"))
+            assertFalse("Idle empty folder must not show 'Calculating size…': $rootTexts", rootTexts.contains("Calculating size…"))
+
+            // Verify ListView adapter recycles folder views (getViewTypeCount == 2) without duplicating views.
+            val fileListView = collectViews(decor).filterIsInstance<ListView>().first()
+            val adapter = fileListView.adapter
+            assertEquals("Adapter must separate Folder and File view types", 2, adapter.viewTypeCount)
+            val firstFolderView = adapter.getView(0, null, fileListView)
+            val recycledFolderView = adapter.getView(1, firstFolderView, fileListView)
+            assertTrue("Folder row convertView must be reused in place", firstFolderView === recycledFolderView)
+
+            // Open Documents to verify File row & Grid tile ViewHolder recycling and accurate checkbox state.
+            val docsLabel = collectViews(decor).filterIsInstance<TextView>().first { it.text == "Documents" }
+            var clickable: View? = docsLabel
+            while (clickable != null && !clickable.isClickable) clickable = clickable.parent as? View
+            clickable!!.performClick()
+            waitForText(activity, decor, 720, 1600) { it.contains("alpha_small.txt") && it.contains("zebra_large.bin") }
+
+            // Select first file only, then recycle its view to bind second file -> second file must NOT appear checked!
+            val firstFileRow = adapter.getView(0, null, fileListView)
+            val firstCheck = collectViews(firstFileRow).filterIsInstance<CheckBox>().first()
+            firstCheck.isChecked = true
+            val recycledFileRow = adapter.getView(1, firstFileRow, fileListView)
+            assertTrue("File row convertView must be reused in place", firstFileRow === recycledFileRow)
+            val secondCheck = collectViews(recycledFileRow).filterIsInstance<CheckBox>().first()
+            assertFalse("Recycled file row must not inherit checked state from another file", secondCheck.isChecked)
+
+            // GridView adapter must also reuse GridTileHolder in place.
+            val fileGridView = collectViews(decor).filterIsInstance<GridView>().first()
+            val gridAdapter = fileGridView.adapter
+            val firstTile = gridAdapter.getView(0, null, fileGridView)
+            val recycledTile = gridAdapter.getView(1, firstTile, fileGridView)
+            assertTrue("Grid tile convertView must be reused in place", firstTile === recycledTile)
+            val recycledGridCheck = collectViews(recycledTile).filterIsInstance<CheckBox>().first()
+            assertFalse("Recycled grid tile must reflect unselected state of item 1", recycledGridCheck.isChecked)
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun goalPlannerModelSwitchPreservesDraftInputAndWrapsActionBadgesOnFoldedWidth() {
+        File(tempStorageRoot, "Download/invoice_march.txt").apply {
+            parentFile?.mkdirs()
+            writeText("March 2026 invoice billing statement")
+        }
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
+        try {
+            val activity = controller.get()
+            val decor = activity.window.decorView
+            waitForText(activity, decor, 720, 1600) { it.contains("Goal planner") }
+
+            val gpLabel = collectViews(decor).filterIsInstance<TextView>().first { it.text == "Goal planner" }
+            var rowView: View? = gpLabel
+            while (rowView != null && !rowView.isClickable) rowView = rowView.parent as? View
+            rowView!!.performClick()
+            waitForText(activity, decor, 720, 1600) { it.contains("Build local plan ($0)") }
+
+            // Enter text and switch Claude model -> goalInput EditText instance and draft text must stay intact!
+            val goalInputBefore = collectViews(decor).filterIsInstance<EditText>().first { it.contentDescription == "File management goal" }
+            goalInputBefore.setText("Organize invoice statements into Documents/Billing")
+            val sonnetChip = collectViews(decor).filterIsInstance<Button>().first { it.text == "Sonnet · 20×" }
+            sonnetChip.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            measureAndLayout(decor, 720, 1600)
+
+            val goalInputAfter = collectViews(decor).filterIsInstance<EditText>().first { it.contentDescription == "File management goal" }
+            assertTrue("Switching Claude model must update chips in place without rebuilding goalInput", goalInputBefore === goalInputAfter)
+            assertEquals("Draft goal text must survive model switch", "Organize invoice statements into Documents/Billing", goalInputAfter.text.toString())
+            assertTrue("Selected model chip must retain RippleDrawable feedback", sonnetChip.background is RippleDrawable)
+            assertTrue("Selected model chip must mark isSelected", sonnetChip.isSelected)
+
+            // Build local plan -> verify action badges inside UiKit.FlowRow never overflow or clip horizontally on 360dp.
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Build local plan ($0)" }.performClick()
+            waitForText(activity, decor, 720, 1600) { it.contains("invoice_march.txt") }
+
+            val flowRows = collectViews(decor).filterIsInstance<UiKit.FlowRow>().filter { it.visibility == View.VISIBLE }
+            assertTrue("Expected FlowRow badge containers in Goal plan cards", flowRows.isNotEmpty())
+            for (fr in flowRows) {
+                assertTrue("FlowRow must have measured width > 0", fr.width > 0)
+                for (i in 0 until fr.childCount) {
+                    val child = fr.getChildAt(i)
+                    if (child.visibility == View.VISIBLE) {
+                        assertTrue(
+                            "Badge '${(child as? TextView)?.text}' right=${child.right} exceeds FlowRow width=${fr.width}",
+                            child.right <= fr.width
+                        )
+                    }
+                }
+            }
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun foldedControlsAndDriveBrowserMeet48dpTouchTargetsWithoutOverflow() {
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
+        val dbName = "touch-target-test-${UUID.randomUUID()}.db"
+        val journal = OffloadJournal(controller.get(), dbName)
+        val exec = Executors.newSingleThreadExecutor()
+        try {
+            val activity = controller.get()
+            val decor = activity.window.decorView
+            waitForText(activity, decor, 720, 1600) { it.contains("Largest files") }
+
+            // Check Largest files page (48dp chips & balanced action row on 360dp).
+            val largestRowLabel = collectViews(decor).filterIsInstance<TextView>().first { it.text == "Largest files" }
+            var lr: View? = largestRowLabel
+            while (lr != null && !lr.isClickable) lr = lr.parent as? View
+            lr!!.performClick()
+            waitForText(activity, decor, 720, 1600) { it.contains("Upload listed") }
+            val largestButtons = collectViews(decor).filterIsInstance<Button>().filter { it.visibility == View.VISIBLE && it.width > 0 }
+            for (b in largestButtons) {
+                assertTrue("Button '${b.text}' height ${b.height}px < 96px (48dp)", b.height >= 96)
+                assertTrue("Button '${b.text}' must preserve RippleDrawable", b.background is RippleDrawable)
+            }
+
+            // Check Drive destination browser dialog buttons on folded width (360dp).
+            val transport = DriveOffloadTest.LocalDriveTransport()
+            val client = DriveOffload(transport.validToken, journal, transport = transport, storageAllowed = { true }, sleepMillis = {})
+            val account = client.account()
+            val sample = File(tempStorageRoot, "Documents/alpha_small.txt")
+            val item = Recovery.Item(sample, "Documents/alpha_small.txt", sample.length(), sample.lastModified())
+            val dialog = DriveFlowUi.showDestinationBrowserDialog(
+                activity = activity,
+                account = account,
+                items = listOf(item),
+                extraNotes = emptyList(),
+                client = client,
+                journal = journal,
+                ioExecutor = exec,
+                initialMirror = false,
+                initialPromptDelete = true,
+                onPickExistingFolder = { _, _, _ -> }
+            ) { _, _, _, _ -> }
+            val dlgRoot = dialog.window!!.decorView
+            measureAndLayout(dlgRoot, 700, 1400)
+            for (label in listOf("Up", "+ New folder", "Refresh", "Choose existing Drive folder")) {
+                val btn = collectViews(dlgRoot).filterIsInstance<Button>().first { it.text == label }
+                assertTrue("Drive browser '$label' height ${btn.height}px < 96px (48dp)", btn.height >= 96)
+                assertTrue("Drive browser '$label' must have positive width (${btn.width}px)", btn.width > 0)
+            }
+            dialog.dismiss()
+        } finally {
+            exec.shutdownNow()
+            journal.close()
+            controller.get().deleteDatabase(dbName)
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun honestLoadingAndErrorStatesAvoidInfiniteSpinners() {
+        // Clear all files to verify idle empty Storage shows calm message instead of spinner.
+        tempStorageRoot.listFiles()?.forEach { it.deleteRecursively() }
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
+        try {
+            val activity = controller.get()
+            val decor = activity.window.decorView
+            val idleTexts = waitForText(activity, decor, 720, 1600) { texts ->
+                texts.contains("No folders found yet.") &&
+                    texts.contains("Refresh folder sizes") &&
+                    texts.any { it.startsWith("Content indexing finished") }
+            }
+            assertTrue("Empty idle Storage must show 'No folders found yet.': $idleTexts", idleTexts.contains("No folders found yet."))
+            val visibleSpinners = collectViews(decor).filterIsInstance<ProgressBar>()
+                .filter { it.visibility == View.VISIBLE && it.isShown && it.isIndeterminate }
+            assertTrue("Idle empty Storage must not show indeterminate loading spinners", visibleSpinners.isEmpty())
+
+            // Verify IndexUi renders honest error + Retry instead of infinite loading when overview fails.
+            val container = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+            var retried = false
+            IndexUi.renderIndexPage(
+                activity = activity,
+                parent = container,
+                overview = null,
+                overviewLoading = false,
+                overviewError = "Could not read search database",
+                busy = false,
+                latestReport = "",
+                showIssues = false,
+                safTreeUri = null,
+                safHits = emptyList(),
+                safSearchPerformed = false,
+                onRefreshOverview = { retried = true },
+                onIndexNext250 = {},
+                onIndexChosenFolder = {},
+                onToggleIssues = {},
+                onChooseExternalFolder = {},
+                onIndexExternalFolder = { _, _ -> },
+                onSearchExternalFolder = {},
+                onCompareExternalModes = {},
+                onOpenExternalHit = { _, _ -> }
+            )
+            measureAndLayout(container, 720, 1600)
+            val errTexts = visibleTexts(container)
+            assertTrue("Error headline must show on overview failure: $errTexts", errTexts.contains("Could not read search index"))
+            assertTrue("Error detail must show: $errTexts", errTexts.contains("Could not read search database"))
+            assertFalse("Health card must not say 'Checking indexed files…' on error: $errTexts", errTexts.contains("Checking indexed files…"))
+            assertTrue("Zero indeterminate spinners on failed index load", collectViews(container).filterIsInstance<ProgressBar>().none { it.isIndeterminate })
+            collectViews(container).filterIsInstance<Button>().first { it.text == "Retry" }.performClick()
+            assertTrue("Retry CTA must invoke onRefreshOverview", retried)
+        } finally {
             controller.pause().stop().destroy()
         }
     }

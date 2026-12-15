@@ -8,7 +8,7 @@
         <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.recovery" android:exported="false" android:grantUriPermissions="true"><meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/recovery_paths"/></provider>
         <service android:name=".DriveTransferService" android:exported="false" android:foregroundServiceType="dataSync"/>
         <activity android:name=".MainActivity" android:exported="false" android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"/>
-        <activity android:name=".RecoveryActivity" android:exported="true" android:configChanges="orientation|screenSize|screenLayout|keyboardHidden">
+        <activity android:name=".RecoveryActivity" android:exported="true" android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
