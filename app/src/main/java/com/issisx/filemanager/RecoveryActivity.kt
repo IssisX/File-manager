@@ -4513,6 +4513,7 @@ class RecoveryActivity : Activity() {
             return
         }
         if (!mutationReady()) return
+        val deleting = destination == null
         runLaneTaskWithNext(TaskLane.MUTATION, "Inspecting selected folders…") { progress ->
             val base = storageRoot().canonicalFile
             val (dedupedFolders, dedupedFiles) = FileActions.dedupeSelection(folders, items)
@@ -4521,7 +4522,6 @@ class RecoveryActivity : Activity() {
             for ((idx, rel) in dedupedFolders.withIndex()) {
                 progress("Inspecting folder ${idx + 1} of ${dedupedFolders.size}…")
                 try {
-                    val info = FileActions.inspectFolder(base, rel)
                     if (destination != null) {
                         val destClean = destination.trim('/')
                         val parentRel = rel.substringBeforeLast('/', "")
@@ -4540,6 +4540,11 @@ class RecoveryActivity : Activity() {
                                 continue
                             }
                         }
+                    }
+                    val info = FileActions.inspectFolder(base, rel, includeDigests = deleting)
+                    if (deleting && info.files.isEmpty() && info.skipped.isNotEmpty() && info.nestedFolders == 0) {
+                        rejected.addAll(info.skipped)
+                        continue
                     }
                     inspected.add(info)
                 } catch (e: InterruptedException) {
@@ -4664,10 +4669,13 @@ class RecoveryActivity : Activity() {
                 progress("${if (deleting) "Deleting" else "Moving"} folder ${idx + 1} of ${folders.size} · $label")
                 try {
                     if (deleting) {
-                        val live = try { FileActions.inspectFolder(base, f.path) } catch (e: Exception) { null }
+                        val live = try { FileActions.inspectFolder(base, f.path, includeDigests = true) } catch (e: Exception) { null }
                         val liveKey = live?.files?.map { Triple(it.path, it.bytes, it.modified) }?.toSet()
                         val expectedKey = f.files.map { Triple(it.path, it.bytes, it.modified) }.toSet()
-                        if (live == null || liveKey != expectedKey || live.digests != f.digests || live.nestedFolders != f.nestedFolders) {
+                        val allDigestsValid = live != null &&
+                            f.files.all { !f.digests[it.path].isNullOrEmpty() } &&
+                            live.files.all { !live.digests[it.path].isNullOrEmpty() }
+                        if (live == null || !allDigestsValid || liveKey != expectedKey || live.digests != f.digests || live.nestedFolders != f.nestedFolders || live.skipped.toSet() != f.skipped.toSet()) {
                             errors.add("${f.path} · Folder contents changed after review; review again")
                             continue
                         }

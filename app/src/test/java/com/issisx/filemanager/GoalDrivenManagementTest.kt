@@ -56,6 +56,7 @@ class GoalDrivenManagementTest {
 
     @After
     fun tearDown() {
+        FileActions.digestHookForTest = null
         store.close()
         context.deleteDatabase(dbName)
         rootDir.deleteRecursively()
@@ -1089,16 +1090,16 @@ class GoalDrivenManagementTest {
     fun folderDeletionValidatesConfirmedInventoryAndProtectsUnreviewedFiles() {
         val f1 = writeFile("Download/SafeFolder/doc1.txt", "reviewed-content-1")
         val f2 = writeFile("Download/SafeFolder/doc2.txt", "reviewed-content-2")
-        val inspection = FileActions.inspectFolder(rootDir, "Download/SafeFolder")
+        val inspection = FileActions.inspectFolder(rootDir, "Download/SafeFolder", includeDigests = true)
         assertEquals(2, inspection.files.size)
 
         // A surprise file is added after inspection
         val surprise = writeFile("Download/SafeFolder/surprise.txt", "unreviewed-new-file")
 
         // Deleting with confirmed inventory must protect the unreviewed file
-        val delRes = FileActions.deleteFolder(rootDir, "Download/SafeFolder", expectedFiles = inspection.files)
+        val delRes = FileActions.deleteFolder(rootDir, "Download/SafeFolder", expectedFiles = inspection.files, expectedDigests = inspection.digests)
         assertEquals(2, delRes.deletedFiles)
-        assertTrue(delRes.skipped.any { it.contains("File was added after review; skipped to protect data") })
+        assertTrue(delRes.skipped.any { it.contains("File was added or unverified after review; skipped to protect data") })
         assertTrue("Unreviewed file must remain intact", surprise.file.isFile)
         assertFalse("Reviewed f1 was deleted", f1.file.exists())
         assertFalse("Reviewed f2 was deleted", f2.file.exists())
@@ -1106,7 +1107,7 @@ class GoalDrivenManagementTest {
 
         // Now test modified file protection
         val fMod = writeFile("Download/SafeFolderMod/doc.txt", "initial-content")
-        val inspMod = FileActions.inspectFolder(rootDir, "Download/SafeFolderMod")
+        val inspMod = FileActions.inspectFolder(rootDir, "Download/SafeFolderMod", includeDigests = true)
         // Modify content & size after review
         File(rootDir, "Download/SafeFolderMod/doc.txt").writeText("modified-longer-content-after-review")
         val delMod = FileActions.deleteFolder(rootDir, "Download/SafeFolderMod", expectedFiles = inspMod.files, expectedDigests = inspMod.digests)
@@ -1118,7 +1119,7 @@ class GoalDrivenManagementTest {
         // Test same-length replacement with restored timestamp (must survive)
         val fRep = writeFile("Download/SafeFolderRep/doc.txt", "reviewed-length-20")
         val origTimestamp = fRep.file.lastModified()
-        val inspRep = FileActions.inspectFolder(rootDir, "Download/SafeFolderRep")
+        val inspRep = FileActions.inspectFolder(rootDir, "Download/SafeFolderRep", includeDigests = true)
         assertEquals(1, inspRep.files.size)
         assertTrue("Inspection must compute digest", inspRep.digests.containsKey("Download/SafeFolderRep/doc.txt"))
 
@@ -1130,7 +1131,7 @@ class GoalDrivenManagementTest {
         assertEquals("Same timestamp", origTimestamp, repFile.lastModified())
 
         // 1. Live second inspection must detect the digest change
-        val liveRep = FileActions.inspectFolder(rootDir, "Download/SafeFolderRep")
+        val liveRep = FileActions.inspectFolder(rootDir, "Download/SafeFolderRep", includeDigests = true)
         org.junit.Assert.assertNotEquals("Digests must differ despite same size & modified", inspRep.digests, liveRep.digests)
 
         // 2. Final check in deleteFolder with expectedDigests must reject deletion and protect the file
@@ -1141,10 +1142,110 @@ class GoalDrivenManagementTest {
             expectedDigests = inspRep.digests
         )
         assertEquals("Replacement must not be deleted", 0, delRep.deletedFiles)
-        assertTrue(delRep.skipped.any { it.contains("File changed after review; skipped to protect data") })
+        assertTrue(delRep.skipped.any { it.contains("File changed or unreadable after review; skipped to protect data") })
         assertTrue("Replacement file must survive on disk", repFile.isFile)
         assertEquals("replaced-length-20", repFile.readText())
         assertTrue("Folder must remain intact", File(rootDir, "Download/SafeFolderRep").isDirectory)
+    }
+
+    @Test
+    fun unreadableOrMissingDigestProtectsFileFromFolderDeletion() {
+        // 1. Unreadable file during digest inspection is excluded from confirmed files and survives deletion
+        val good = writeFile("Download/UnreadableMix/good.txt", "readable-ok")
+        val bad = writeFile("Download/UnreadableMix/bad.txt", "cannot-read-bytes")
+        val realDigestOfGood = FileActions.digest(good.file)
+        FileActions.digestHookForTest = { file ->
+            if (file.name == "bad.txt") throw java.io.IOException("Permission denied")
+            realDigestOfGood
+        }
+        try {
+            val insp = FileActions.inspectFolder(rootDir, "Download/UnreadableMix", includeDigests = true)
+            assertEquals(listOf(good.path), insp.files.map { it.path })
+            assertEquals(good.bytes, insp.totalBytes)
+            assertTrue("Digest map must omit unreadable file", insp.digests.containsKey(good.path) && !insp.digests.containsKey(bad.path))
+            assertTrue("Skipped list must report unreadable file", insp.skipped.any { it.contains("bad.txt") })
+
+            val res = FileActions.deleteFolder(rootDir, "Download/UnreadableMix", expectedFiles = insp.files, expectedDigests = insp.digests)
+            assertEquals("Only verified readable file may be deleted", 1, res.deletedFiles)
+            assertFalse("Verified file was deleted", good.file.exists())
+            assertTrue("Unreadable file MUST remain intact on disk", bad.file.isFile)
+            assertTrue("Parent folder MUST remain intact when unreadable file survives", File(rootDir, "Download/UnreadableMix").isDirectory)
+
+            // Also verify folder with ONLY an unreadable file leaves the file and directory intact
+            val onlyBad = writeFile("Download/OnlyUnreadable/bad.txt", "still-unreadable")
+            val inspOnlyBad = FileActions.inspectFolder(rootDir, "Download/OnlyUnreadable", includeDigests = true)
+            assertTrue(inspOnlyBad.files.isEmpty())
+            assertTrue(inspOnlyBad.digests.isEmpty())
+            assertTrue(inspOnlyBad.skipped.any { it.contains("bad.txt") })
+            val resOnlyBad = FileActions.deleteFolder(rootDir, "Download/OnlyUnreadable", expectedFiles = inspOnlyBad.files, expectedDigests = inspOnlyBad.digests)
+            assertEquals(0, resOnlyBad.deletedFiles)
+            assertTrue("Unreadable file must survive on disk", onlyBad.file.isFile)
+            assertTrue("Parent folder must survive on disk", File(rootDir, "Download/OnlyUnreadable").isDirectory)
+        } finally {
+            FileActions.digestHookForTest = null
+        }
+
+        // 2. Missing digest in expectedDigests refuses deletion even if expectedFiles includes the item
+        val missingDigestFile = writeFile("Download/MissingDigestDir/secret.txt", "keep-me-safe")
+        val manualInsp = FileActions.FolderInspection(
+            path = "Download/MissingDigestDir",
+            files = listOf(missingDigestFile),
+            totalBytes = missingDigestFile.bytes,
+            nestedFolders = 0,
+            skipped = emptyList(),
+            digests = emptyMap()
+        )
+        val resMissing = FileActions.deleteFolder(
+            rootDir,
+            "Download/MissingDigestDir",
+            expectedFiles = manualInsp.files,
+            expectedDigests = manualInsp.digests
+        )
+        assertEquals("File with missing digest must NOT be deleted", 0, resMissing.deletedFiles)
+        assertTrue(resMissing.skipped.any { it.contains("Missing confirmation digest") })
+        assertTrue("File must survive on disk", missingDigestFile.file.isFile)
+        assertTrue("Folder must survive on disk", File(rootDir, "Download/MissingDigestDir").isDirectory)
+
+        // 3. File becomes unreadable after review: deleteFolder refuses to remove its directory entry
+        val laterBad = writeFile("Download/LaterUnreadable/doc.txt", "was-readable")
+        val inspLater = FileActions.inspectFolder(rootDir, "Download/LaterUnreadable", includeDigests = true)
+        assertEquals(1, inspLater.files.size)
+        FileActions.digestHookForTest = { throw java.io.IOException("EACCES") }
+        try {
+            val resLater = FileActions.deleteFolder(
+                rootDir,
+                "Download/LaterUnreadable",
+                expectedFiles = inspLater.files,
+                expectedDigests = inspLater.digests
+            )
+            assertEquals("File that became unreadable must NOT be deleted", 0, resLater.deletedFiles)
+            assertTrue(resLater.skipped.any { it.contains("File changed or unreadable after review") })
+            assertTrue("File must remain intact on disk", laterBad.file.isFile)
+            assertTrue("Folder must remain intact on disk", File(rootDir, "Download/LaterUnreadable").isDirectory)
+        } finally {
+            FileActions.digestHookForTest = null
+        }
+    }
+
+    @Test
+    fun metadataOnlyInspectionSkipsHashingForMoveAndUpload() {
+        val vid1 = writeFile("Download/VideoFolder/clip1.mp4", "video-bytes-1")
+        val vid2 = writeFile("Download/VideoFolder/sub/clip2.mp4", "video-bytes-22")
+        var digestInvocations = 0
+        FileActions.digestHookForTest = {
+            digestInvocations++
+            throw AssertionError("Metadata-only inspectFolder must never read or hash file bytes")
+        }
+        try {
+            val info = FileActions.inspectFolder(rootDir, "Download/VideoFolder")
+            assertEquals(0, digestInvocations)
+            assertEquals(2, info.files.size)
+            assertEquals(vid1.bytes + vid2.bytes, info.totalBytes)
+            assertEquals(1, info.nestedFolders)
+            assertTrue("Metadata-only inspection must not populate digests", info.digests.isEmpty())
+        } finally {
+            FileActions.digestHookForTest = null
+        }
     }
 
     @Test
@@ -1199,8 +1300,15 @@ class GoalDrivenManagementTest {
             )
 
             // Simulate partial delete where del.txt is deleted, but keep.txt was skipped
-            val insp = FileActions.FolderInspection("Download/PartialBatch", listOf(itemDel), itemDel.bytes, 0, emptyList())
-            val delRes = FileActions.deleteFolder(envRoot, "Download/PartialBatch", expectedFiles = insp.files)
+            val insp = FileActions.FolderInspection(
+                "Download/PartialBatch",
+                listOf(itemDel),
+                itemDel.bytes,
+                0,
+                emptyList(),
+                digests = mapOf(itemDel.path to FileActions.digest(fDel))
+            )
+            val delRes = FileActions.deleteFolder(envRoot, "Download/PartialBatch", expectedFiles = insp.files, expectedDigests = insp.digests)
             assertEquals(1, delRes.deletedFiles)
             assertTrue("keep.txt must be skipped and survive", fKeep.isFile)
             assertFalse("del.txt was deleted", fDel.exists())

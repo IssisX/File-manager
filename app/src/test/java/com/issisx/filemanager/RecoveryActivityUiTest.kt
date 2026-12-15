@@ -2146,6 +2146,12 @@ class RecoveryActivityUiTest {
             }
 
             // 1. LIST MODE: select TWO folders (AlphaPack + BetaPack) and batch MOVE them into ArchiveTarget.
+            // Folder move must be metadata-only (zero byte hashing before confirmation).
+            val moveDigestCalls = AtomicInteger(0)
+            FileActions.digestHookForTest = {
+                moveDigestCalls.incrementAndGet()
+                throw AssertionError("Folder move must not read/hash file bytes")
+            }
             collectViews(decor).filterIsInstance<CheckBox>().first { it.contentDescription == "Select folder AlphaPack" }.isChecked = true
             collectViews(decor).filterIsInstance<CheckBox>().first { it.contentDescription == "Select folder BetaPack" }.isChecked = true
             Shadows.shadowOf(activity.mainLooper).idle()
@@ -2168,11 +2174,13 @@ class RecoveryActivityUiTest {
             Shadows.shadowOf(pickDest2).clickOnItem(0) // "Use this folder"
 
             val confirmMove = awaitDialog(pickDest2)
+            assertEquals("Batch folder move inspection must not hash files", 0, moveDigestCalls.get())
             confirmMove.getButton(AlertDialog.BUTTON_POSITIVE).performClick() // "Move"
 
             val doneMove = awaitDialog(confirmMove)
             doneMove.getButton(AlertDialog.BUTTON_POSITIVE).performClick() // "Done"
             Shadows.shadowOf(activity.mainLooper).idle()
+            FileActions.digestHookForTest = null
 
             assertFalse("AlphaPack should be moved out of Download", alphaFile.exists())
             assertFalse("BetaPack should be moved out of Download", betaFile.exists())
@@ -2229,12 +2237,19 @@ class RecoveryActivityUiTest {
             assertTrue("Renamed folder must keep nested file", File(tempStorageRoot, "Download/ArchiveTarget/AlphaRenamed/sub/doc_a.txt").isFile)
 
             // 4. Select BOTH AlphaRenamed and BetaPack -> tap Upload -> Drive destination dialog opens with 2 nested files!
+            // Folder upload preflight must also be metadata-only before opening destination picker.
+            val uploadDigestCalls = AtomicInteger(0)
+            FileActions.digestHookForTest = {
+                uploadDigestCalls.incrementAndGet()
+                throw AssertionError("Folder upload preflight must not read/hash file bytes")
+            }
             collectViews(decor).filterIsInstance<CheckBox>().first { it.contentDescription == "Select folder AlphaRenamed" }.isChecked = true
             collectViews(decor).filterIsInstance<CheckBox>().first { it.contentDescription == "Select folder BetaPack" }.isChecked = true
             Shadows.shadowOf(activity.mainLooper).idle()
             collectViews(decor).filterIsInstance<Button>().first { it.visibility == View.VISIBLE && it.text == "Upload" }.performClick()
 
             val driveDlg = awaitDialog(renDlg)
+            assertEquals("Batch folder upload inspection must not hash files", 0, uploadDigestCalls.get())
             val driveTexts = visibleTexts(driveDlg.window!!.decorView)
             assertTrue(
                 "Drive destination browser must receive all nested files from both selected folders: $driveTexts",
@@ -2242,6 +2257,7 @@ class RecoveryActivityUiTest {
             )
             driveDlg.dismiss()
         } finally {
+            FileActions.digestHookForTest = null
             journal.close()
             controller.pause().stop().destroy()
         }

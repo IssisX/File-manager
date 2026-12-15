@@ -12,7 +12,11 @@ object FileActions {
     private fun active() {
         if(Thread.currentThread().isInterrupted)throw InterruptedException("Cancelled")
     }
+    @Volatile
+    internal var digestHookForTest: ((File) -> String)? = null
+
     fun digest(file: File): String {
+        digestHookForTest?.let { return it(file) }
         val md = MessageDigest.getInstance("SHA-256")
         file.inputStream().buffered().use { input ->
             val buf = ByteArray(64 * 1024)
@@ -113,8 +117,12 @@ object FileActions {
         return keptFolders to keptItems
     }
 
-    /** Recursively inspects a folder without following symlinks and respecting protected directories. */
-    fun inspectFolder(root: File, relPath: String): FolderInspection {
+    /**
+     * Recursively inspects a folder without following symlinks and respecting protected directories.
+     * When [includeDigests] is true, computes SHA-256 digests for regular files and excludes any
+     * unreadable or unverifiable files from [FolderInspection.files] (recording them in [FolderInspection.skipped]).
+     */
+    fun inspectFolder(root: File, relPath: String, includeDigests: Boolean = false): FolderInspection {
         active()
         val base = root.canonicalFile
         val top = resolveFolder(base, relPath)
@@ -149,16 +157,20 @@ object FileActions {
                             queue.add(child to childRel)
                         }
                         attrs.isRegularFile -> {
+                            if (includeDigests) {
+                                val hash = try {
+                                    digest(child)
+                                } catch (e: InterruptedException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    skipped.add("$childRel · Unreadable or unverifiable (${e.message ?: e.javaClass.simpleName})")
+                                    continue
+                                }
+                                digests[childRel] = hash
+                            }
                             val item = Recovery.Item(child, childRel, attrs.size(), attrs.lastModifiedTime().toMillis())
                             files.add(item)
                             totalBytes += item.bytes
-                            try {
-                                digests[childRel] = digest(child)
-                            } catch (e: InterruptedException) {
-                                throw e
-                            } catch (e: Exception) {
-                                skipped.add("$childRel · ${e.message ?: e.javaClass.simpleName}")
-                            }
                         }
                         else -> skipped.add("$childRel · Special file skipped")
                     }
@@ -175,8 +187,8 @@ object FileActions {
     /**
      * Deletes a folder bottom-up without following symlinks or touching protected directories.
      * Any protected or symlinked entries are skipped and leave their parent directory intact.
-     * If [expectedFiles] is provided, validates that every deleted file matches the confirmed inventory.
-     * If [expectedDigests] is provided, validates that every deleted file matches its confirmed digest.
+     * If [expectedFiles] is provided, validates that every deleted file matches the confirmed inventory
+     * and its confirmed content digest in [expectedDigests].
      */
     fun deleteFolder(
         root: File,
@@ -237,7 +249,7 @@ object FileActions {
                             if (expectedMap != null) {
                                 val expectedItem = expectedMap[childRel]
                                 if (expectedItem == null) {
-                                    skipped.add("$childRel · File was added after review; skipped to protect data")
+                                    skipped.add("$childRel · File was added or unverified after review; skipped to protect data")
                                     allClean = false
                                     continue
                                 }
@@ -247,13 +259,22 @@ object FileActions {
                                     continue
                                 }
                                 val expectedHash = expectedDigests?.get(childRel)
-                                if (expectedHash != null) {
-                                    val liveHash = try { digest(child) } catch (e: InterruptedException) { throw e } catch (_: Exception) { null }
-                                    if (liveHash == null || liveHash != expectedHash) {
-                                        skipped.add("$childRel · File changed after review; skipped to protect data")
-                                        allClean = false
-                                        continue
-                                    }
+                                if (expectedHash.isNullOrEmpty()) {
+                                    skipped.add("$childRel · Missing confirmation digest; skipped to protect data")
+                                    allClean = false
+                                    continue
+                                }
+                                val liveHash = try {
+                                    digest(child)
+                                } catch (e: InterruptedException) {
+                                    throw e
+                                } catch (_: Exception) {
+                                    null
+                                }
+                                if (liveHash == null || liveHash != expectedHash) {
+                                    skipped.add("$childRel · File changed or unreadable after review; skipped to protect data")
+                                    allClean = false
+                                    continue
                                 }
                             }
                             val item = Recovery.Item(child, childRel, attrs.size(), attrs.lastModifiedTime().toMillis())
