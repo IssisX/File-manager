@@ -14,6 +14,7 @@ import android.text.TextUtils
 import android.text.format.Formatter
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageView
@@ -25,7 +26,8 @@ import android.widget.Toast
 
 /**
  * Shared dark + warm-amber design system, responsive sizing helpers,
- * accessible 48dp controls, and expandable diagnostic details blocks.
+ * accessible 48dp controls, cohesive dark dialogs, wrapping badge flow,
+ * and expandable diagnostic details blocks.
  */
 object UiKit {
     val BG = Color.rgb(16, 18, 22)
@@ -64,6 +66,12 @@ object UiKit {
     fun formatBytes(context: Context, n: Long): String =
         Formatter.formatFileSize(context, n.coerceAtLeast(0L))
 
+    fun plural(count: Int, singular: String, plural: String = "${singular}s"): String =
+        "$count ${if (count == 1) singular else plural}"
+
+    fun plural(count: Long, singular: String, plural: String = "${singular}s"): String =
+        "$count ${if (count == 1L) singular else plural}"
+
     fun vertical(context: Context): LinearLayout =
         LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
 
@@ -77,6 +85,29 @@ object UiKit {
             if (stroke != null) setStroke(dp(context, 1), stroke)
         }
 
+    fun rippleRound(
+        context: Context,
+        color: Int,
+        radiusDp: Int = 10,
+        stroke: Int? = null,
+        lightSurface: Boolean = false
+    ): RippleDrawable {
+        val rippleColor = if (lightSurface) 0x24000000 else 0x24ffffff
+        return if (color == Color.TRANSPARENT) {
+            RippleDrawable(
+                ColorStateList.valueOf(rippleColor),
+                if (stroke != null) round(context, Color.TRANSPARENT, radiusDp, stroke) else null,
+                round(context, Color.WHITE, radiusDp)
+            )
+        } else {
+            RippleDrawable(
+                ColorStateList.valueOf(rippleColor),
+                round(context, color, radiusDp, stroke),
+                null
+            )
+        }
+    }
+
     fun label(
         context: Context,
         text: String,
@@ -87,6 +118,7 @@ object UiKit {
         this.text = text
         textSize = sizeSp
         setTextColor(color)
+        setLineSpacing(0f, 1.15f)
         if (bold) setTypeface(typeface, Typeface.BOLD)
     }
 
@@ -96,8 +128,9 @@ object UiKit {
         textColor: Int = ACCENT,
         bgColor: Int = ACCENT_BG
     ): TextView = label(context, text, 11f, textColor, bold = true).apply {
+        setLineSpacing(0f, 1f)
         background = round(context, bgColor, 99)
-        setPadding(dp(context, 8), dp(context, 3), dp(context, 8), dp(context, 3))
+        setPadding(dp(context, 9), dp(context, 3), dp(context, 9), dp(context, 3))
         maxLines = 1
         ellipsize = TextUtils.TruncateAt.END
     }
@@ -108,6 +141,7 @@ object UiKit {
         primary: Boolean = false,
         enabled: Boolean = true,
         dangerText: Boolean = false,
+        raised: Boolean = false,
         action: () -> Unit
     ): Button = Button(context).apply {
         this.text = text
@@ -121,10 +155,17 @@ object UiKit {
         setPadding(dp(context, 12), 0, dp(context, 12), 0)
         maxLines = 1
         ellipsize = TextUtils.TruncateAt.END
-        background = RippleDrawable(
-            ColorStateList.valueOf(0x22ffffff),
-            round(context, if (primary) ACCENT else SURFACE, 10, if (primary) null else LINE),
-            null
+        val fill = when {
+            primary -> ACCENT
+            raised -> RAISED
+            else -> SURFACE
+        }
+        background = rippleRound(
+            context,
+            fill,
+            radiusDp = 10,
+            stroke = if (primary) null else LINE,
+            lightSurface = primary
         )
         backgroundTintList = null
         setTextColor(
@@ -134,7 +175,7 @@ object UiKit {
                 else -> INK
             }
         )
-        if (primary) setTypeface(typeface, Typeface.BOLD)
+        setTypeface(typeface, if (primary) Typeface.BOLD else Typeface.NORMAL)
         applyEnabledState(this, enabled)
         setOnClickListener { if (isEnabled) action() }
     }
@@ -142,6 +183,20 @@ object UiKit {
     fun applyEnabledState(view: View, enabled: Boolean) {
         view.isEnabled = enabled
         view.alpha = if (enabled) 1f else 0.42f
+    }
+
+    fun applyChipStyle(context: Context, button: Button, selected: Boolean) {
+        button.background = rippleRound(
+            context,
+            if (selected) ACCENT else RAISED,
+            radiusDp = 24,
+            stroke = if (selected) null else LINE,
+            lightSurface = selected
+        )
+        button.backgroundTintList = null
+        button.setTextColor(if (selected) DARK_INK else INK)
+        button.setTypeface(null, if (selected) Typeface.BOLD else Typeface.NORMAL)
+        button.isSelected = selected
     }
 
     fun chip(
@@ -153,7 +208,7 @@ object UiKit {
         this.text = text
         isAllCaps = false
         textSize = 12.5f
-        val h = dp(context, 44)
+        val h = dp(context, 48)
         minHeight = h
         minimumHeight = h
         minWidth = dp(context, 48)
@@ -161,15 +216,8 @@ object UiKit {
         setPadding(dp(context, 14), 0, dp(context, 14), 0)
         maxLines = 1
         ellipsize = TextUtils.TruncateAt.END
-        background = RippleDrawable(
-            ColorStateList.valueOf(0x22ffffff),
-            round(context, if (selected) ACCENT else RAISED, 22, if (selected) null else LINE),
-            null
-        )
-        backgroundTintList = null
-        setTextColor(if (selected) DARK_INK else INK)
-        setTypeface(typeface, if (selected) Typeface.BOLD else Typeface.NORMAL)
-        setOnClickListener { action() }
+        applyChipStyle(context, this, selected)
+        setOnClickListener { if (isEnabled) action() }
     }
 
     fun icon(context: Context, res: Int, tint: Int? = null): ImageView =
@@ -189,6 +237,12 @@ object UiKit {
     fun card(context: Context, strokeColor: Int = LINE, fillColor: Int = SURFACE): LinearLayout =
         vertical(context).apply {
             background = round(context, fillColor, 14, strokeColor)
+            setPadding(dp(context, 16), dp(context, 14), dp(context, 16), dp(context, 14))
+        }
+
+    fun clickableCard(context: Context, strokeColor: Int = LINE, fillColor: Int = SURFACE): LinearLayout =
+        vertical(context).apply {
+            background = rippleRound(context, fillColor, 14, strokeColor)
             setPadding(dp(context, 16), dp(context, 14), dp(context, 16), dp(context, 14))
         }
 
@@ -273,6 +327,111 @@ object UiKit {
         Toast.makeText(context, toastMsg, Toast.LENGTH_SHORT).show()
     }
 
+    /** Wrapping horizontal row so badges and chips never clip or collide on 360dp folded screens. */
+    class FlowRow(
+        context: Context,
+        horizontalGapDp: Int = 6,
+        verticalGapDp: Int = 6
+    ) : ViewGroup(context) {
+        private val hGap = dp(context, horizontalGapDp)
+        private val vGap = dp(context, verticalGapDp)
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val widthMode = MeasureSpec.getMode(widthMeasureSpec)
+            val maxWidth = if (widthMode == MeasureSpec.UNSPECIFIED) Int.MAX_VALUE else MeasureSpec.getSize(widthMeasureSpec)
+            val available = (maxWidth - paddingLeft - paddingRight).coerceAtLeast(0)
+
+            var lineW = 0
+            var lineH = 0
+            var totalW = 0
+            var totalH = paddingTop + paddingBottom
+
+            for (i in 0 until childCount) {
+                val child = getChildAt(i)
+                if (child.visibility == GONE) continue
+                val childWidthSpec = if (widthMode == MeasureSpec.UNSPECIFIED) {
+                    MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+                } else {
+                    MeasureSpec.makeMeasureSpec(available, MeasureSpec.AT_MOST)
+                }
+                child.measure(childWidthSpec, MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
+                val cw = child.measuredWidth
+                val ch = child.measuredHeight
+
+                if (lineW > 0 && lineW + hGap + cw > available) {
+                    totalW = maxOf(totalW, lineW)
+                    totalH += lineH + vGap
+                    lineW = cw
+                    lineH = ch
+                } else {
+                    lineW = if (lineW == 0) cw else lineW + hGap + cw
+                    lineH = maxOf(lineH, ch)
+                }
+            }
+            totalW = maxOf(totalW, lineW) + paddingLeft + paddingRight
+            totalH += lineH
+
+            val finalW = if (widthMode == MeasureSpec.EXACTLY) maxWidth else minOf(totalW, maxWidth)
+            val finalH = resolveSize(totalH, heightMeasureSpec)
+            setMeasuredDimension(finalW, finalH)
+        }
+
+        override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+            val available = (r - l - paddingLeft - paddingRight).coerceAtLeast(0)
+            var x = paddingLeft
+            var y = paddingTop
+            var lineH = 0
+
+            for (i in 0 until childCount) {
+                val child = getChildAt(i)
+                if (child.visibility == GONE) continue
+                val cw = child.measuredWidth
+                val ch = child.measuredHeight
+                if (x > paddingLeft && (x - paddingLeft) + cw > available) {
+                    x = paddingLeft
+                    y += lineH + vGap
+                    lineH = 0
+                }
+                child.layout(x, y, x + cw, y + ch)
+                x += cw + hGap
+                lineH = maxOf(lineH, ch)
+            }
+        }
+    }
+
+    /** Cohesive dark Material AlertDialog builder matching the app's dark + warm-amber surface system. */
+    fun dialogBuilder(context: Context): AlertDialog.Builder =
+        AlertDialog.Builder(context, android.R.style.Theme_Material_Dialog_Alert)
+
+    /** Applies consistent dark surface, high-contrast button typography, 48dp touch height, and wide-screen width cap. */
+    fun styleDialog(context: Context, dialog: AlertDialog, dangerPositive: Boolean = false): AlertDialog {
+        dialog.window?.let { win ->
+            win.setBackgroundDrawable(round(context, SURFACE, 16, LINE))
+            if (isWideScreen(context)) {
+                val targetPx = dp(context, minOf(560, context.resources.configuration.screenWidthDp - 48))
+                win.setLayout(targetPx, ViewGroup.LayoutParams.WRAP_CONTENT)
+            }
+        }
+        val minBtnH = dp(context, 48)
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.apply {
+            isAllCaps = false
+            setTextColor(if (dangerPositive) DANGER else ACCENT)
+            setTypeface(typeface, Typeface.BOLD)
+            minHeight = minBtnH
+        }
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.apply {
+            isAllCaps = false
+            setTextColor(MUTED)
+            minHeight = minBtnH
+        }
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL)?.apply {
+            isAllCaps = false
+            setTextColor(INK)
+            minHeight = minBtnH
+        }
+        return dialog
+    }
+
     /** Collapsible technical diagnostics block keeping the surface clean and plain-language. */
     fun expandableDetails(
         context: Context,
@@ -297,7 +456,7 @@ object UiKit {
                 button(context, "Copy details", primary = false) {
                     copyToClipboard(context, copyLabel, detailsText, "Details copied")
                 },
-                LinearLayout.LayoutParams(-1, dp(context, 44)).apply { topMargin = dp(context, 8) }
+                LinearLayout.LayoutParams(-1, dp(context, 48)).apply { topMargin = dp(context, 8) }
             )
         }
         val toggle = button(context, labelClosed, primary = false) {}
@@ -308,7 +467,7 @@ object UiKit {
             detailsBox.visibility = if (open) View.VISIBLE else View.GONE
             toggle.text = if (open) labelOpen else labelClosed
         }
-        wrapper.addView(toggle, LinearLayout.LayoutParams(-2, dp(context, 44)))
+        wrapper.addView(toggle, LinearLayout.LayoutParams(-2, dp(context, 48)))
         wrapper.addView(detailsBox, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(context, 6) })
         return wrapper
     }
@@ -324,7 +483,8 @@ object UiKit {
         negativeLabel: String? = null,
         onNegative: (() -> Unit)? = null,
         neutralLabel: String? = null,
-        onNeutral: (() -> Unit)? = null
+        onNeutral: (() -> Unit)? = null,
+        dangerPositive: Boolean = false
     ): AlertDialog {
         val body = vertical(context).apply {
             setPadding(dp(context, 18), dp(context, 12), dp(context, 18), dp(context, 12))
@@ -337,7 +497,7 @@ object UiKit {
                 LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(context, 12) }
             )
         }
-        val builder = AlertDialog.Builder(context)
+        val builder = dialogBuilder(context)
             .setTitle(title)
             .setView(ScrollView(context).apply { addView(body) })
             .setPositiveButton(positiveLabel) { _, _ -> onPositive?.invoke() }
@@ -347,6 +507,9 @@ object UiKit {
         if (neutralLabel != null) {
             builder.setNeutralButton(neutralLabel) { _, _ -> onNeutral?.invoke() }
         }
-        return builder.create().also { it.show() }
+        return builder.create().also {
+            it.show()
+            styleDialog(context, it, dangerPositive = dangerPositive)
+        }
     }
 }

@@ -44,6 +44,8 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
                 download.cancel(true)
             }
         }
+
+        internal var downloadModelOverrideForTest: Boolean = true
     }
 
     private val resolver = context.contentResolver
@@ -54,9 +56,9 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
     private val ocr by ocrDelegate
     override fun onConfigure(db: SQLiteDatabase) { db.setForeignKeyConstraintsEnabled(true) }
     override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL("CREATE TABLE files(root TEXT NOT NULL,id TEXT NOT NULL,name TEXT NOT NULL,path TEXT NOT NULL,mime TEXT NOT NULL,size INTEGER NOT NULL,modified INTEGER NOT NULL,state TEXT NOT NULL,detail TEXT NOT NULL,model TEXT NOT NULL,PRIMARY KEY(root,id))")
-        db.execSQL("CREATE TABLE chunks(root TEXT NOT NULL,id TEXT NOT NULL,part TEXT NOT NULL,body TEXT NOT NULL,vector BLOB,FOREIGN KEY(root,id) REFERENCES files(root,id) ON DELETE CASCADE)")
-        db.execSQL("CREATE INDEX chunks_file ON chunks(root,id)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS files(root TEXT NOT NULL,id TEXT NOT NULL,name TEXT NOT NULL,path TEXT NOT NULL,mime TEXT NOT NULL,size INTEGER NOT NULL,modified INTEGER NOT NULL,state TEXT NOT NULL,detail TEXT NOT NULL,model TEXT NOT NULL,PRIMARY KEY(root,id))")
+        db.execSQL("CREATE TABLE IF NOT EXISTS chunks(root TEXT NOT NULL,id TEXT NOT NULL,part TEXT NOT NULL,body TEXT NOT NULL,vector BLOB,FOREIGN KEY(root,id) REFERENCES files(root,id) ON DELETE CASCADE)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS chunks_file ON chunks(root,id)")
     }
     override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) { error("No migration for this prototype") }
     private fun loadModel(file: File): TextEmbedder {
@@ -90,6 +92,7 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
     }
     // Provision the pinned public encoder on first indexing, not through a file picker.
     fun ensureModel():String {
+        if (!downloadModelOverrideForTest) error("Model download disabled for tests")
         if(modelFile.isFile) return modelStatus()
         val connection=java.net.URL("https://storage.googleapis.com/mediapipe-models/text_embedder/universal_sentence_encoder/float32/1/universal_sentence_encoder.tflite").openConnection() as javax.net.ssl.HttpsURLConnection
         try {
@@ -262,7 +265,8 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
             progress("Preparing local semantic search")
             provision()
         } catch(e:InterruptedException) { throw e }
-        catch(e:Exception) {
+        catch(e:VirtualMachineError) { throw e }
+        catch(e:Throwable) {
             checkActive()
             "Local encoder unavailable: "+(e.message ?: e.javaClass.simpleName)+"; keyword indexing only"
         }

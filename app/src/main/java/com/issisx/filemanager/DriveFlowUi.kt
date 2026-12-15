@@ -86,11 +86,11 @@ object DriveFlowUi {
             val actions = UiKit.horizontal(activity).apply { gravity = Gravity.CENTER_VERTICAL }
             actions.addView(
                 UiKit.button(activity, "View upload", primary = true, action = onOpenTransfers),
-                LinearLayout.LayoutParams(0, UiKit.dp(activity, 44), 1f)
+                LinearLayout.LayoutParams(0, UiKit.dp(activity, 48), 1f)
             )
             actions.addView(
                 UiKit.button(activity, "Pause", primary = false, action = onPause),
-                LinearLayout.LayoutParams(0, UiKit.dp(activity, 44), 1f).apply {
+                LinearLayout.LayoutParams(0, UiKit.dp(activity, 48), 1f).apply {
                     marginStart = UiKit.dp(activity, 8)
                 }
             )
@@ -336,12 +336,18 @@ object DriveFlowUi {
         val navBar = UiKit.horizontal(activity).apply {
             setPadding(0, UiKit.dp(activity, 8), 0, UiKit.dp(activity, 8))
         }
-        val upButton = UiKit.button(activity, "Up", primary = false, enabled = false) {}
-        val newFolderButton = UiKit.button(activity, "+ New folder", primary = false) {}
-        val refreshButton = UiKit.button(activity, "Refresh", primary = false) {}
-        navBar.addView(upButton, LinearLayout.LayoutParams(0, UiKit.dp(activity, 44), 0.9f))
-        navBar.addView(newFolderButton, LinearLayout.LayoutParams(0, UiKit.dp(activity, 44), 1.35f).apply { marginStart = UiKit.dp(activity, 6) })
-        navBar.addView(refreshButton, LinearLayout.LayoutParams(0, UiKit.dp(activity, 44), 1f).apply { marginStart = UiKit.dp(activity, 6) })
+        val upButton = UiKit.button(activity, "Up", primary = false, enabled = false) {}.apply {
+            setPadding(UiKit.dp(activity, 6), 0, UiKit.dp(activity, 6), 0)
+        }
+        val newFolderButton = UiKit.button(activity, "+ New folder", primary = false) {}.apply {
+            setPadding(UiKit.dp(activity, 8), 0, UiKit.dp(activity, 8), 0)
+        }
+        val refreshButton = UiKit.button(activity, "Refresh", primary = false) {}.apply {
+            setPadding(UiKit.dp(activity, 6), 0, UiKit.dp(activity, 6), 0)
+        }
+        navBar.addView(upButton, LinearLayout.LayoutParams(0, UiKit.dp(activity, 48), 0.75f))
+        navBar.addView(newFolderButton, LinearLayout.LayoutParams(0, UiKit.dp(activity, 48), 1.45f).apply { marginStart = UiKit.dp(activity, 6) })
+        navBar.addView(refreshButton, LinearLayout.LayoutParams(0, UiKit.dp(activity, 48), 1f).apply { marginStart = UiKit.dp(activity, 6) })
         browserCard.addView(navBar)
 
         val chooseExistingButton = if (onPickExistingFolder != null) {
@@ -442,6 +448,12 @@ object DriveFlowUi {
 
             folderListContainer.removeAllViews()
             when {
+                creatingFolder -> {
+                    folderListContainer.addView(UiKit.loadingRow(activity, "Creating Google Drive folder…"))
+                }
+                pickingFolder -> {
+                    folderListContainer.addView(UiKit.loadingRow(activity, "Waiting for Google Drive folder selection…"))
+                }
                 loading -> {
                     folderListContainer.addView(UiKit.loadingRow(activity, "Loading Google Drive folders…"))
                 }
@@ -453,7 +465,7 @@ object DriveFlowUi {
                     )
                     folderListContainer.addView(
                         UiKit.button(activity, "Retry", primary = false) { loadCurrentFolder(false) },
-                        LinearLayout.LayoutParams(-1, UiKit.dp(activity, 44))
+                        LinearLayout.LayoutParams(-1, UiKit.dp(activity, 48))
                     )
                     if (!loadErrorDetail.isNullOrBlank()) {
                         folderListContainer.addView(
@@ -487,7 +499,7 @@ object DriveFlowUi {
                             gravity = Gravity.CENTER_VERTICAL
                             minimumHeight = UiKit.dp(activity, 48)
                             setPadding(UiKit.dp(activity, 6), UiKit.dp(activity, 6), UiKit.dp(activity, 6), UiKit.dp(activity, 6))
-                            background = UiKit.round(activity, if (selectedDestId == folder.id) UiKit.RAISED else UiKit.SURFACE, 8)
+                            background = UiKit.rippleRound(activity, if (selectedDestId == folder.id) UiKit.RAISED else UiKit.SURFACE, 8)
                         }
                         row.addView(
                             UiKit.iconBadge(activity, R.drawable.ic_folder_outline, UiKit.FOLDER_TINT, 32),
@@ -536,7 +548,7 @@ object DriveFlowUi {
                 UiKit.applyEnabledState(c, !creatingFolder && !pickingFolder)
                 quickRow.addView(
                     c,
-                    LinearLayout.LayoutParams(-2, UiKit.dp(activity, 44)).apply {
+                    LinearLayout.LayoutParams(-2, UiKit.dp(activity, 48)).apply {
                         if (chipCount > 0) marginStart = UiKit.dp(activity, 6)
                     }
                 )
@@ -710,13 +722,14 @@ object DriveFlowUi {
             })
             val nameIn = UiKit.styledInput(activity, "Folder name")
             box.addView(nameIn)
-            val createDlg = AlertDialog.Builder(activity)
+            val createDlg = UiKit.dialogBuilder(activity)
                 .setTitle("New Drive folder")
                 .setView(box)
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Create", null)
                 .create()
             createDlg.show()
+            UiKit.styleDialog(activity, createDlg)
             createDlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val raw = nameIn.text.toString()
                 try {
@@ -785,7 +798,7 @@ object DriveFlowUi {
         renderQuickChips()
         updateDestinationSummary()
 
-        val dialog = AlertDialog.Builder(activity)
+        val dialog = UiKit.dialogBuilder(activity)
             .setTitle("Choose Google Drive folder")
             .setView(ScrollView(activity).apply { addView(outer) })
             .setNegativeButton("Cancel", null)
@@ -801,6 +814,7 @@ object DriveFlowUi {
             .create()
         dialogHolder[0] = dialog
         dialog.show()
+        UiKit.styleDialog(activity, dialog)
         loadCurrentFolder(false)
         return dialog
     }
@@ -870,12 +884,12 @@ object DriveFlowUi {
             cell.addView(UiKit.label(activity, label, 11f, UiKit.MUTED).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
             statsRow.addView(
                 cell,
-                LinearLayout.LayoutParams(0, -2, 1f).apply {
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply {
                     if (statsRow.childCount > 0) marginStart = UiKit.dp(activity, 6)
                 }
             )
         }
-        statCell(pending.size.toString(), if (failed.isNotEmpty()) "Pending (${failed.size} err)" else "Pending", if (failed.isNotEmpty()) UiKit.DANGER else UiKit.INK)
+        statCell(pending.size.toString(), if (failed.isNotEmpty()) "Pending (${failed.size} failed)" else "Pending", if (failed.isNotEmpty()) UiKit.DANGER else UiKit.INK)
         statCell(ready.size.toString(), "Backed up", UiKit.SUCCESS)
         statCell(removedHistory.size.toString(), "Freed", UiKit.MUTED)
         summaryCard.addView(statsRow)
@@ -1041,7 +1055,7 @@ object DriveFlowUi {
                 val b = UiKit.button(activity, text, primary = primary, enabled = enabled, dangerText = dangerText, action = action)
                 btnRow.addView(
                     b,
-                    LinearLayout.LayoutParams(0, UiKit.dp(activity, 44), 1f).apply {
+                    LinearLayout.LayoutParams(0, UiKit.dp(activity, 48), 1f).apply {
                         if (btnRow.childCount > 0) marginStart = UiKit.dp(activity, 8)
                     }
                 )
@@ -1154,7 +1168,8 @@ object DriveFlowUi {
                 details = details.ifEmpty { null },
                 positiveLabel = "Delete local (${newlyVerified.size})…",
                 onPositive = { onReviewDelete(newlyVerified) },
-                negativeLabel = "Keep local copies"
+                negativeLabel = "Keep local copies",
+                dangerPositive = true
             )
         } else {
             UiKit.showPlainDialog(
@@ -1197,10 +1212,12 @@ object DriveFlowUi {
             )
         }
         body.addView(UiKit.expandableDetails(activity, technicalDetails, copyLabel = "Google Drive setup details"))
-        AlertDialog.Builder(activity)
+        val dlg = UiKit.dialogBuilder(activity)
             .setTitle("Google Drive setup")
             .setView(ScrollView(activity).apply { addView(body) })
             .setPositiveButton("Close", null)
-            .show()
+            .create()
+        dlg.show()
+        UiKit.styleDialog(activity, dlg)
     }
 }

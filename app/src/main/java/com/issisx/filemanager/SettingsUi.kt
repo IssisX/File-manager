@@ -169,7 +169,7 @@ object SettingsUi {
             UiKit.expandableDetails(activity, techDetails, labelClosed = "Diagnostics ▾", labelOpen = "Diagnostics ▴", copyLabel = "File Manager diagnostics")
         )
 
-        val dialog = AlertDialog.Builder(activity)
+        val dialog = UiKit.dialogBuilder(activity)
             .setTitle("Settings")
             .setView(ScrollView(activity).apply { addView(outer) })
             .setNegativeButton("Close", null)
@@ -177,6 +177,7 @@ object SettingsUi {
             .create()
         dialogRef[0] = dialog
         dialog.show()
+        UiKit.styleDialog(activity, dialog)
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             if (input.text.isBlank()) {
                 dialog.dismiss()

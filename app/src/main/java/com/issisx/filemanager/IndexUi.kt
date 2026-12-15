@@ -20,6 +20,9 @@ object IndexUi {
         activity: Activity,
         parent: LinearLayout,
         overview: StorageToolkit.IndexOverview?,
+        overviewLoading: Boolean,
+        overviewError: String?,
+        busy: Boolean,
         latestReport: String,
         showIssues: Boolean,
         safTreeUri: Uri?,
@@ -52,27 +55,53 @@ object IndexUi {
         val headText = UiKit.vertical(activity)
         headText.addView(UiKit.label(activity, "Search inside files", 16f, UiKit.INK, bold = true))
         val modeLabel = when {
+            overview == null && overviewError != null -> "Could not read search index"
             overview == null -> "Checking on-device search…"
             overview.neuralReady -> "Smart meaning + text search ready"
             else -> "Text & image OCR search ready"
         }
-        headText.addView(UiKit.label(activity, modeLabel, 12f, if (overview?.neuralReady == true) UiKit.ACCENT else UiKit.MUTED))
+        headText.addView(
+            UiKit.label(
+                activity,
+                modeLabel,
+                12f,
+                when {
+                    overview == null && overviewError != null -> UiKit.DANGER
+                    overview?.neuralReady == true -> UiKit.ACCENT
+                    else -> UiKit.MUTED
+                }
+            )
+        )
         head.addView(headText, LinearLayout.LayoutParams(0, -2, 1f))
         hero.addView(head)
 
-        if (overview != null) {
-            hero.addView(
-                UiKit.label(
-                    activity,
-                    "${overview.indexedFiles} searchable files indexed on this device",
-                    13.5f,
-                    UiKit.INK,
-                    bold = true
-                ).apply { setPadding(0, UiKit.dp(activity, 10), 0, UiKit.dp(activity, 4)) }
-            )
-        } else {
-            hero.addView(UiKit.loadingRow(activity, "Loading index stats…"))
-            onRefreshOverview()
+        when {
+            overview != null -> {
+                hero.addView(
+                    UiKit.label(
+                        activity,
+                        "${UiKit.plural(overview.indexedFiles, "searchable file")} indexed on this device",
+                        13.5f,
+                        UiKit.INK,
+                        bold = true
+                    ).apply { setPadding(0, UiKit.dp(activity, 10), 0, UiKit.dp(activity, 4)) }
+                )
+            }
+            overviewError != null -> {
+                hero.addView(
+                    UiKit.label(activity, overviewError, 12.5f, UiKit.DANGER).apply {
+                        setPadding(0, UiKit.dp(activity, 10), 0, UiKit.dp(activity, 6))
+                    }
+                )
+                hero.addView(
+                    UiKit.button(activity, "Retry", primary = false, action = onRefreshOverview),
+                    LinearLayout.LayoutParams(-2, UiKit.dp(activity, 48))
+                )
+            }
+            else -> {
+                hero.addView(UiKit.loadingRow(activity, "Loading index stats…"))
+                if (!overviewLoading) onRefreshOverview()
+            }
         }
         hero.addView(
             UiKit.label(
@@ -99,11 +128,11 @@ object IndexUi {
         // Primary actions
         val actionBar = UiKit.horizontal(activity)
         actionBar.addView(
-            UiKit.button(activity, "Index next 250", primary = true, action = onIndexNext250),
+            UiKit.button(activity, "Index next 250", primary = true, enabled = !busy, action = onIndexNext250),
             LinearLayout.LayoutParams(0, UiKit.dp(activity, 48), 1f)
         )
         actionBar.addView(
-            UiKit.button(activity, "Index folder…", primary = false, action = onIndexChosenFolder),
+            UiKit.button(activity, "Index folder…", primary = false, enabled = !busy, action = onIndexChosenFolder),
             LinearLayout.LayoutParams(0, UiKit.dp(activity, 48), 1f).apply { marginStart = UiKit.dp(activity, 8) }
         )
         parent.addView(actionBar, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 10) })
@@ -131,19 +160,35 @@ object IndexUi {
         covCard.addView(
             UiKit.label(
                 activity,
-                if (issueCount == 0) "All supported files extracted cleanly."
-                else "$issueCount files had partial text or could not be read.",
+                when {
+                    overview == null && overviewError != null -> "Index status unavailable."
+                    overview == null -> "Checking indexed files…"
+                    issueCount == 0 -> "All supported files extracted cleanly."
+                    else -> "${UiKit.plural(issueCount, "file")} had partial text or could not be read."
+                },
                 12.5f,
                 UiKit.MUTED
             ).apply { setPadding(0, UiKit.dp(activity, 4), 0, UiKit.dp(activity, 10)) }
         )
         val covBtns = UiKit.horizontal(activity)
         covBtns.addView(
-            UiKit.button(activity, if (showIssues) "Hide issues" else "View issues ($issueCount)", primary = false, action = onToggleIssues),
+            UiKit.button(
+                activity,
+                if (showIssues) "Hide issues" else "View issues ($issueCount)",
+                primary = false,
+                enabled = overview != null,
+                action = onToggleIssues
+            ),
             LinearLayout.LayoutParams(0, UiKit.dp(activity, 48), 1f)
         )
         covBtns.addView(
-            UiKit.button(activity, "Refresh", primary = false, action = onRefreshOverview),
+            UiKit.button(
+                activity,
+                if (overviewLoading) "Refreshing…" else "Refresh",
+                primary = false,
+                enabled = !overviewLoading,
+                action = onRefreshOverview
+            ),
             LinearLayout.LayoutParams(0, UiKit.dp(activity, 48), 1f).apply { marginStart = UiKit.dp(activity, 8) }
         )
         covCard.addView(covBtns)
@@ -175,12 +220,12 @@ object IndexUi {
         )
         val extRow1 = UiKit.horizontal(activity)
         extRow1.addView(
-            UiKit.button(activity, if (safTreeUri == null) "Choose folder…" else "Change folder…", primary = false, action = onChooseExternalFolder),
+            UiKit.button(activity, if (safTreeUri == null) "Choose folder…" else "Change folder…", primary = false, enabled = !busy, action = onChooseExternalFolder),
             LinearLayout.LayoutParams(0, UiKit.dp(activity, 48), 1f)
         )
         if (safTreeUri != null) {
             extRow1.addView(
-                UiKit.button(activity, "Index folder", primary = true) { onIndexExternalFolder(safTreeUri, false) },
+                UiKit.button(activity, "Index folder", primary = true, enabled = !busy) { onIndexExternalFolder(safTreeUri, false) },
                 LinearLayout.LayoutParams(0, UiKit.dp(activity, 48), 1f).apply { marginStart = UiKit.dp(activity, 8) }
             )
         }
@@ -189,16 +234,16 @@ object IndexUi {
         if (safTreeUri != null) {
             val extRow2 = UiKit.horizontal(activity).apply { setPadding(0, UiKit.dp(activity, 8), 0, 0) }
             extRow2.addView(
-                UiKit.button(activity, "Full rescan", primary = false) { onIndexExternalFolder(safTreeUri, true) },
+                UiKit.button(activity, "Full rescan", primary = false, enabled = !busy) { onIndexExternalFolder(safTreeUri, true) },
                 LinearLayout.LayoutParams(0, UiKit.dp(activity, 48), 1f)
             )
             extRow2.addView(
-                UiKit.button(activity, "Compare modes", primary = false) { onCompareExternalModes(safTreeUri) },
+                UiKit.button(activity, "Compare modes", primary = false, enabled = !busy) { onCompareExternalModes(safTreeUri) },
                 LinearLayout.LayoutParams(0, UiKit.dp(activity, 48), 1f).apply { marginStart = UiKit.dp(activity, 8) }
             )
             extCard.addView(extRow2)
             extCard.addView(
-                UiKit.button(activity, "Search attached folder…", primary = true) { onSearchExternalFolder(safTreeUri) },
+                UiKit.button(activity, "Search attached folder…", primary = true, enabled = !busy) { onSearchExternalFolder(safTreeUri) },
                 LinearLayout.LayoutParams(-1, UiKit.dp(activity, 48)).apply { topMargin = UiKit.dp(activity, 8) }
             )
             if (safSearchPerformed) {
@@ -206,21 +251,24 @@ object IndexUi {
                     UiKit.label(
                         activity,
                         if (safHits.isEmpty()) "No matches in indexed external folder."
-                        else "${safHits.size} matches · tap a result to open",
+                        else "${UiKit.plural(safHits.size, "match", "matches")} · tap a result to open",
                         12f,
                         UiKit.MUTED
                     ).apply { setPadding(0, UiKit.dp(activity, 10), 0, UiKit.dp(activity, 4)) }
                 )
-                safHits.forEach { hit ->
+                safHits.forEachIndexed { idx, hit ->
                     val result = UiKit.vertical(activity).apply {
                         setPadding(UiKit.dp(activity, 8), UiKit.dp(activity, 10), UiKit.dp(activity, 8), UiKit.dp(activity, 10))
                         minimumHeight = UiKit.dp(activity, 48)
+                        background = UiKit.rippleRound(activity, UiKit.SURFACE, 8)
                     }
                     result.addView(UiKit.label(activity, hit.path, 14f, UiKit.INK, bold = true))
                     result.addView(UiKit.label(activity, "${hit.part} · ${hit.text.take(360)}", 12f, UiKit.MUTED))
                     result.setOnClickListener { onOpenExternalHit(safTreeUri, hit) }
                     extCard.addView(result)
-                    extCard.addView(UiKit.divider(activity), LinearLayout.LayoutParams(-1, UiKit.dp(activity, 1)))
+                    if (idx < safHits.lastIndex) {
+                        extCard.addView(UiKit.divider(activity), LinearLayout.LayoutParams(-1, UiKit.dp(activity, 1)))
+                    }
                 }
             }
         }
@@ -242,10 +290,11 @@ object IndexUi {
             isChecked = true
             setTextColor(UiKit.INK)
             minHeight = UiKit.dp(activity, 48)
+            buttonTintList = android.content.res.ColorStateList.valueOf(UiKit.ACCENT)
         }
         body.addView(input)
         body.addView(hybrid, LinearLayout.LayoutParams(-1, -2).apply { topMargin = UiKit.dp(activity, 6) })
-        AlertDialog.Builder(activity)
+        val dlg = UiKit.dialogBuilder(activity)
             .setTitle("Search attached folder")
             .setView(body)
             .setNegativeButton("Cancel", null)
@@ -253,7 +302,9 @@ object IndexUi {
                 val term = input.text.toString().trim()
                 if (term.isNotEmpty()) onSearch(term, hybrid.isChecked)
             }
-            .show()
+            .create()
+        dlg.show()
+        UiKit.styleDialog(activity, dlg)
     }
 
     fun showCompareModesDialog(
@@ -277,7 +328,7 @@ object IndexUi {
         )
         box.addView(qIn, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 8) })
         box.addView(pIn)
-        AlertDialog.Builder(activity)
+        val dlg = UiKit.dialogBuilder(activity)
             .setTitle("Compare search modes")
             .setView(box)
             .setNegativeButton("Cancel", null)
@@ -286,7 +337,9 @@ object IndexUi {
                 val p = pIn.text.toString().trim()
                 if (q.isNotEmpty() && p.isNotEmpty()) onRun(q, p)
             }
-            .show()
+            .create()
+        dlg.show()
+        UiKit.styleDialog(activity, dlg)
     }
 
     fun openExternalDocument(activity: Activity, tree: Uri, hit: Retrieval.Hit, onError: (String) -> Unit) {
