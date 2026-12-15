@@ -74,3 +74,47 @@ The signed release checks and reports the actual APK package and SHA-1/SHA-256 c
 
 ### Simplified file and recovery navigation
 Files and Storage are the two primary destinations. Search, folder browsing, largest-file results and opened review groups share a recycled native file list. Settings and contextual menus retain advanced actions. Search sorting queries the catalog on a background worker without canceling or repeating an active semantic request; loaded results are not cleared during sorting. Selection exposes Delete directly, preflights current file paths and metadata, displays exclusions, and requires one explicit destructive confirmation. Only provisional second-resolution timestamps may be normalized before review, and exact metadata is checked again before mutation. Discovery does not prevent deletion; another active file operation produces a visible blocker instead of a silent no-op. A local-only crash report in Settings omits exception messages, paths, query terms and credentials. No signing, package or Drive changes are needed. Device-specific crash cause remains unconfirmed until a stack trace or reproduction is obtained.
+
+## UI screenshot tool for coding agents
+
+Use the actual Android app rather than guessing what source code looks like. The
+dependency-free Python helper `tools/agent_ui.py` uses ADB on a **disposable
+emulator only**, with generated fixture files and the debug package. It refuses
+physical devices. Do not configure personal accounts or put private data on the
+test emulator. Captures are real PNG framebuffers plus separately sampled
+UIAutomator XML; they do not establish physical Fold performance or functional
+correctness on their own.
+
+From the repository root, with a booted SDK 35 emulator, Python 3 and ADB:
+
+```sh
+gradle --no-daemon :app:assembleDebug
+python3 tools/agent_ui.py prepare --profile cover
+python3 tools/agent_ui.py tap Files
+python3 tools/agent_ui.py tap Download
+python3 tools/agent_ui.py tap AgentUiFixture
+python3 tools/agent_ui.py capture ui-evidence/files
+```
+
+Read the PNG with the agent's image-reading capability and the XML for actual
+control labels, bounds and states. Use `--help` for all commands, including
+`hierarchy`, `tap-xy`, `swipe`, `text`, `wait`, and `back`. Repeat captures
+after edits/rebuilds. `--serial emulator-N` goes before the command when there
+are multiple running emulators. To automatically capture the main screens on
+both emulated Fold viewport sizes, run
+`python3 tools/agent_ui.py suite --profile both` after building the debug APK.
+The suite seeds synthetic files, exercises real navigation, records the APK
+hash and commit, and captures evidence on failure. It restores display size
+and density to emulator defaults afterward.
+
+For agents without a local emulator, the **Agent UI screenshots** Actions
+workflow builds the selected branch and runs the suite on a hosted Android
+emulator. After it is merged, dispatch it on the branch being worked on using
+GitHub's UI or, if available and authenticated,
+`gh workflow run agent-ui.yml --ref YOUR_BRANCH`. Download the
+`agent-ui-evidence` artifact from that run (or use authenticated
+`gh run download RUN_ID -n agent-ui-evidence`). Read the PNGs directly, not just
+the status or XML. Verify the provenance against the intended build. A
+successful build alone is not a successful UI inspection. This is an on-demand
+test workflow, not the signed release workflow; no production signing, paid
+AI or live cloud requests are needed.
