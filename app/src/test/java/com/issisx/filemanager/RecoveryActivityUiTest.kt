@@ -2806,6 +2806,120 @@ class RecoveryActivityUiTest {
         }
     }
 
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun resumeThenPauseWhileWaitingNeverStartsIndexing() {
+        val docs = File(tempStorageRoot, "Documents").apply { mkdirs() }
+        File(docs, "seed.txt").writeText("seed_initial_token")
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val catalog = FileCatalog.get(context)
+        val reader = Index(context)
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java)
+            .create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
+        try {
+            val activity = controller.get()
+            val decor = activity.window.decorView
+            waitForText(activity, decor, 720, 1600) { texts ->
+                texts.any { it.startsWith("Content indexing finished") }
+            }
+
+            // Open Search inside files and add an unindexed file to catalog.
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Settings" }.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            val settingsRoot = ShadowAlertDialog.getLatestAlertDialog()!!.window!!.decorView
+            collectViews(settingsRoot).filterIsInstance<Button>().first { it.text == "Open search index" }.performClick()
+            waitForText(activity, decor, 720, 1600) { it.contains("Index device files") }
+
+            File(docs, "queued_after_pause.txt").writeText("must_not_index_after_pause_token")
+            catalog.requestRefresh()
+            catalog.populate({}, {})
+
+            // 1. Hold indexWorker busy so tapping Resume queues the INDEX task while waiting.
+            val blocker1Started = CountDownLatch(1)
+            val blocker1Release = CountDownLatch(1)
+            activity.submitIndexWorkerBarrierForTest {
+                blocker1Started.countDown()
+                blocker1Release.await(5, TimeUnit.SECONDS)
+            }
+            assertTrue("Index worker barrier 1 entered", blocker1Started.await(3, TimeUnit.SECONDS))
+
+            val hookRanCount = AtomicInteger(0)
+            activity.duringIndexBatchHookForTest = { hookRanCount.incrementAndGet() }
+
+            // Tap Index device files (Resume path) while worker is busy, then immediately tap Pause indexing while waiting.
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Index device files" }.performClick()
+            waitForText(activity, decor, 720, 1600) { it.contains("Pause indexing") }
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Pause indexing" }.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+
+            assertTrue("Pause must lock automaticIndexPaused immediately", activity.isAutomaticIndexPausedForTest())
+            assertFalse("Waiting Resume must clear active indexing immediately on Pause", activity.isIndexingActiveForTest())
+
+            // Release the blocker and drain indexWorker completely.
+            blocker1Release.countDown()
+            activity.submitIndexWorkerBarrierForTest {}.get(5, TimeUnit.SECONDS)
+            Shadows.shadowOf(activity.mainLooper).idle()
+
+            assertEquals("Queued Resume task must NEVER execute after Pause", 0, hookRanCount.get())
+            assertTrue(
+                "Unindexed file must stay unindexed after Pause-while-waiting",
+                reader.sharedSearch(tempStorageRoot, "must_not_index_after_pause_token", 10).first.isEmpty()
+            )
+            assertTrue("Indexing must remain paused after queue drains", activity.isAutomaticIndexPausedForTest())
+            assertFalse("Indexing must not start after queue drains", activity.isIndexingActiveForTest())
+
+            // 2. Repeat from explicit "Resume indexing" button -> top-bar "Stop" while waiting.
+            waitForText(activity, decor, 720, 1600) { it.contains("Resume indexing") }
+            val blocker2Started = CountDownLatch(1)
+            val blocker2Release = CountDownLatch(1)
+            activity.submitIndexWorkerBarrierForTest {
+                blocker2Started.countDown()
+                blocker2Release.await(5, TimeUnit.SECONDS)
+            }
+            assertTrue("Index worker barrier 2 entered", blocker2Started.await(3, TimeUnit.SECONDS))
+
+            activity.duringIndexBatchHookForTest = { hookRanCount.incrementAndGet() }
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Resume indexing" }.performClick()
+            waitForText(activity, decor, 720, 1600) { it.contains("Stop") }
+            collectViews(decor).filterIsInstance<Button>().first { it.visibility == View.VISIBLE && it.text == "Stop" }.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+
+            blocker2Release.countDown()
+            activity.submitIndexWorkerBarrierForTest {}.get(5, TimeUnit.SECONDS)
+            Shadows.shadowOf(activity.mainLooper).idle()
+
+            assertEquals("Queued Resume task must NEVER execute after top-bar Stop", 0, hookRanCount.get())
+            assertTrue(
+                "Unindexed file must still stay unindexed after Stop-while-waiting",
+                reader.sharedSearch(tempStorageRoot, "must_not_index_after_pause_token", 10).first.isEmpty()
+            )
+            assertTrue("Indexing must remain paused after Stop-while-waiting", activity.isAutomaticIndexPausedForTest())
+
+            // 3. Explicit Resume WITHOUT pausing afterward indexes the file cleanly.
+            activity.duringIndexBatchHookForTest = null
+            waitForText(activity, decor, 720, 1600) { it.contains("Resume indexing") }
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Resume indexing" }.performClick()
+            val deadline = System.currentTimeMillis() + 8_000L
+            var indexedLater = false
+            while (System.currentTimeMillis() < deadline) {
+                Shadows.shadowOf(activity.mainLooper).idle()
+                if (reader.sharedSearch(tempStorageRoot, "must_not_index_after_pause_token", 10).first
+                        .any { it.path == "Documents/queued_after_pause.txt" }
+                ) {
+                    indexedLater = true
+                    break
+                }
+                Thread.sleep(25)
+            }
+            assertTrue("Subsequent unpaused Resume must still index normally", indexedLater)
+            assertFalse("Unpaused Resume must clear paused flag", activity.isAutomaticIndexPausedForTest())
+        } finally {
+            reader.dispose()
+            controller.get().duringIndexBatchHookForTest = null
+            controller.pause().stop().destroy()
+        }
+    }
+
     class InMemoryDocsProvider : ContentProvider() {
         companion object {
             var file: File? = null

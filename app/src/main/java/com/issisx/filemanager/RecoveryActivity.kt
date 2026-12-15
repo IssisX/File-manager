@@ -47,9 +47,12 @@ class RecoveryActivity : Activity() {
 
     private class LaneState {
         var busy: Boolean = false
-        @Volatile var thread: Thread? = null
+        var generation: Long = 0L
         var message: String = ""
         var ai: Boolean = false
+        @Volatile var cancelled: Boolean = false
+        @Volatile var future: java.util.concurrent.Future<*>? = null
+        @Volatile var thread: Thread? = null
     }
 
     private val indexWorker = Executors.newSingleThreadExecutor()
@@ -80,11 +83,11 @@ class RecoveryActivity : Activity() {
     private var searchJob: java.util.concurrent.Future<*>? = null
     private var censusJob: java.util.concurrent.Future<*>? = null
     private var automaticIndexJob: java.util.concurrent.Future<*>? = null
-    private var automaticIndexGeneration = 0L
+    @Volatile private var automaticIndexGeneration = 0L
     private var automaticIndexProgress = ""
     private var automaticIndexNeeded = false
     private var automaticIndexRequestSeq = 0L
-    private var automaticIndexPaused = false
+    @Volatile private var automaticIndexPaused = false
     @Volatile private var tearingDown = false
     private var automaticIndexModelAttempted = false
     private var indexOverviewLoading = false
@@ -94,6 +97,7 @@ class RecoveryActivity : Activity() {
     internal var automaticIndexDownloadModelForTest = true
     internal var beforeGoalLocalPlanHookForTest: (() -> Unit)? = null
     internal var duringIndexBatchHookForTest: (() -> Unit)? = null
+    internal fun submitIndexWorkerBarrierForTest(action: () -> Unit): java.util.concurrent.Future<*> = indexWorker.submit(action)
 
     private var queryGeneration = 0L
     private var browseGeneration = 0L
@@ -879,6 +883,32 @@ class RecoveryActivity : Activity() {
         return order.firstOrNull { laneBusy(it) }
     }
 
+    private fun cancelLane(lane: TaskLane, updateUi: Boolean = true) {
+        val state = laneState(lane)
+        val clearedBeforeStart: Boolean
+        synchronized(state) {
+            if (!state.busy) return
+            state.cancelled = true
+            val f = state.future
+            val t = state.thread
+            f?.cancel(true)
+            t?.interrupt()
+            clearedBeforeStart = (t == null)
+            if (clearedBeforeStart) {
+                state.generation++
+                state.busy = false
+                state.future = null
+                state.message = ""
+                state.ai = false
+            }
+        }
+        if (updateUi && clearedBeforeStart) {
+            setStatus(if (lane == TaskLane.INDEX) "Content indexing paused" else "Stopped")
+            refreshWork()
+            if (page in taskGatedPages) render(false)
+        }
+    }
+
     private fun stopAll() {
         cancelAutomaticIndex()
         browseGeneration++
@@ -887,7 +917,7 @@ class RecoveryActivity : Activity() {
         browseJob?.cancel(true)
         censusJob?.cancel(true)
         activeDriveClient?.cancel()
-        lanes.values.forEach { it.thread?.interrupt() }
+        TaskLane.entries.forEach { cancelLane(it, updateUi = false) }
         searching = false
         analyzing = false
         analysisMessage = ""
@@ -915,7 +945,7 @@ class RecoveryActivity : Activity() {
         val hadAuto = automaticIndexJob != null
         val hadLane = laneBusy(TaskLane.INDEX)
         cancelAutomaticIndex()
-        if (hadLane) laneState(TaskLane.INDEX).thread?.interrupt()
+        if (hadLane) cancelLane(TaskLane.INDEX)
         if (hadAuto || !hadLane) {
             setStatus("Content indexing paused")
         }
@@ -931,7 +961,7 @@ class RecoveryActivity : Activity() {
             activeLane != null -> {
                 cancelAutomaticIndex()
                 if (activeLane == TaskLane.MUTATION) activeDriveClient?.cancel()
-                laneState(activeLane).thread?.interrupt()
+                cancelLane(activeLane)
             }
             DriveTransferService.isRunning() -> {
                 cancelAutomaticIndex()
@@ -2644,6 +2674,9 @@ class RecoveryActivity : Activity() {
         val prepareModel = !automaticIndexModelAttempted && automaticIndexDownloadModelForTest
         automaticIndexProgress = "Preparing content indexing…"
         automaticIndexJob = indexWorker.submit {
+            if (generation != automaticIndexGeneration || automaticIndexPaused || Thread.currentThread().isInterrupted) {
+                return@submit
+            }
             var lastProgress = 0L
             try {
                 val startRevision = files.revision()
@@ -2760,7 +2793,7 @@ class RecoveryActivity : Activity() {
             val batch = index.scanSharedBatch(targetSnapshot, Int.MAX_VALUE, prepareModel = true, onEmbedding = {
                 ui {
                     val st = laneState(TaskLane.INDEX)
-                    if (st.busy) {
+                    if (st.busy && !st.cancelled) {
                         st.ai = true
                         st.message = "Building smart search index…"
                         refreshWork()
@@ -5399,53 +5432,91 @@ class RecoveryActivity : Activity() {
         val state = laneState(lane)
         if (state.busy) return
         if (lane == TaskLane.INDEX) cancelAutomaticIndex()
-        state.busy = true
-        state.message = initialMessage
-        state.ai = ai
-        refreshWork()
-        if (page in taskGatedPages) render(false)
-        laneExecutor(lane).execute {
-            state.thread = Thread.currentThread()
-            var continuation: (() -> Unit)? = null
-            var wasInterrupted = false
-            val progress: (String) -> Unit = { msg ->
-                ui {
-                    if (state.busy) {
-                        state.message = msg
+        val taskGen: Long
+        synchronized(state) {
+            if (state.busy) return
+            taskGen = ++state.generation
+            state.busy = true
+            state.cancelled = false
+            state.thread = null
+            state.message = initialMessage
+            state.ai = ai
+            state.future = laneExecutor(lane).submit {
+                val canStart = synchronized(state) {
+                    if (state.cancelled || state.generation != taskGen ||
+                        (lane == TaskLane.INDEX && automaticIndexPaused)
+                    ) {
+                        false
+                    } else {
+                        state.thread = Thread.currentThread()
+                        true
+                    }
+                }
+                if (!canStart) return@submit
+                var continuation: (() -> Unit)? = null
+                var wasInterrupted = false
+                val progress: (String) -> Unit = { msg ->
+                    ui {
+                        if (state.busy && state.generation == taskGen && !state.cancelled) {
+                            state.message = msg
+                            refreshWork()
+                        }
+                    }
+                }
+                try {
+                    continuation = action(progress)
+                } catch (_: InterruptedException) {
+                    wasInterrupted = true
+                    ui {
+                        if (state.generation == taskGen) {
+                            setAutomaticIndexPaused(true)
+                            setStatus(if (lane == TaskLane.INDEX) "Content indexing paused" else "Stopped")
+                        }
+                    }
+                } catch (e: Exception) {
+                    ui {
+                        if (state.generation == taskGen) {
+                            setStatus(e.message ?: e.javaClass.simpleName)
+                        }
+                    }
+                } finally {
+                    val cancelled = synchronized(state) {
+                        if (state.thread === Thread.currentThread()) state.thread = null
+                        state.cancelled || wasInterrupted || state.generation != taskGen
+                    }
+                    Thread.interrupted()
+                    val next = if (cancelled) null else continuation
+                    ui {
+                        val stillOwner = synchronized(state) {
+                            if (state.generation != taskGen) {
+                                false
+                            } else {
+                                state.busy = false
+                                state.future = null
+                                state.message = ""
+                                state.ai = false
+                                true
+                            }
+                        }
+                        if (!stillOwner) return@ui
+                        if (cancelled && !wasInterrupted) {
+                            if (lane == TaskLane.INDEX) setAutomaticIndexPaused(true)
+                            setStatus(if (lane == TaskLane.INDEX) "Content indexing paused" else "Stopped")
+                        }
                         refreshWork()
-                    }
-                }
-            }
-            try {
-                continuation = action(progress)
-            } catch (_: InterruptedException) {
-                wasInterrupted = true
-                ui {
-                    setAutomaticIndexPaused(true)
-                    setStatus(if (lane == TaskLane.INDEX) "Content indexing paused" else "Stopped")
-                }
-            } catch (e: Exception) {
-                ui { setStatus(e.message ?: e.javaClass.simpleName) }
-            } finally {
-                state.thread = null
-                Thread.interrupted()
-                val next = continuation
-                val interrupted = wasInterrupted
-                ui {
-                    state.busy = false
-                    state.message = ""
-                    state.ai = false
-                    refreshWork()
-                    next?.invoke()
-                    if (page in taskGatedPages) {
-                        render(false)
-                    }
-                    if (!interrupted && !automaticIndexPaused && automaticIndexNeeded) {
-                        scheduleAutomaticIndex()
+                        next?.invoke()
+                        if (page in taskGatedPages) {
+                            render(false)
+                        }
+                        if (!cancelled && !automaticIndexPaused && automaticIndexNeeded) {
+                            scheduleAutomaticIndex()
+                        }
                     }
                 }
             }
         }
+        refreshWork()
+        if (page in taskGatedPages) render(false)
     }
 
     @Deprecated("Use platform back dispatch")
