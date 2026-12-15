@@ -126,6 +126,25 @@ object StorageToolkit {
         )
     }
 
+    /** Safely renames a folder inside its parent directory without following symlinks or overwriting. */
+    fun renameFolder(root: File, relPath: String, rawNewName: String): String {
+        val base = root.canonicalFile
+        require(relPath.isNotEmpty()) { "Cannot rename storage root" }
+        val cleanName = validateSingleName(rawNewName, "Folder name")
+        val from = resolveSafe(base, relPath)
+        val attrs = Files.readAttributes(from.toPath(), java.nio.file.attribute.BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+        require(attrs.isDirectory && !attrs.isSymbolicLink) { "Folder unavailable" }
+        val parentRel = relPath.substringBeforeLast('/', "")
+        val newRel = if (parentRel.isEmpty()) cleanName else "$parentRel/$cleanName"
+        val target = resolveSafe(base, newRel)
+        require(target != from) { "Enter a different folder name" }
+        require(!Files.exists(target.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+            "A file or folder named '$cleanName' already exists"
+        }
+        Files.move(from.toPath(), target.toPath())
+        return newRel
+    }
+
     /** Fast non-blocking inspection of persisted shared-storage content index coverage and issues. */
     fun readSharedIndexOverview(index: Index, storageRoot: File): IndexOverview {
         val status = try {

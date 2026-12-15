@@ -54,11 +54,22 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
     private var identity = ""
     private val ocrDelegate = lazy { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
     private val ocr by ocrDelegate
-    override fun onConfigure(db: SQLiteDatabase) { db.setForeignKeyConstraintsEnabled(true) }
+    init { setWriteAheadLoggingEnabled(true) }
+    override fun onConfigure(db: SQLiteDatabase) {
+        db.setForeignKeyConstraintsEnabled(true)
+        db.rawQuery("PRAGMA busy_timeout=3000", null).use { it.moveToFirst() }
+    }
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE IF NOT EXISTS files(root TEXT NOT NULL,id TEXT NOT NULL,name TEXT NOT NULL,path TEXT NOT NULL,mime TEXT NOT NULL,size INTEGER NOT NULL,modified INTEGER NOT NULL,state TEXT NOT NULL,detail TEXT NOT NULL,model TEXT NOT NULL,PRIMARY KEY(root,id))")
         db.execSQL("CREATE TABLE IF NOT EXISTS chunks(root TEXT NOT NULL,id TEXT NOT NULL,part TEXT NOT NULL,body TEXT NOT NULL,vector BLOB,FOREIGN KEY(root,id) REFERENCES files(root,id) ON DELETE CASCADE)")
         db.execSQL("CREATE INDEX IF NOT EXISTS chunks_file ON chunks(root,id)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS files_root_path ON files(root,path)")
+    }
+    override fun onOpen(db: SQLiteDatabase) {
+        super.onOpen(db)
+        if (!db.isReadOnly) {
+            db.execSQL("CREATE INDEX IF NOT EXISTS files_root_path ON files(root,path)")
+        }
     }
     override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) { error("No migration for this prototype") }
     private fun loadModel(file: File): TextEmbedder {
@@ -78,7 +89,7 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
                 vector(model, "File intelligence")
                 identity = hash(modelFile)
                 encoder = model
-            } catch (e: Exception) { model.close(); throw e }
+            } catch (e: Throwable) { model.close(); throw e }
         }
         return if (encoder == null) "Local encoder initializes on first index" else "Neural model: " + identity.take(12)
     }
@@ -222,6 +233,7 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
         val result = HashMap<String, String>()
         val db = readableDatabase
         expected.keys.chunked(200).forEach { batch ->
+            checkActive()
             val placeholders = batch.joinToString(",") { "?" }
             val args = Array(batch.size + 1) { idx -> if (idx == 0) rootKey else batch[idx - 1] }
             db.rawQuery(
@@ -229,6 +241,7 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
                 args
             ).use { c ->
                 while (c.moveToNext()) {
+                    checkActive()
                     val path = c.getString(0) ?: continue
                     val item = expected[path] ?: continue
                     if (c.getLong(1) != item.bytes || c.getLong(2) != item.modified) continue
@@ -244,6 +257,25 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
             }
         }
         return result
+    }
+
+    /** Fast scoped count of indexed/partial files in shared storage (for coverage reporting). */
+    fun sharedIndexedCount(storageRoot: File, scope: Recovery.SearchScope = Recovery.SearchScope()): Int {
+        checkActive()
+        val rootKey = "shared:" + storageRoot.canonicalFile.absolutePath
+        val args = ArrayList<String>(3)
+        args.add(rootKey)
+        val sql = buildString {
+            append("SELECT count(*) FROM files WHERE root=? AND state IN ('indexed','partial')")
+            if (scope.folder.isNotEmpty()) {
+                append(" AND path>=? AND path<?")
+                args.add(scope.folder + "/")
+                args.add(scope.folder + "0")
+            }
+        }
+        return readableDatabase.rawQuery(sql, args.toTypedArray()).use { c ->
+            if (c.moveToFirst()) c.getInt(0) else 0
+        }
     }
     data class Stats(val files:Int,val chunks:Int,val embedded:Int,val states:String)
     fun stats(tree:Uri): Stats {
@@ -389,7 +421,7 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
                 val f=File(entry.uri.path ?: error("Missing local path"))
                 if(!f.isFile || f.length()!=entry.size || f.lastModified()!=entry.modified) continue
             }
-            db.beginTransaction()
+            db.beginTransactionNonExclusive()
             try {
                 db.delete("files","root=? AND id=?",arrayOf(root,entry.id))
                 db.insertOrThrow("files",null,ContentValues().apply {
@@ -407,7 +439,7 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
         checkActive(); access()
         val obsolete=mutableListOf<String>()
         if(reconcile && !limited) db.rawQuery("SELECT id FROM files WHERE root=?",arrayOf(root)).use { while(it.moveToNext()) if(it.getString(0) !in existing) obsolete.add(it.getString(0)) }
-        db.beginTransaction()
+        db.beginTransactionNonExclusive()
         try {
             obsolete.forEach { db.delete("files","root=? AND id=?",arrayOf(root,it)) }
             db.setTransactionSuccessful()
@@ -417,28 +449,81 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
             " ms · extraction "+extractNs/1_000_000+" ms · embedding "+embeddingNs/1_000_000+
             " ms · embedding failures "+embeddingFailures+(if(limited) "\nMore files remain to index." else ""),limited)
     }
+    private fun escapeLike(raw: String): String = buildString(raw.length) {
+        for (ch in raw) {
+            if (ch == '\\' || ch == '%' || ch == '_') append('\\')
+            append(ch)
+        }
+    }
+
+    private fun safeModelStatus(): String = try {
+        modelStatus()
+    } catch (e: InterruptedException) {
+        throw e
+    } catch (e: VirtualMachineError) {
+        throw e
+    } catch (_: Throwable) {
+        "Local encoder unavailable; keyword only"
+    }
+
     fun search(tree:Uri,query:String,semantic:Boolean,semanticOnly:Boolean=false):List<Retrieval.Hit> {
         permitted(tree)
         return searchRoot(tree.toString(),query,semantic,semanticOnly,20) { _,_,_->true }.also { permitted(tree) }
     }
-    fun sharedSearch(snapshot:Recovery.Snapshot,query:String,limit:Int=60):Pair<List<Retrieval.Hit>,String> {
+    fun sharedSearch(snapshot:Recovery.Snapshot,query:String,limit:Int=60):Pair<List<Retrieval.Hit>,String> =
+        sharedContentSearch(snapshot,query,Recovery.SearchScope(),limit,includeSemantic=true,maxSemanticMillis=3_000L)
+
+    /**
+     * Scoped, bounded, interruptible content search over persisted shared-storage chunks.
+     * Lexical search runs in SQL without reading vector BLOBs; optional semantic scoring is time-bounded
+     * so large indexes never stall goal planning or interactive search.
+     */
+    fun sharedContentSearch(
+        snapshot: Recovery.Snapshot,
+        query: String,
+        scope: Recovery.SearchScope = Recovery.SearchScope(),
+        limit: Int = 60,
+        includeSemantic: Boolean = true,
+        maxSemanticMillis: Long = 2_500L
+    ): Pair<List<Retrieval.Hit>, String> {
         sharedPermission()
-        val current=snapshot.items.associateBy { it.path }
-        val status=try { modelStatus() } catch(e:Exception) { "Local encoder unavailable; keyword only" }
-        val hits=searchRoot(sharedRoot(snapshot),query,encoder!=null,false,limit) { id,size,modified ->
-            val item=current[id]
-            item!=null && item.bytes==size && item.modified==modified && Recovery.unchanged(item)
+        val current = snapshot.items.associateBy { it.path }
+        val checked = HashMap<String, Boolean>()
+        val status = if (includeSemantic) safeModelStatus() else "Keyword search"
+        val useSemantic = includeSemantic && encoder != null
+        val hits = searchRoot(
+            root = sharedRoot(snapshot),
+            query = query,
+            semantic = useSemantic,
+            semanticOnly = false,
+            limit = limit,
+            scope = scope,
+            maxSemanticMillis = maxSemanticMillis
+        ) { id, size, modified ->
+            scope.includes(id) && checked.getOrPut(id) {
+                val item = current[id]
+                item != null && item.bytes == size && item.modified == modified && Recovery.unchanged(item)
+            }
         }
         sharedPermission()
         return hits to status
     }
+
     /** Search persisted shared content without requiring a fresh whole-device census. */
     fun sharedSearch(root:File,query:String,limit:Int=80,scope:Recovery.SearchScope=Recovery.SearchScope()):Pair<List<Retrieval.Hit>,String> {
         sharedPermission()
         val base=root.canonicalFile
-        val status=try { modelStatus() } catch(e:Exception) { "Local encoder unavailable; keyword only" }
-        val checked=mutableMapOf<String,Boolean>()
-        val hits=searchRoot("shared:"+base.absolutePath,query,encoder!=null,false,limit) { id,size,modified ->
+        val status=safeModelStatus()
+        val checked=HashMap<String,Boolean>()
+        val hits=searchRoot(
+            root = "shared:"+base.absolutePath,
+            query = query,
+            semantic = encoder!=null,
+            semanticOnly = false,
+            limit = limit,
+            scope = scope,
+            maxSemanticMillis = 3_000L
+        ) { id,size,modified ->
             scope.includes(id) && checked.getOrPut(id) {
                 val file=File(base,id)
                 Recovery.unchanged(Recovery.Item(file,id,size,modified))
@@ -447,30 +532,116 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
         sharedPermission()
         return hits to status
     }
-    private fun searchRoot(root:String,query:String,semantic:Boolean,semanticOnly:Boolean,limit:Int,
-        valid:(String,Long,Long)->Boolean):List<Retrieval.Hit> {
-        if(semantic) modelStatus()
-        val q=Retrieval.tokens(query)
-        val v=if(semantic) vector(encoder ?: error("Index files to initialize the local encoder"),query) else null
-        // Retain the strongest lexical and semantic evidence per file, bounding heap use.
-        val lexical=mutableMapOf<String,Retrieval.Hit>()
-        val neural=mutableMapOf<String,Retrieval.Hit>()
-        readableDatabase.rawQuery("SELECT f.id,f.name,f.path,f.model,c.part,c.body,c.vector,f.size,f.modified FROM files f LEFT JOIN chunks c ON f.root=c.root AND f.id=c.id WHERE f.root=?",arrayOf(root)).use {
-            while(it.moveToNext()) {
-                checkActive()
-                if(!valid(it.getString(0),it.getLong(7),it.getLong(8))) continue
-                val body=it.getString(5) ?: ""
-                val score=maxOf(Retrieval.keyword(q,body),Retrieval.keyword(q,it.getString(2))*0.5)
-                val sim=if(v!=null && it.getString(3)==identity && !it.isNull(6)) Retrieval.cosine(v,Retrieval.unpack(it.getBlob(6))) else null
-                val id=it.getString(0)
-                if(score>0 || (sim!=null && sim>0)) {
-                    val hit=Retrieval.Hit(id,it.getString(1),it.getString(2),it.getString(4)?:"metadata only",body,score,sim)
-                    if(score>(lexical[id]?.lexical ?: 0.0)) lexical[id]=hit
-                    if(sim!=null && sim>(neural[id]?.semantic ?: 0.0)) neural[id]=hit
+
+    private fun searchRoot(
+        root: String,
+        query: String,
+        semantic: Boolean,
+        semanticOnly: Boolean,
+        limit: Int,
+        scope: Recovery.SearchScope = Recovery.SearchScope(),
+        maxSemanticMillis: Long = Long.MAX_VALUE,
+        valid: (String, Long, Long) -> Boolean
+    ): List<Retrieval.Hit> {
+        checkActive()
+        if (semantic) modelStatus()
+        val q = Retrieval.tokens(query)
+        val v = if (semantic) vector(encoder ?: error("Index files to initialize the local encoder"), query) else null
+        val lexical = mutableMapOf<String, Retrieval.Hit>()
+        val neural = mutableMapOf<String, Retrieval.Hit>()
+        val db = readableDatabase
+
+        // 1. Fast lexical pass: never fetches vector BLOBs and pushes scope + LIKE token pre-filter into SQLite.
+        if (!semanticOnly && q.isNotEmpty()) {
+            val lexArgs = ArrayList<String>()
+            lexArgs.add(root)
+            val lexSql = buildString {
+                append("SELECT f.id,f.name,f.path,c.part,c.body,f.size,f.modified FROM files f LEFT JOIN chunks c ON f.root=c.root AND f.id=c.id WHERE f.root=?")
+                if (scope.folder.isNotEmpty()) {
+                    append(" AND f.path>=? AND f.path<?")
+                    lexArgs.add(scope.folder + "/")
+                    lexArgs.add(scope.folder + "0")
+                }
+                val canUseSqlPrefilter = q.isNotEmpty() &&
+                    q.size <= 20 &&
+                    q.all { token -> token.isNotEmpty() && token.all { c -> (c in 'a'..'z') || (c in '0'..'9') || c == '_' } }
+                if (canUseSqlPrefilter) {
+                    append(" AND (")
+                    q.forEachIndexed { idx, token ->
+                        if (idx > 0) append(" OR ")
+                        append("c.body LIKE ? ESCAPE '\\' OR f.path LIKE ? ESCAPE '\\'")
+                        val pat = "%${escapeLike(token)}%"
+                        lexArgs.add(pat)
+                        lexArgs.add(pat)
+                    }
+                    append(")")
+                }
+            }
+            db.rawQuery(lexSql, lexArgs.toTypedArray()).use { c ->
+                while (c.moveToNext()) {
+                    checkActive()
+                    val id = c.getString(0)
+                    if (!valid(id, c.getLong(5), c.getLong(6))) continue
+                    val path = c.getString(2)
+                    val body = c.getString(4) ?: ""
+                    val score = maxOf(Retrieval.keyword(q, body), Retrieval.keyword(q, path) * 0.5)
+                    if (score > 0.0 && score > (lexical[id]?.lexical ?: 0.0)) {
+                        lexical[id] = Retrieval.Hit(
+                            id = id,
+                            name = c.getString(1),
+                            path = path,
+                            part = c.getString(3) ?: "metadata only",
+                            text = body,
+                            lexical = score,
+                            semantic = null
+                        )
+                    }
                 }
             }
         }
-        return if(semanticOnly) neural.values.sortedByDescending { it.semantic }.take(limit) else Retrieval.rank(lexical.values+neural.values,limit)
+
+        // 2. Optional neural pass: only scans rows with non-null vectors matching current model & scope, time-bounded.
+        if (v != null) {
+            val deadlineNs = if (maxSemanticMillis == Long.MAX_VALUE) Long.MAX_VALUE
+            else System.nanoTime() + maxSemanticMillis * 1_000_000L
+            val vecArgs = ArrayList<String>()
+            vecArgs.add(root)
+            vecArgs.add(identity)
+            val vecSql = buildString {
+                append("SELECT f.id,f.name,f.path,c.part,c.body,c.vector,f.size,f.modified FROM files f JOIN chunks c ON f.root=c.root AND f.id=c.id WHERE f.root=? AND f.model=? AND c.vector IS NOT NULL")
+                if (scope.folder.isNotEmpty()) {
+                    append(" AND f.path>=? AND f.path<?")
+                    vecArgs.add(scope.folder + "/")
+                    vecArgs.add(scope.folder + "0")
+                }
+            }
+            var rowCount = 0
+            db.rawQuery(vecSql, vecArgs.toTypedArray()).use { c ->
+                while (c.moveToNext()) {
+                    checkActive()
+                    if ((++rowCount and 63) == 0 && System.nanoTime() > deadlineNs) break
+                    val id = c.getString(0)
+                    if (!valid(id, c.getLong(6), c.getLong(7))) continue
+                    val sim = Retrieval.cosine(v, Retrieval.unpack(c.getBlob(5)))
+                    if (sim > 0.0 && sim > (neural[id]?.semantic ?: 0.0)) {
+                        val path = c.getString(2)
+                        val body = c.getString(4) ?: ""
+                        val lexScore = if (semanticOnly) 0.0 else maxOf(Retrieval.keyword(q, body), Retrieval.keyword(q, path) * 0.5)
+                        neural[id] = Retrieval.Hit(
+                            id = id,
+                            name = c.getString(1),
+                            path = path,
+                            part = c.getString(3) ?: "metadata only",
+                            text = body,
+                            lexical = lexScore,
+                            semantic = sim
+                        )
+                    }
+                }
+            }
+        }
+        return if (semanticOnly) neural.values.sortedByDescending { it.semantic }.take(limit)
+        else Retrieval.rank(lexical.values + neural.values, limit)
     }
     data class Trial(val mode:String,val millis:Long,val rank:Int?)
     fun compare(tree:Uri,query:String,expectedPath:String):List<Trial> {

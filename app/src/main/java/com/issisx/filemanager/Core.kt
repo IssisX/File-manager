@@ -110,8 +110,11 @@ object Content {
 object Retrieval {
     private val words = Regex("[\\p{L}\\p{N}_]+")
     fun tokens(text: String): Set<String> = words.findAll(text.lowercase(Locale.ROOT)).map { it.value }.toSet()
-    fun keyword(query: Set<String>, text: String): Double = if (query.isEmpty()) 0.0 else
-        query.intersect(tokens(text)).size.toDouble() / query.size
+    fun keyword(query: Set<String>, text: String): Double {
+        if (query.isEmpty() || text.isEmpty()) return 0.0
+        if (query.none { text.contains(it, ignoreCase = true) }) return 0.0
+        return query.intersect(tokens(text)).size.toDouble() / query.size
+    }
     fun cosine(a: FloatArray, b: FloatArray): Double {
         require(a.size == b.size && a.isNotEmpty()) { "Embedding dimensions differ" }
         var dot = 0.0; var aa = 0.0; var bb = 0.0
