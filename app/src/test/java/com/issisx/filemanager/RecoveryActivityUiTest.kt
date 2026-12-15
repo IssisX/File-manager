@@ -1,9 +1,19 @@
 package com.issisx.filemanager
 
+import android.app.Activity
 import android.app.AlertDialog
+import android.content.ContentProvider
+import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
+import android.content.res.AssetFileDescriptor
 import android.content.res.Configuration
+import android.database.Cursor
+import android.database.MatrixCursor
 import android.graphics.drawable.RippleDrawable
+import android.net.Uri
+import android.os.ParcelFileDescriptor
+import android.provider.DocumentsContract
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
@@ -1595,5 +1605,307 @@ class RecoveryActivityUiTest {
         } finally {
             controller.pause().stop().destroy()
         }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun duplicatesAndCleanupReenableControlsAndAllowSecondTapWithoutLeavingScreen() {
+        val dupBytes = ByteArray(1_048_576 + 128) { i -> ((i * 31) and 0xFF).toByte() }
+        File(tempStorageRoot, "Download/dup_one.bin").apply {
+            parentFile?.mkdirs()
+            writeBytes(dupBytes)
+        }
+        File(tempStorageRoot, "Documents/dup_two.bin").apply {
+            parentFile?.mkdirs()
+            writeBytes(dupBytes)
+        }
+
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
+        try {
+            val activity = controller.get()
+            val decor = activity.window.decorView
+            waitForText(activity, decor, 720, 1600) { it.contains("Refresh folder sizes") && it.contains("Exact duplicates") }
+
+            fun tapRow(label: String) {
+                val tv = collectViews(decor).filterIsInstance<TextView>().first { it.text == label }
+                var v: View? = tv
+                while (v != null && !v.isClickable) v = v.parent as? View
+                assertNotNull("Row '$label' must be clickable", v)
+                v!!.performClick()
+            }
+
+            fun awaitButtonEnabled(label: String): Button {
+                val deadline = System.currentTimeMillis() + 5_000L
+                while (System.currentTimeMillis() < deadline) {
+                    Shadows.shadowOf(activity.mainLooper).idle()
+                    measureAndLayout(decor, 720, 1600)
+                    val btn = collectViews(decor).filterIsInstance<Button>().firstOrNull {
+                        it.visibility == View.VISIBLE && it.text == label && it.isEnabled
+                    }
+                    if (btn != null) return btn
+                    Thread.sleep(25)
+                }
+                val snap = collectViews(decor).filterIsInstance<Button>()
+                    .filter { it.visibility == View.VISIBLE }
+                    .map { "${it.text}(enabled=${it.isEnabled})" }
+                throw AssertionError("Timed out waiting for enabled button '$label'; visible=$snap")
+            }
+
+            // 1. Open Exact duplicates -> wait for initial duplicate scan to complete on Copies.
+            tapRow("Exact duplicates")
+            waitForText(activity, decor, 720, 1600) { texts ->
+                texts.contains("Scan for duplicates") && texts.any { it.contains("duplicate copies") }
+            }
+            val scanBtn1 = awaitButtonEnabled("Scan for duplicates")
+            assertTrue("Scan for duplicates must re-enable after scan completes", scanBtn1.isEnabled)
+
+            // 2. Without leaving Copies, tap "Scan for duplicates" a SECOND time.
+            scanBtn1.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            measureAndLayout(decor, 720, 1600)
+            assertTrue(
+                "Second tap on Scan for duplicates must start scan immediately without leaving screen",
+                visibleTexts(decor).contains("Scanning duplicates…")
+            )
+            waitForText(activity, decor, 720, 1600) { texts ->
+                texts.contains("Scan for duplicates") && texts.any { it.contains("duplicate copies") }
+            }
+            val scanBtn2 = awaitButtonEnabled("Scan for duplicates")
+            assertTrue("Scan for duplicates must be enabled again after second scan", scanBtn2.isEnabled)
+
+            // 3. Navigate back to Storage and open Cleanup suggestions -> wait for analysis completion.
+            activity.onBackPressed()
+            waitForText(activity, decor, 720, 1600) { it.contains("Cleanup suggestions") }
+            tapRow("Cleanup suggestions")
+            waitForText(activity, decor, 720, 1600) { texts ->
+                texts.contains("Refresh") && texts.contains("Find duplicates") && texts.any { it.contains("files checked") }
+            }
+            val refreshBtn1 = awaitButtonEnabled("Refresh")
+            val findDupBtn1 = awaitButtonEnabled("Find duplicates")
+            assertTrue("Cleanup Refresh must re-enable after analysis finishes", refreshBtn1.isEnabled)
+            assertTrue("Cleanup Find duplicates must re-enable after analysis finishes", findDupBtn1.isEnabled)
+
+            // 4. Without leaving Cleanup, tap "Refresh" a SECOND time.
+            refreshBtn1.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            measureAndLayout(decor, 720, 1600)
+            assertTrue(
+                "Second tap on Refresh must start analysis immediately without leaving Cleanup",
+                visibleTexts(decor).contains("Reviewing…")
+            )
+            waitForText(activity, decor, 720, 1600) { texts ->
+                texts.contains("Refresh") && texts.contains("Find duplicates") && texts.any { it.contains("files checked") }
+            }
+            val refreshBtn2 = awaitButtonEnabled("Refresh")
+            val findDupBtn2 = awaitButtonEnabled("Find duplicates")
+            assertTrue("Cleanup Refresh must be enabled after second run", refreshBtn2.isEnabled)
+            assertTrue("Cleanup Find duplicates must be enabled after second run", findDupBtn2.isEnabled)
+
+            // 5. Verify "Find duplicates" from Cleanup still triggers scan and finishes with Scan enabled.
+            findDupBtn2.performClick()
+            waitForText(activity, decor, 720, 1600) { texts ->
+                texts.contains("Scan for duplicates") && texts.any { it.contains("duplicate copies") }
+            }
+            assertTrue("Scan for duplicates enabled after launching from Cleanup", awaitButtonEnabled("Scan for duplicates").isEnabled)
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun indexAndExternalFolderSearchReenableControlsAndAllowSecondTapWithoutLeavingScreen() {
+        File(tempStorageRoot, "Documents/quarterly_note.txt").apply {
+            parentFile?.mkdirs()
+            writeText("Quarterly storage audit notes for 2026")
+        }
+        val externalFile = Files.createTempFile("ext-invoice-", ".txt").toFile().apply {
+            writeText("Acme Consulting Invoice 2026 alpha budget total 4200")
+        }
+
+        val authority = "com.issisx.filemanager.testdocs"
+        val treeUri = Uri.parse("content://$authority/tree/root-folder")
+        val docId = "doc-invoice-1"
+        val docName = "invoice_2026.txt"
+
+        InMemoryDocsProvider.file = externalFile
+        InMemoryDocsProvider.docId = docId
+        InMemoryDocsProvider.docName = docName
+
+        val providerController = Robolectric.buildContentProvider(InMemoryDocsProvider::class.java).create(authority)
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
+        try {
+            val activity = controller.get()
+            val decor = activity.window.decorView
+            waitForText(activity, decor, 720, 1600) { it.contains("Refresh folder sizes") && it.contains("More tools") }
+
+            fun awaitEnabledButton(label: String): Button {
+                val deadline = System.currentTimeMillis() + 5_000L
+                while (System.currentTimeMillis() < deadline) {
+                    Shadows.shadowOf(activity.mainLooper).idle()
+                    measureAndLayout(decor, 720, 1600)
+                    val btn = collectViews(decor).filterIsInstance<Button>().firstOrNull {
+                        it.visibility == View.VISIBLE && it.text == label && it.isEnabled
+                    }
+                    if (btn != null) return btn
+                    Thread.sleep(25)
+                }
+                val snap = collectViews(decor).filterIsInstance<Button>()
+                    .filter { it.visibility == View.VISIBLE }
+                    .map { "${it.text}(enabled=${it.isEnabled})" }
+                throw AssertionError("Timed out waiting for enabled button '$label'; visible=$snap")
+            }
+
+            // Open Storage -> More tools -> Search inside files
+            val moreLabel = collectViews(decor).filterIsInstance<TextView>().first { it.text == "More tools" }
+            var rowView: View? = moreLabel
+            while (rowView != null && !rowView.isClickable) rowView = rowView.parent as? View
+            rowView!!.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            val toolsDlg = ShadowAlertDialog.getLatestAlertDialog()!!
+            val toolsShadow = Shadows.shadowOf(toolsDlg)
+            toolsShadow.clickOnItem(1) // "Search inside files"
+
+            waitForText(activity, decor, 720, 1600) { it.contains("Index next 250") && it.contains("Choose folder…") }
+
+            // 1. Run "Index next 250" twice WITHOUT leaving Index screen.
+            awaitEnabledButton("Index next 250").performClick()
+            waitForText(activity, decor, 720, 1600) { it.contains("Latest index run") }
+            val idxNextAgain = awaitEnabledButton("Index next 250")
+            assertTrue("Index next 250 must re-enable after run", idxNextAgain.isEnabled)
+            assertTrue("Index folder… must re-enable after run", awaitEnabledButton("Index folder…").isEnabled)
+            assertTrue("Choose folder… must re-enable after run", awaitEnabledButton("Choose folder…").isEnabled)
+
+            idxNextAgain.performClick()
+            waitForText(activity, decor, 720, 1600) { texts ->
+                texts.any { it.contains("Processed 0") && it.contains("reused") }
+            }
+            assertTrue("Index next 250 must stay enabled after second tap", awaitEnabledButton("Index next 250").isEnabled)
+
+            // 2. Attach external folder via Choose folder… and persist tree permission.
+            awaitEnabledButton("Choose folder…").performClick()
+            val pickerLaunch = Shadows.shadowOf(activity).nextStartedActivityForResult
+            assertNotNull("Expected ACTION_OPEN_DOCUMENT_TREE launch", pickerLaunch)
+            Shadows.shadowOf(activity).receiveResult(
+                pickerLaunch!!.intent,
+                Activity.RESULT_OK,
+                Intent().setData(treeUri)
+            )
+            waitForText(activity, decor, 720, 1600) { it.contains("Search attached folder…") && it.contains("Index folder") }
+
+            // 3. Index the attached folder -> verify ALL external controls re-enable cleanly.
+            awaitEnabledButton("Index folder").performClick()
+            waitForText(activity, decor, 720, 1600) { texts ->
+                texts.any { it.contains("Processed 1") }
+            }
+            for (label in listOf("Change folder…", "Index folder", "Full rescan", "Compare modes", "Search attached folder…")) {
+                assertTrue("Button '$label' must re-enable after indexing external folder", awaitEnabledButton(label).isEnabled)
+            }
+
+            // 4. First "Search attached folder…" (keyword search) -> verify hit appears and button re-enables.
+            awaitEnabledButton("Search attached folder…").performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            val searchDlg1 = ShadowAlertDialog.getLatestAlertDialog()!!
+            val dlgRoot1 = searchDlg1.window!!.decorView
+            collectViews(dlgRoot1).filterIsInstance<EditText>().first().setText("Consulting")
+            collectViews(dlgRoot1).filterIsInstance<CheckBox>().first().isChecked = false
+            searchDlg1.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+
+            waitForText(activity, decor, 720, 1600) { texts ->
+                texts.contains(docName) && texts.any { it.contains("1 match") }
+            }
+            val searchBtn2 = awaitEnabledButton("Search attached folder…")
+            assertTrue("Search attached folder… must re-enable after search completes", searchBtn2.isEnabled)
+            assertTrue("Full rescan must re-enable after search completes", awaitEnabledButton("Full rescan").isEnabled)
+
+            // 5. SECOND tap on "Search attached folder…" WITHOUT leaving Index -> must open dialog and run again!
+            searchBtn2.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            val searchDlg2 = ShadowAlertDialog.getLatestAlertDialog()!!
+            assertTrue("Second Search attached folder dialog must open cleanly", searchDlg2 !== searchDlg1)
+            val dlgRoot2 = searchDlg2.window!!.decorView
+            collectViews(dlgRoot2).filterIsInstance<EditText>().first().setText("budget")
+            collectViews(dlgRoot2).filterIsInstance<CheckBox>().first().isChecked = false
+            searchDlg2.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+
+            waitForText(activity, decor, 720, 1600) { texts ->
+                texts.contains(docName) && texts.any { it.contains("4200") }
+            }
+            val searchBtn3 = awaitEnabledButton("Search attached folder…")
+            assertTrue("Search attached folder… must re-enable after second search", searchBtn3.isEnabled)
+
+            // 6. Error path on "Search attached folder…" (semantic checked without local encoder) -> must still re-enable!
+            searchBtn3.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            val searchDlg3 = ShadowAlertDialog.getLatestAlertDialog()!!
+            val dlgRoot3 = searchDlg3.window!!.decorView
+            collectViews(dlgRoot3).filterIsInstance<EditText>().first().setText("budget")
+            collectViews(dlgRoot3).filterIsInstance<CheckBox>().first().isChecked = true
+            searchDlg3.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+
+            waitForText(activity, decor, 720, 1600) { texts ->
+                texts.any { it.contains("Index files to initialize the local encoder") }
+            }
+            assertTrue(
+                "Search attached folder… must still re-enable after failed search without leaving Index",
+                awaitEnabledButton("Search attached folder…").isEnabled
+            )
+            assertTrue("Index next 250 must still re-enable after failed search", awaitEnabledButton("Index next 250").isEnabled)
+        } finally {
+            externalFile.delete()
+            providerController.shutdown()
+            controller.pause().stop().destroy()
+        }
+    }
+
+    class InMemoryDocsProvider : ContentProvider() {
+        companion object {
+            var file: File? = null
+            var docId: String = "doc-1"
+            var docName: String = "doc.txt"
+        }
+
+        override fun onCreate(): Boolean = true
+
+        override fun query(
+            uri: Uri,
+            projection: Array<out String>?,
+            selection: String?,
+            selectionArgs: Array<out String>?,
+            sortOrder: String?
+        ): Cursor {
+            val f = file ?: error("InMemoryDocsProvider.file not set")
+            val cols = projection ?: arrayOf(
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE,
+                DocumentsContract.Document.COLUMN_SIZE,
+                DocumentsContract.Document.COLUMN_LAST_MODIFIED
+            )
+            val cursor = MatrixCursor(cols)
+            if (uri.toString().endsWith("/children")) {
+                cursor.addRow(
+                    arrayOf<Any>(
+                        docId,
+                        docName,
+                        "text/plain",
+                        f.length(),
+                        f.lastModified()
+                    )
+                )
+            }
+            return cursor
+        }
+
+        override fun openAssetFile(uri: Uri, mode: String): AssetFileDescriptor {
+            val f = file ?: error("InMemoryDocsProvider.file not set")
+            val pfd = ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY)
+            return AssetFileDescriptor(pfd, 0L, AssetFileDescriptor.UNKNOWN_LENGTH)
+        }
+
+        override fun getType(uri: Uri): String = "text/plain"
+        override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+        override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
+        override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int = 0
     }
 }

@@ -177,6 +177,7 @@ class RecoveryActivity : Activity() {
     private var receipts = emptyList<OffloadJournal.Entry>()
     private val tabs = linkedMapOf<String, Button>()
     private var busy = false
+    private val taskGatedPages = setOf("Goals", "Copies", "Cleanup", "Index")
     @Volatile private var running: Thread? = null
     @Volatile private var page = "Home"
     @Volatile private var folder = ""
@@ -2336,9 +2337,9 @@ class RecoveryActivity : Activity() {
     }
 
     private fun indexBatch(scopeFolder: String? = null) {
-        if (!allowed()) return
+        if (busy || !allowed()) return
         val suffix = if (scopeFolder.isNullOrEmpty()) "" else " (/$scopeFolder)"
-        runTask("Indexing file contents$suffix…") {
+        runTaskWithNext("Indexing file contents$suffix…") {
             val full = files.snapshot()
             require(full.items.isNotEmpty()) { "Wait for folder scan to finish first" }
             val targetSnapshot = if (scopeFolder.isNullOrEmpty()) full else {
@@ -2350,13 +2351,13 @@ class RecoveryActivity : Activity() {
             val report = index.scanShared(targetSnapshot, { ui { setStatus("Building smart search index…", ai = true) } }) { update(it) }
             val stats = index.sharedStats(full)
             val ov = StorageToolkit.readSharedIndexOverview(index, storageRoot())
-            ui {
+            return@runTaskWithNext {
                 indexStats = stats
                 indexOverview = ov
                 indexOverviewError = null
                 safIndexReport = report
                 setStatus(report.lineSequence().firstOrNull().orEmpty())
-                render(false)
+                if (page == "Index" || page == "Home") render(false)
             }
         }
     }
@@ -2387,41 +2388,45 @@ class RecoveryActivity : Activity() {
                 )
             },
             onIndexExternalFolder = { tree, fullRescan ->
-                runTask(if (fullRescan) "Rescanning external folder…" else "Indexing external folder…") {
-                    val rep = index.scan(tree, fullRescan) { update(it) }
-                    ui {
-                        safIndexReport = rep
-                        setStatus("External folder indexed")
-                        render(false)
+                if (!busy) {
+                    runTaskWithNext(if (fullRescan) "Rescanning external folder…" else "Indexing external folder…") {
+                        val rep = index.scan(tree, fullRescan) { update(it) }
+                        return@runTaskWithNext {
+                            safIndexReport = rep
+                            setStatus("External folder indexed")
+                            if (page == "Index") render(false)
+                        }
                     }
                 }
             },
             onSearchExternalFolder = { tree ->
                 if (!busy) {
                     IndexUi.showExternalSearchDialog(this, query.text.toString().trim()) { term, semantic ->
-                        runTask("Searching attached folder…") {
+                        runTaskWithNext("Searching attached folder…") {
                             val hits = index.search(tree, term, semantic)
-                            ui {
+                            return@runTaskWithNext {
                                 if (safTreeUri == tree) {
                                     safHits = hits
                                     safSearchPerformed = true
-                                    if (page == "Index") render(false)
                                 }
+                                if (page == "Index") render(false)
                             }
                         }
                     }
                 }
             },
             onCompareExternalModes = { tree ->
-                IndexUi.showCompareModesDialog(this, query.text.toString().trim()) { qText, pText ->
-                    runTask("Comparing search modes…", ai = true) {
-                        val trials = index.compare(tree, qText, pText)
-                        val summary = trials.joinToString("\n") { t ->
-                            "${t.mode}: ${t.millis} ms · " + (t.rank?.let { "rank #$it" } ?: "not in top 20")
-                        }
-                        ui {
-                            safIndexReport = "Comparison for '$qText' → $pText\n$summary"
-                            render(false)
+                if (!busy) {
+                    IndexUi.showCompareModesDialog(this, query.text.toString().trim()) { qText, pText ->
+                        runTaskWithNext("Comparing search modes…", ai = true) {
+                            val trials = index.compare(tree, qText, pText)
+                            val summary = trials.joinToString("\n") { t ->
+                                "${t.mode}: ${t.millis} ms · " + (t.rank?.let { "rank #$it" } ?: "not in top 20")
+                            }
+                            return@runTaskWithNext {
+                                safIndexReport = "Comparison for '$qText' → $pText\n$summary"
+                                if (page == "Index") render(false)
+                            }
                         }
                     }
                 }
@@ -2450,10 +2455,7 @@ class RecoveryActivity : Activity() {
                     setStatus("Found ${UiKit.plural(result.groups.size, "duplicate group")}")
                 }
             } finally {
-                ui {
-                    copiesScanning = false
-                    if (page == "Copies") render(false)
-                }
+                ui { copiesScanning = false }
             }
         }
     }
@@ -2971,10 +2973,7 @@ class RecoveryActivity : Activity() {
                     setStatus("")
                 }
             } finally {
-                ui {
-                    cleanupAnalyzing = false
-                    if (page == "Cleanup") render(false)
-                }
+                ui { cleanupAnalyzing = false }
             }
         }
     }
@@ -4431,6 +4430,7 @@ class RecoveryActivity : Activity() {
         cancelAutomaticIndex()
         busy = true
         setStatus(initialMessage, ai = ai)
+        if (page == "Index") render(false)
         worker.execute {
             running = Thread.currentThread()
             var continuation: (() -> Unit)? = null
@@ -4450,7 +4450,7 @@ class RecoveryActivity : Activity() {
                     refreshWork()
                     if (next != null) {
                         next.invoke()
-                    } else if (page == "Goals") {
+                    } else if (page in taskGatedPages) {
                         render(false)
                     }
                     scheduleAutomaticIndex()
