@@ -101,8 +101,8 @@ object SettingsUi {
         aiCard.addView(
             UiKit.label(
                 activity,
-                if (keys.configured()) "Anthropic API key saved on this device. Haiku, Sonnet, and Opus are paid per-token API requests; on-device local plans cost $0."
-                else "On-device discovery costs $0 without an API key. Add an Anthropic API key only if you want paid Claude (Haiku, Sonnet, or Opus) refinement.",
+                if (keys.configured()) "A Claude key is saved on this phone. Claude is paid, and you approve each cost. Plans on this phone stay free."
+                else "Plans on this phone are free. Add a key only if you want paid Claude.",
                 12f,
                 UiKit.MUTED
             ).apply { setPadding(0, UiKit.dp(activity, 3), 0, UiKit.dp(activity, 10)) }
@@ -114,7 +114,7 @@ object SettingsUi {
             disabled = false
         ) { chosen ->
             keys.saveModel(chosen)
-            onStatus("Claude model set to ${chosen.displayName}")
+            onStatus("Paid Claude tier saved")
             onKeyChanged()
         }
         val input = UiKit.styledInput(
