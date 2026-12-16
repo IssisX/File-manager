@@ -15,6 +15,7 @@ PKG = "com.issisx.filemanager"
 ACTIVITY = PKG + "/.RecoveryActivity"
 APK = Path("app/build/outputs/apk/debug/app-debug.apk")
 PROFILES = {"cover": "1080x2400", "inner": "2100x2340"}
+SCREENS = ("storage", "files", "files-grid", "largest", "goals", "settings", "index")
 
 
 def run(*args, timeout=60):
@@ -131,7 +132,7 @@ class Device:
         print(str(output.with_suffix(".png")), flush=True)
 
 
-def suite(device, out, profile):
+def suite(device, out, profile, screen="all"):
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     device.adb("install", "-r", str(APK), timeout=120)
@@ -142,6 +143,7 @@ def suite(device, out, profile):
         "emulator": device.serial,
         "api": device.shell("getprop", "ro.build.version.sdk").decode().strip(),
         "profiles": [profile] if profile != "both" else list(PROFILES),
+        "screens": list(SCREENS) if screen == "all" else [screen],
         "fixture_data": "synthetic; no production accounts or user files",
         "display_note": "emulated viewport sizes, not physical fold hardware",
     }
@@ -152,31 +154,42 @@ def suite(device, out, profile):
             device.profile(size)
             device.launch()
             device.wait("Internal storage")
-            device.capture(out / (size + "-storage"))
-            device.tap("Files")
-            device.tap("Download", scroll=True)
-            device.tap("AgentUiFixture", scroll=True)
-            device.wait("Archives")
-            device.capture(out / (size + "-files"))
-            device.tap("Grid")
-            device.wait("List")
-            device.capture(out / (size + "-files-grid"))
-            device.tap("List")
-            device.wait("Grid")
-            device.tap("Storage")
-            device.tap("Largest files", scroll=True)
-            device.wait("Upload listed")
-            device.capture(out / (size + "-largest"))
-            device.tap("Storage")
-            device.tap("Goal planner", scroll=True)
-            device.wait("File management goal")
-            device.capture(out / (size + "-goals"))
-            device.tap("Settings")
-            device.wait("Open search index")
-            device.capture(out / (size + "-settings"))
-            device.tap("Open search index", scroll=True)
-            device.wait("Index device files")
-            device.capture(out / (size + "-index"))
+            selected = provenance["screens"]
+            def capture(name):
+                if name in selected:
+                    device.capture(out / (size + "-" + name))
+
+            capture("storage")
+            if "files" in selected or "files-grid" in selected:
+                device.tap("Files")
+                device.tap("Download", scroll=True)
+                device.tap("AgentUiFixture", scroll=True)
+                device.wait("Archives")
+                capture("files")
+                if "files-grid" in selected:
+                    device.tap("Grid")
+                    device.wait("List")
+                    capture("files-grid")
+                    device.tap("List")
+                    device.wait("Grid")
+            if "largest" in selected:
+                device.tap("Storage")
+                device.tap("Largest files", scroll=True)
+                device.wait("Upload listed")
+                capture("largest")
+            if "goals" in selected:
+                device.tap("Storage")
+                device.tap("Goal planner", scroll=True)
+                device.wait("File management goal")
+                capture("goals")
+            if "settings" in selected or "index" in selected:
+                device.tap("Settings")
+                device.wait("Open search index")
+                capture("settings")
+                if "index" in selected:
+                    device.tap("Open search index", scroll=True)
+                    device.wait("Index device files")
+                    capture("index")
         print("AGENT_UI_CAPTURE_PASS", flush=True)
     except Exception:
         # Capture failures too, without converting a failed interaction into success.
@@ -218,6 +231,7 @@ def main():
     screens = commands.add_parser("suite", help="capture standard screens on fixture data")
     screens.add_argument("--output", type=Path, default=Path("ui-evidence"))
     screens.add_argument("--profile", choices=["both", *PROFILES], default="both")
+    screens.add_argument("--screen", choices=["all", *SCREENS], default="all")
     args = parser.parse_args()
     device = Device(args.serial)
     if args.command == "prepare":
@@ -244,7 +258,7 @@ def main():
     elif args.command == "hierarchy":
         print(device.dump().decode())
     elif args.command == "suite":
-        suite(device, args.output, args.profile)
+        suite(device, args.output, args.profile, args.screen)
 
 
 if __name__ == "__main__":
