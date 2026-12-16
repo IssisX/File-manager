@@ -1,0 +1,271 @@
+package com.issisx.filemanager
+
+import android.app.AlertDialog
+import android.app.Dialog
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.os.Environment
+import android.view.View
+import android.view.ViewGroup
+import android.widget.ScrollView
+import android.widget.TextView
+import androidx.test.core.app.ApplicationProvider
+import org.junit.After
+import org.junit.Assume
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowDialog
+import org.robolectric.shadows.ShadowEnvironment
+import org.robolectric.shadows.ShadowStatFs
+import java.io.File
+import java.io.FileOutputStream
+
+/**
+ * Free local screenshots without an emulator: renders the real app screens with Robolectric
+ * native graphics at the agent_ui.py viewport sizes (cover 1080x2400, inner 2100x2340, 480dpi)
+ * on the same synthetic fixture. Run via tools/local_screens.sh; skipped unless SHOT_DIR is set.
+ * Output: $SHOT_DIR/<profile>-<screen>.png. SHOT_SCREENS (comma list) limits which are saved.
+ */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [35], shadows = [RecoveryActivityUiTest.TestEnvironmentShadow::class])
+class LocalScreenshots {
+    private lateinit var storage: File
+    private val outDir: String? = System.getenv("SHOT_DIR")
+    private val only = System.getenv("SHOT_SCREENS")?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet()?.takeIf { it.isNotEmpty() }
+
+    @Before
+    fun setUp() {
+        Assume.assumeTrue("Set SHOT_DIR (tools/local_screens.sh) to render screenshots", outDir != null)
+        ShadowEnvironment.setExternalStorageState(Environment.MEDIA_MOUNTED)
+        storage = Environment.getExternalStorageDirectory().canonicalFile.apply { mkdirs() }
+        val target = File(storage, "Download/AgentUiFixture")
+        File(target, "Reports").mkdirs()
+        File(target, "Archives").mkdirs()
+        val bytes256 = ByteArray(256) { it.toByte() }
+        fun rep(prefix: ByteArray, times: Int) = prefix + ByteArray(256 * times) { bytes256[it % 256] }
+        mapOf(
+            "report.txt" to "Synthetic UI fixture: project report\n".toByteArray(),
+            "notes.txt" to "Separate synthetic notes\n".toByteArray(),
+            "sample.bin" to rep(ByteArray(0), 128),
+            "Q4_2026_Tax_Invoice_Summary.pdf" to "%PDF-1.4 synthetic fixture\n".repeat(64).toByteArray(),
+            "Fold_Demo_Clip_2026.mp4" to rep(ByteArray(0), 256),
+            "Project_Backup_Archive.zip" to rep(byteArrayOf(0x50, 0x4b, 3, 4), 96),
+            "Whiteboard_Scan.jpg" to rep(byteArrayOf(0xff.toByte(), 0xd8.toByte(), 0xff.toByte(), 0xe0.toByte()), 48),
+        ).forEach { (name, data) -> File(target, name).writeBytes(data) }
+        // Same totals the emulator showed: 6.23 GB device, 5.31 GB free.
+        val block = 4096L
+        val total = (6.23e9 / block).toInt()
+        val free = (5.31e9 / block).toInt()
+        ShadowStatFs.registerStats(storage.absolutePath, total, free, free)
+        Index.downloadModelOverrideForTest = false
+    }
+
+    @After
+    fun tearDown() {
+        DriveTransferService.resetForTest()
+        FileCatalog.resetForTest()
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        listOf("drive_offload.db", "file_catalog.db", "intelligence.db", "goal_intelligence.db").forEach { ctx.deleteDatabase(it) }
+        ctx.getSharedPreferences("anthropic_key", Context.MODE_PRIVATE).edit().clear().apply()
+        Index.downloadModelOverrideForTest = true
+        if (::storage.isInitialized) storage.listFiles()?.forEach { it.deleteRecursively() }
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h800dp-xxhdpi")
+    fun cover() = suite("cover", 1080, 2400)
+
+    @Test
+    @Config(qualifiers = "w700dp-h780dp-xxhdpi")
+    fun inner() = suite("inner", 2100, 2340)
+
+    private inner class Session(val activity: RecoveryActivity, val w: Int, val h: Int, val profile: String) {
+        val decor: View = activity.window.decorView
+        fun dp(v: Int) = (v * activity.resources.displayMetrics.density).toInt()
+
+        fun idle() = Shadows.shadowOf(activity.mainLooper).idle()
+        fun layout() {
+            decor.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY))
+            decor.layout(0, 0, w, h)
+        }
+
+        fun dialog(): Dialog? = ShadowDialog.getLatestDialog()?.takeIf { it.isShowing }
+
+        fun views(root: View): List<View> {
+            val list = ArrayList<View>()
+            fun walk(v: View) {
+                if (v.visibility != View.VISIBLE) return
+                list.add(v)
+                if (v is ViewGroup) for (i in 0 until v.childCount) walk(v.getChildAt(i))
+            }
+            walk(root)
+            return list
+        }
+
+        fun texts(root: View = dialog()?.window?.decorView ?: decor) =
+            views(root).filterIsInstance<TextView>().map { it.text.toString() }
+
+        fun waitFor(what: String, seconds: Int = 20, pred: () -> Boolean) {
+            val deadline = System.currentTimeMillis() + seconds * 1000L
+            while (System.currentTimeMillis() < deadline) {
+                // Advance the paused main-looper clock with real time so delayed follow-up work runs.
+                Shadows.shadowOf(activity.mainLooper).idleFor(java.time.Duration.ofMillis(50)); layout()
+                dialog()?.window?.decorView?.let { measureDialog(it) }
+                if (pred()) return
+                Thread.sleep(50)
+            }
+            throw AssertionError("[$profile] timed out waiting for $what; visible=${texts()}")
+        }
+
+        fun waitText(label: String, seconds: Int = 20) = waitFor("'$label'", seconds) { texts().contains(label) }
+
+        fun tap(label: String) {
+            val root = dialog()?.window?.decorView ?: decor
+            waitFor("tap target '$label'") {
+                views(root).any { (it is TextView && it.text.toString() == label) || it.contentDescription?.toString() == label }
+            }
+            val hit = views(root).filter { (it is TextView && it.text.toString() == label) || it.contentDescription?.toString() == label }
+                .sortedBy { if (it.isClickable) 0 else 1 }.first()
+            var v: View? = hit
+            while (v != null && !v.isClickable) v = v.parent as? View
+            requireNotNull(v) { "No clickable view for $label" }.performClick()
+            idle()
+        }
+
+        fun item(label: String) {
+            val d = dialog() as AlertDialog
+            val adapter = d.listView.adapter
+            val i = (0 until adapter.count).first { adapter.getItem(it).toString() == label }
+            Shadows.shadowOf(d).clickOnItem(i)
+            idle()
+        }
+
+        fun measureDialog(dv: View): Pair<Int, Int> {
+            val attrs = dialog()!!.window!!.attributes
+            val dw = if (attrs.width > 0) attrs.width else (w * 0.95).toInt()
+            dv.measure(View.MeasureSpec.makeMeasureSpec(dw, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(h - dp(48), View.MeasureSpec.AT_MOST))
+            dv.layout(0, 0, dv.measuredWidth, dv.measuredHeight)
+            return dv.measuredWidth to dv.measuredHeight
+        }
+
+        fun shot(name: String) {
+            if (only != null && name !in only && name.substringBefore('-') !in only) return
+            idle(); layout()
+            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val c = Canvas(bmp)
+            c.drawColor(Color.BLACK)
+            // Robolectric does not run drawable state animations (checkboxes); snap them like a settled frame.
+            decor.jumpDrawablesToCurrentState()
+            decor.draw(c)
+            dialog()?.let { d ->
+                val dv = d.window!!.decorView
+                dv.jumpDrawablesToCurrentState()
+                val (dw, dh) = measureDialog(dv)
+                c.drawColor(Color.argb(153, 0, 0, 0))
+                c.save()
+                c.translate(((w - dw) / 2).toFloat(), ((h - dh) / 2).toFloat())
+                dv.draw(c)
+                c.restore()
+            }
+            val out = File(outDir!!).apply { mkdirs() }
+            FileOutputStream(File(out, "$profile-$name.png")).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            println("SHOT $profile-$name")
+        }
+
+        fun scrollMain(fraction: Float) {
+            val sv = views(decor).filterIsInstance<ScrollView>().maxByOrNull { it.height } ?: return
+            sv.scrollTo(0, (sv.getChildAt(0).height * fraction).toInt())
+            idle()
+        }
+    }
+
+    private fun suite(profile: String, w: Int, h: Int) {
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create()
+            .also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
+        try {
+            val s = Session(controller.get(), w, h, profile)
+            s.waitText("Internal storage")
+            // Let the startup folder scan and first index pass settle, like a real launch.
+            Thread.sleep(1500)
+            s.waitFor("startup scan", 30) { s.texts().none { it.startsWith("Scanning") } }
+            s.shot("storage")
+            s.scrollMain(1f)
+            s.shot("storage-lower")
+            s.scrollMain(0f)
+
+            s.tap("Files")
+            s.tap("Download")
+            s.tap("AgentUiFixture")
+            s.waitText("Archives")
+            s.shot("files")
+            s.tap("Select folder Archives")
+            s.tap("Select folder Reports")
+            s.shot("files-selected")
+            s.tap("Grid")
+            s.waitText("List")
+            s.shot("files-grid-selected")
+            s.tap("Selected item actions")
+            s.item("Delete from device…")
+            s.waitFor("delete review", 30) { s.texts().any { it.startsWith("Delete folders") } }
+            s.shot("files-delete-review")
+            s.tap("Cancel")
+            s.tap("Clear selection")
+            s.shot("files-grid")
+            s.tap("List")
+
+            s.tap("Storage")
+            s.tap("Largest files")
+            s.waitText("Upload listed")
+            s.shot("largest")
+
+            s.tap("Storage")
+            s.tap("Goal planner")
+            s.waitText("Build local plan (\$0)")
+            s.shot("goals")
+            s.tap("Organize docs")
+            s.tap("Build local plan (\$0)")
+            runCatching {
+                s.waitFor("goal result", 60) { s.texts().contains("‹ All plans") && s.texts().any { it.contains("Q4_2026_Tax_Invoice_Summary.pdf") } }
+                s.shot("goals-result")
+                s.tap("‹ All plans")
+            }.onFailure { println("GOAL RESULT SKIPPED: ${it.message}"); s.shot("goals-result-failed") }
+
+            s.tap("Storage")
+            s.tap("Claude groups")
+            s.waitText("Organize with Claude")
+            s.shot("groups")
+            s.tap("Organize with Claude")
+            s.waitText("Claude is optional")
+            s.shot("groups-claude-optional")
+            s.tap("Not now")
+
+            s.tap("Storage")
+            s.tap("Search inside files")
+            s.waitFor("index page") { s.texts().contains("Index device files") || s.texts().contains("Pause indexing") }
+            if (s.texts().contains("Pause indexing")) {
+                s.shot("index-running")
+                runCatching { s.waitText("Index device files", 90) }.onFailure {
+                    println("INDEX STILL RUNNING")
+                    Thread.getAllStackTraces().filter { (t, _) -> t.isAlive && !t.isDaemon || t.name.contains("pool") || t.name.contains("index", true) }
+                        .forEach { (t, st) -> println("THREAD ${t.name} ${t.state}\n  " + st.take(14).joinToString("\n  ")) }
+                }
+            }
+            s.shot("index")
+
+            s.tap("Settings")
+            s.waitText("Open search index")
+            s.shot("settings")
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+}
