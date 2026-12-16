@@ -331,11 +331,18 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
         sharedPermission()
         return statsRoot(sharedRoot(snapshot))
     }
+    private val mimeByExt = java.util.concurrent.ConcurrentHashMap<String, String>()
+
     private fun localEntry(item:Recovery.Item):Entry {
         val file=item.file
-        val ext=file.extension.lowercase(Locale.ROOT)
-        val mime=android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
-        return Entry(item.path,Uri.fromFile(file),file.name,item.path,mime,item.bytes,item.modified)
+        val path=item.path
+        val slash=path.lastIndexOf('/')
+        val dot=path.lastIndexOf('.')
+        val ext=if(dot > slash + 1 && dot < path.length - 1) path.substring(dot + 1).lowercase(Locale.ROOT) else ""
+        val mime=if(ext.isEmpty()) "application/octet-stream" else mimeByExt.getOrPut(ext) {
+            android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+        }
+        return Entry(path,Uri.fromFile(file),file.name,path,mime,item.bytes,item.modified)
     }
     data class ScanBatch(val report:String,val hasMore:Boolean)
 
@@ -357,32 +364,60 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
         }
         val started=System.nanoTime()
         val files=snapshot.items.sortedWith(compareByDescending<Recovery.Item> {
-            val ext=it.file.extension.lowercase(Locale.ROOT)
+            val path=it.path
+            val slash=path.lastIndexOf('/')
+            val dot=path.lastIndexOf('.')
+            val ext=if(dot > slash + 1 && dot < path.length - 1) path.substring(dot + 1).lowercase(Locale.ROOT) else ""
             ext in setOf("pdf","docx","txt","md","kt","java","py","js","ts","json","xml","csv","jpg","jpeg","png","webp")
         }.thenByDescending { it.bytes }).map(::localEntry)
         val batch=scanEntries(sharedRoot(snapshot),files,false,progress,{sharedPermission()},started,System.nanoTime()-started,budget,true,false,onEmbedding)
         return batch.copy(report=batch.report+"\n"+model)
     }
+    private data class StoredMeta(val size:Long, val modified:Long, val path:String, val mime:String, val model:String, val state:String)
+
     private fun scanEntries(root:String,files:List<Entry>,force:Boolean,progress:(String)->Unit,access:()->Unit,
         started:Long,discoveryNs:Long,budget:Int,shared:Boolean,reconcile:Boolean,onEmbedding:()->Unit={}):ScanBatch {
         val db=writableDatabase
         var extractNs=0L; var embeddingNs=0L; var embeddingFailures=0
-        val existing=mutableSetOf<String>()
+        val existing: HashSet<String>? = if (reconcile) HashSet(files.size) else null
+        val preloadedMeta: HashMap<String, StoredMeta>? = if (!force && files.size > 32) {
+            val map = HashMap<String, StoredMeta>(minOf(files.size, 16_384))
+            db.rawQuery("SELECT id,size,modified,path,mime,model,state FROM files WHERE root=?", arrayOf(root)).use { c ->
+                while (c.moveToNext()) {
+                    map[c.getString(0)] = StoredMeta(c.getLong(1), c.getLong(2), c.getString(3), c.getString(4), c.getString(5), c.getString(6))
+                }
+            }
+            map
+        } else null
         var reused=0; var processed=0
         var limited=false
         var reportedEmbedding=false
         for ((i,entry) in files.withIndex()) {
-            checkActive(); if(shared) access(); existing.add(entry.id)
-            val unchanged = !force && entry.modified>0 && entry.size>=0 && db.rawQuery(
-                "SELECT 1 FROM files WHERE root=? AND id=? AND size=? AND modified=? AND path=? AND mime=? AND model=? AND "+(if(shared) "1=1" else "state NOT IN ('error','partial','embedding_error')"),
-                arrayOf(root,entry.id,entry.size.toString(),entry.modified.toString(),entry.path,entry.mime,identity)).use { it.moveToFirst() }
+            if ((i and 63) == 0) {
+                checkActive()
+                if (shared) access()
+            } else {
+                checkActive()
+            }
+            existing?.add(entry.id)
+            val unchanged = !force && entry.modified>0 && entry.size>=0 && if (preloadedMeta != null) {
+                val m = preloadedMeta[entry.id]
+                m != null && m.size == entry.size && m.modified == entry.modified &&
+                    m.path == entry.path && m.mime == entry.mime && m.model == identity &&
+                    (shared || m.state !in setOf("error","partial","embedding_error"))
+            } else {
+                db.rawQuery(
+                    "SELECT 1 FROM files WHERE root=? AND id=? AND size=? AND modified=? AND path=? AND mime=? AND model=? AND "+(if(shared) "1=1" else "state NOT IN ('error','partial','embedding_error')"),
+                    arrayOf(root,entry.id,entry.size.toString(),entry.modified.toString(),entry.path,entry.mime,identity)).use { it.moveToFirst() }
+            }
             if(unchanged) {
                 reused++
-                if (shared && (i == 0 || (i + 1) % 250 == 0)) progress("Checking file ${i+1} of ${files.size} · already indexed")
+                if (shared && (i == 0 || (i + 1) % 500 == 0)) progress("Checking file ${i+1} of ${files.size} · already indexed")
                 continue
             }
             if(processed>=budget) { limited=true; break }
             if(shared) {
+                access()
                 val f=File(entry.uri.path ?: error("Missing local path"))
                 if(!f.isFile || f.length()!=entry.size || f.lastModified()!=entry.modified) continue
             }
@@ -438,7 +473,7 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
         }
         checkActive(); access()
         val obsolete=mutableListOf<String>()
-        if(reconcile && !limited) db.rawQuery("SELECT id FROM files WHERE root=?",arrayOf(root)).use { while(it.moveToNext()) if(it.getString(0) !in existing) obsolete.add(it.getString(0)) }
+        if(reconcile && !limited && existing != null) db.rawQuery("SELECT id FROM files WHERE root=?",arrayOf(root)).use { while(it.moveToNext()) if(it.getString(0) !in existing) obsolete.add(it.getString(0)) }
         db.beginTransactionNonExclusive()
         try {
             obsolete.forEach { db.delete("files","root=? AND id=?",arrayOf(root,it)) }

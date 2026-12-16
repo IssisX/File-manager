@@ -246,9 +246,72 @@ object GoalPlanner {
         if (Thread.currentThread().isInterrupted) throw InterruptedException("Cancelled")
     }
 
-    private fun subjectTokens(text: String): List<String> =
-        WORD_TOKEN_REGEX.findAll(CAMEL_SPLIT_REGEX.replace(text, "$1 $2").lowercase(Locale.ROOT))
-            .map { it.value }.toList()
+    internal fun subjectTokens(text: String): List<String> {
+        val len = text.length
+        if (len == 0) return emptyList()
+        for (i in 0 until len) {
+            if (text[i].code >= 128) {
+                return WORD_TOKEN_REGEX.findAll(CAMEL_SPLIT_REGEX.replace(text, "$1 $2").lowercase(Locale.ROOT))
+                    .map { it.value }.toList()
+            }
+        }
+        val out = ArrayList<String>(8)
+        val sb = StringBuilder(24)
+        var prevChar = '\u0000'
+
+        fun flush() {
+            if (sb.isNotEmpty()) {
+                out.add(sb.toString())
+                sb.setLength(0)
+            }
+        }
+
+        for (i in 0 until len) {
+            val ch = text[i]
+            if (ch in 'a'..'z' || ch in '0'..'9') {
+                sb.append(ch)
+            } else if (ch in 'A'..'Z') {
+                if (sb.isNotEmpty() && (prevChar in 'a'..'z' || prevChar in '0'..'9')) {
+                    flush()
+                }
+                sb.append((ch.code + 32).toChar())
+            } else {
+                flush()
+            }
+            prevChar = ch
+        }
+        flush()
+        return out
+    }
+
+    private fun fastExtensionLower(path: String): String {
+        val slash = path.lastIndexOf('/')
+        val dot = path.lastIndexOf('.')
+        if (dot <= slash + 1 || dot >= path.length - 1) return ""
+        return path.substring(dot + 1).lowercase(Locale.ROOT)
+    }
+
+    private fun containsTokenSequence(words: List<String>, target: List<String>, joinedTarget: String): Boolean {
+        val tSize = target.size
+        if (tSize == 0 || words.isEmpty()) return false
+        if (words.size >= tSize) {
+            val maxStart = words.size - tSize
+            for (start in 0..maxStart) {
+                var allMatch = true
+                for (j in 0 until tSize) {
+                    if (words[start + j] != target[j]) {
+                        allMatch = false
+                        break
+                    }
+                }
+                if (allMatch) return true
+            }
+        }
+        for (w in words) {
+            if (w == joinedTarget) return true
+        }
+        return false
+    }
 
     private fun normalizedTerm(term: String): String = when {
         term == "taxes" -> "tax"
@@ -264,21 +327,28 @@ object GoalPlanner {
     internal fun matchesNamedSubject(intent: GoalIntent, vararg evidence: String): Boolean {
         val targets = intent.namedSubjects.map { subjectTokens(it) }.filter { it.isNotEmpty() }
         if (targets.isEmpty()) return false
+        val joinedTargets = targets.map { it.joinToString("") }
         return evidence.any { field ->
             if (field.isEmpty()) return@any false
             val words = subjectTokens(field)
             if (words.isEmpty()) return@any false
-            targets.any { target ->
-                words.windowed(target.size).any { it == target } ||
-                    words.any { it == target.joinToString("") }
+            for (idx in targets.indices) {
+                if (containsTokenSequence(words, targets[idx], joinedTargets[idx])) return@any true
             }
+            false
         }
     }
 
     private fun matchesSubject(intent: GoalIntent, vararg evidence: String): Boolean {
         if (intent.namedSubjects.isNotEmpty()) return matchesNamedSubject(intent, *evidence)
         if (intent.keywords.isEmpty()) return false
-        val words = evidence.flatMap(::subjectTokens).map(::normalizedTerm).toSet()
+        val words = HashSet<String>(16)
+        for (field in evidence) {
+            if (field.isEmpty()) continue
+            for (tok in subjectTokens(field)) {
+                words.add(normalizedTerm(tok))
+            }
+        }
         return if (intent.categoryAlternatives) intent.keywords.any { normalizedTerm(it) in words }
             else intent.keywords.all { normalizedTerm(it) in words }
     }
@@ -290,26 +360,37 @@ object GoalPlanner {
      */
     internal fun permitsScope(intent: GoalIntent, item: Recovery.Item, vararg excerpts: String): Boolean {
         val path = item.path
-        val fields = listOf(path) + excerpts
+        var cachedPathTokens: List<String>? = null
+        fun pathTokens(): List<String> = cachedPathTokens ?: subjectTokens(path).also { cachedPathTokens = it }
+
         for (clause in intent.exclusions) {
             val terms = subjectTokens(clause).filterNot {
                 it in setOf("the", "my", "any", "all", "folder", "folders", "directory", "directories", "file", "files", "project", "projects", "and", "or")
             }
             if (terms.isEmpty()) return false
             if (terms.any { normalizedTerm(it) == "backup" || normalizedTerm(it) == "archive" }) {
-                if (item.file.extension.lowercase(Locale.ROOT) in ARCHIVE_EXTS ||
-                    subjectTokens(path).any { normalizedTerm(it) in setOf("backup", "archive") }) return false
+                if (fastExtensionLower(path) in ARCHIVE_EXTS ||
+                    pathTokens().any {
+                        val n = normalizedTerm(it)
+                        n == "backup" || n == "archive"
+                    }) return false
             }
             val normalized = terms.map(::normalizedTerm)
-            if (fields.any { field ->
-                val words = subjectTokens(field).map(::normalizedTerm)
-                words.windowed(normalized.size).any { it == normalized } ||
-                    words.any { it == normalized.joinToString("") }
-            }) return false
+            val joinedNorm = normalized.joinToString("")
+            val pathNorm = pathTokens().map(::normalizedTerm)
+            if (containsTokenSequence(pathNorm, normalized, joinedNorm)) return false
+            for (ex in excerpts) {
+                if (ex.isEmpty()) continue
+                val exNorm = subjectTokens(ex).map(::normalizedTerm)
+                if (containsTokenSequence(exNorm, normalized, joinedNorm)) return false
+            }
         }
         if (!intent.restrictedScope) return true
         return when {
-            intent.namedSubjects.isNotEmpty() || intent.keywords.isNotEmpty() -> matchesSubject(intent, *fields.toTypedArray())
+            intent.namedSubjects.isNotEmpty() || intent.keywords.isNotEmpty() -> {
+                if (excerpts.isEmpty()) matchesSubject(intent, path)
+                else matchesSubject(intent, path, *excerpts)
+            }
             intent.typeFilters.isNotEmpty() -> matchesTypeFilter(item, intent.typeFilters)
             else -> !intent.exclusiveScope && (intent.broadRecovery || intent.duplicateOnly)
         }

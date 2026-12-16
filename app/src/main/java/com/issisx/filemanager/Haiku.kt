@@ -29,31 +29,31 @@ object Haiku {
             id = "claude-haiku-5-5",
             displayName = "Claude Haiku 5.5",
             shortName = "Haiku",
-            tierLabel = "Economical (Default)",
+            tierLabel = "Paid API · Lowest rate",
             inputUsdPerMTok = 0.10,
             outputUsdPerMTok = 0.50,
-            relativeCostLabel = "1× · Lowest cost",
-            costGuidance = "Fastest and lowest cost (~$0.10/M in · $0.50/M out). Best for most folders and large batches."
+            relativeCostLabel = "1× · Paid API",
+            costGuidance = "Paid Anthropic API (billed per token, not $0) — ~$0.10/M in · $0.50/M out. Lowest paid Claude rate."
         ),
         SONNET(
             id = "claude-sonnet-5-5",
             displayName = "Claude Sonnet 5.5",
             shortName = "Sonnet",
-            tierLabel = "Balanced",
+            tierLabel = "Paid API · Balanced",
             inputUsdPerMTok = 2.00,
             outputUsdPerMTok = 10.00,
             relativeCostLabel = "~20× Haiku",
-            costGuidance = "Stronger cross-folder document reasoning (~20× Haiku: ~$2/M in · $10/M out)."
+            costGuidance = "Paid Anthropic API (~20× Haiku: ~$2/M in · $10/M out). Stronger cross-folder reasoning."
         ),
         OPUS(
             id = "claude-opus-5-5",
             displayName = "Claude Opus 5.5",
             shortName = "Opus",
-            tierLabel = "Deep reasoning",
+            tierLabel = "Paid API · Deep reasoning",
             inputUsdPerMTok = 4.00,
             outputUsdPerMTok = 20.00,
             relativeCostLabel = "~40× Haiku",
-            costGuidance = "Most capable for complex archives, highest cost (~40× Haiku: ~$4/M in · $20/M out)."
+            costGuidance = "Paid Anthropic API (~40× Haiku: ~$4/M in · $20/M out). Highest cost for complex archives."
         );
 
         companion object {

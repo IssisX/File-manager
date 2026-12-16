@@ -18,7 +18,7 @@ object SettingsUi {
         isBusy: () -> Boolean,
         onStatus: (String) -> Unit,
         onOpenIndex: () -> Unit,
-        onIndexBatch: () -> Unit,
+        onIndexBatch: () -> Unit = {},
         onKeyChanged: () -> Unit
     ) {
         val outer = UiKit.vertical(activity).apply {
@@ -69,43 +69,34 @@ object SettingsUi {
         driveCard.addView(mirrorBox)
         driveCard.addView(moveBox)
 
-        // 2. Search inside files
+        // 2. Search inside files — single unified destination (no competing secondary indexing buttons)
         val dialogRef = arrayOfNulls<AlertDialog>(1)
         val idxCard = addCard()
         idxCard.addView(UiKit.label(activity, "Search inside files", 15f, UiKit.INK, bold = true))
         idxCard.addView(
             UiKit.label(
                 activity,
-                "Index PDFs, documents, code, and text in images on this device for faster search.",
+                "Manage the single on-device content index for PDFs, Office docs, text, code, and images.",
                 12f,
                 UiKit.MUTED
             ).apply { setPadding(0, UiKit.dp(activity, 3), 0, UiKit.dp(activity, 10)) }
         )
-        val idxBtns = UiKit.horizontal(activity)
-        idxBtns.addView(
+        idxCard.addView(
             UiKit.button(activity, "Open search index", primary = true) {
                 dialogRef[0]?.dismiss()
                 onOpenIndex()
             },
-            LinearLayout.LayoutParams(0, UiKit.dp(activity, 48), 1f)
+            LinearLayout.LayoutParams(-1, UiKit.dp(activity, 48))
         )
-        idxBtns.addView(
-            UiKit.button(activity, "Index next 250", primary = false) {
-                dialogRef[0]?.dismiss()
-                onIndexBatch()
-            },
-            LinearLayout.LayoutParams(0, UiKit.dp(activity, 48), 1f).apply { marginStart = UiKit.dp(activity, 8) }
-        )
-        idxCard.addView(idxBtns)
 
-        // 3. Optional AI organization & goal planning
+        // 3. Optional paid Claude AI organization & goal planning
         val aiCard = addCard()
-        aiCard.addView(UiKit.label(activity, "AI goal planner & grouping (optional)", 15f, UiKit.INK, bold = true))
+        aiCard.addView(UiKit.label(activity, "Claude AI (optional · paid API)", 15f, UiKit.INK, bold = true))
         aiCard.addView(
             UiKit.label(
                 activity,
-                if (keys.configured()) "Anthropic API key saved securely on this device. Local analysis runs first at $0."
-                else "Local planning works at $0 without a key. Add an Anthropic API key for optional Claude refinement.",
+                if (keys.configured()) "Anthropic API key saved on this device. Haiku, Sonnet, and Opus are paid per-token API requests; on-device local plans cost $0."
+                else "On-device discovery costs $0 without an API key. Add an Anthropic API key only if you want paid Claude (Haiku, Sonnet, or Opus) refinement.",
                 12f,
                 UiKit.MUTED
             ).apply { setPadding(0, UiKit.dp(activity, 3), 0, UiKit.dp(activity, 10)) }
