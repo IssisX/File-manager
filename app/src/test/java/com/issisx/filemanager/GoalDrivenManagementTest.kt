@@ -21,7 +21,7 @@ import java.util.UUID
 
 /**
  * End-to-end regression tests for goal-driven file management:
- * - Saved Claude tier (cheapest by default) persists, and the confirm-before-send line shows Claude and the cost
+ * - Saved Claude tier (cheapest by default) persists, and the confirm-before-send line names Haiku, Sonnet, or Opus, the dollar rate, and the estimate
  * - Local-first cross-directory discovery & duplicate detection at $0
  * - Reusable file intelligence persistence & automatic invalidation on file mutation
  * - Multi-batch Claude analysis & cross-batch consolidation + strict safety validation
@@ -102,9 +102,9 @@ class GoalDrivenManagementTest {
         val highest = Haiku.estimateCost(Haiku.ClaudeModel.OPUS, 12_000, 1_000)
         assertTrue("The default tier must cost less than the middle tier", lowest.estimatedUsd < middle.estimatedUsd)
         assertTrue("The middle tier must cost less than the highest tier", middle.estimatedUsd < highest.estimatedUsd)
-        assertPaidCostLine(lowest, "1×")
-        assertPaidCostLine(middle, "20×")
-        assertPaidCostLine(highest, "40×")
+        assertPaidCostLine(lowest, "1×", "$0.10/M in · $0.50/M out")
+        assertPaidCostLine(middle, "20×", "$2.00/M in · $10.00/M out")
+        assertPaidCostLine(highest, "40×", "$4.00/M in · $20.00/M out")
 
         val persisted = ApiKeyStore(context).selectedModel()
         val req = Haiku.prepareGoalPlan(
@@ -117,17 +117,20 @@ class GoalDrivenManagementTest {
     }
 
     /** Cost text shown in the confirm dialog before a paid Claude request is sent. */
-    private fun assertPaidCostLine(estimate: Haiku.CostEstimate, multiplier: String) {
+    private fun assertPaidCostLine(estimate: Haiku.CostEstimate, multiplier: String, rate: String) {
         val line = estimate.summaryLine()
-        assertTrue("Paid confirmation must say Claude: $line", line.contains("Claude"))
+        val name = estimate.model.shortName
+        assertTrue("Paid confirmation must name $name before send: $line", line.contains(name))
         assertTrue("Paid confirmation must show $multiplier before send: $line", line.contains("($multiplier)"))
+        assertTrue("Paid confirmation must show the dollar rate $rate before send: $line", line.contains(rate))
         assertTrue(
             "Paid confirmation must show ${estimate.formattedUsd()} before send: $line",
             line.contains(estimate.formattedUsd())
         )
         assertTrue("Paid confirmation must show a real charge: $line", estimate.estimatedUsd > 0.0)
-        for (name in listOf("Haiku", "Sonnet", "Opus")) {
-            assertFalse("Paid confirmation must not name a model ($name): $line", line.contains(name, ignoreCase = true))
+        for (other in listOf("Haiku", "Sonnet", "Opus")) {
+            if (other == name) continue
+            assertFalse("Paid confirmation for $name must not name $other: $line", line.contains(other))
         }
     }
 

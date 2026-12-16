@@ -17,6 +17,7 @@ object Haiku {
 
     enum class ClaudeModel(
         val id: String,
+        val shortName: String,
         val inputUsdPerMTok: Double,
         val outputUsdPerMTok: Double,
         val relativeCostLabel: String,
@@ -24,25 +25,39 @@ object Haiku {
     ) {
         HAIKU(
             id = "claude-haiku-5-5",
+            shortName = "Haiku",
             inputUsdPerMTok = 0.10,
             outputUsdPerMTok = 0.50,
             relativeCostLabel = "1×",
-            costGuidance = "Paid Anthropic API (billed per token, not $0). Lowest Claude rate."
+            costGuidance = "Paid Anthropic API (billed per token, not $0). Lowest Claude rate. $0.10/M in · $0.50/M out."
         ),
         SONNET(
             id = "claude-sonnet-5-5",
+            shortName = "Sonnet",
             inputUsdPerMTok = 2.00,
             outputUsdPerMTok = 10.00,
             relativeCostLabel = "20×",
-            costGuidance = "Paid Anthropic API, about 20× the lowest Claude rate."
+            costGuidance = "Paid Anthropic API, about 20× the lowest Claude rate. $2.00/M in · $10.00/M out."
         ),
         OPUS(
             id = "claude-opus-5-5",
+            shortName = "Opus",
             inputUsdPerMTok = 4.00,
             outputUsdPerMTok = 20.00,
             relativeCostLabel = "40×",
-            costGuidance = "Paid Anthropic API, about 40× the lowest Claude rate."
+            costGuidance = "Paid Anthropic API, about 40× the lowest Claude rate. $4.00/M in · $20.00/M out."
         );
+
+        fun inputPriceLabel(): String = String.format(Locale.US, "$%.2f", inputUsdPerMTok)
+
+        fun rateLabel(): String = String.format(
+            Locale.US,
+            "$%.2f/M in · $%.2f/M out",
+            inputUsdPerMTok,
+            outputUsdPerMTok
+        )
+
+        fun pickerLabel(): String = "$shortName · ${inputPriceLabel()}"
 
         companion object {
             fun fromId(raw: String?): ClaudeModel =
@@ -63,7 +78,7 @@ object Haiku {
         }
 
         fun summaryLine(): String =
-            "Claude (${model.relativeCostLabel}) · est. ${formattedUsd()} (~$estimatedInputTokens in / ~$estimatedOutputTokens out tokens)"
+            "${model.shortName} (${model.relativeCostLabel}) · ${model.rateLabel()} · est. ${formattedUsd()} (~$estimatedInputTokens in / ~$estimatedOutputTokens out tokens)"
     }
 
     interface Transport {

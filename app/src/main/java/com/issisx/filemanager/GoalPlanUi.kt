@@ -728,11 +728,7 @@ object GoalPlanUi {
         }
 
         Haiku.ClaudeModel.entries.forEachIndexed { idx, model ->
-            val label = when (model) {
-                Haiku.ClaudeModel.HAIKU -> "Claude · 1×"
-                Haiku.ClaudeModel.SONNET -> "Claude · 20×"
-                Haiku.ClaudeModel.OPUS -> "Claude · 40×"
-            }
+            val label = model.pickerLabel()
             val chip = UiKit.chip(activity, label, selected = model == selectedModel) {
                 if (!disabled) {
                     refreshChips(model)
