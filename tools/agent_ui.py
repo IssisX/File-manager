@@ -292,7 +292,7 @@ def scale(device, out):
         report["files_text"] = texts()[:40]
         step("files-download", "MU3D-Package.zip", 60, before=lambda: device.tap("Download", scroll=True))
         device.tap("Storage")
-        step("largest", "Upload listed", 90, before=lambda: device.tap("Largest files", scroll=True))
+        step("largest", "Sort: Largest ▾", 90, before=lambda: device.tap("Largest files", scroll=True))
         report["largest_text"] = texts()[:60]
         device.tap("Storage")
         device.tap("Goal planner", scroll=True)
@@ -367,8 +367,8 @@ def suite(device, out, profile, screen="all"):
                 if "files" in selected:
                     device.capture(out / (size + "-files-selected"))
                 if "files-grid" in selected:
-                    device.tap("Grid")
-                    device.wait("List")
+                    device.tap("View: List")
+                    device.wait("View: Grid")
                     device.wait_checked("Select folder Archives", "Select folder Reports")
                     device.capture(out / (size + "-grid-selected"))
                 if "files" in selected:
@@ -380,14 +380,14 @@ def suite(device, out, profile, screen="all"):
                     device.tap("Cancel")
                 device.tap("Clear selection")
                 if "files-grid" in selected:
-                    device.wait("List")
+                    device.wait("View: Grid")
                     capture("files-grid")
-                    device.tap("List")
-                    device.wait("Grid")
+                    device.tap("View: Grid")
+                    device.wait("View: List")
             if "largest" in selected:
                 device.tap("Storage")
                 device.tap("Largest files", scroll=True)
-                device.wait("Upload listed")
+                device.wait("Sort: Largest ▾")
                 capture("largest")
             if "goals" in selected:
                 device.tap("Storage")

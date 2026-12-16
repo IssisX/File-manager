@@ -216,7 +216,7 @@ class RecoveryActivityUiTest {
             collectViews(decor).filterIsInstance<Button>().first { it.text == "Files" }.performClick()
             val filesTexts = waitForText(activity, decor, 720, 1600) { it.contains("Documents") && it.contains("Sort: Name A–Z ▾") }
             assertTrue("Sort button names the current order: $filesTexts", filesTexts.contains("Sort: Name A–Z ▾"))
-            assertTrue("Grid toggle visible: $filesTexts", filesTexts.contains("Grid"))
+            assertTrue("Grid toggle visible: $filesTexts", filesTexts.contains("View: List"))
 
             // Tap into Documents folder to inspect file rows & selection bar.
             val docsLabel = collectViews(decor).filterIsInstance<TextView>().first { it.text == "Documents" }
@@ -249,9 +249,9 @@ class RecoveryActivityUiTest {
             assertTrue("Direct Drive Upload CTA visible in selection bar: $selTexts", selTexts.contains("Upload"))
 
             // Toggle Grid / List view cleanly without losing selection.
-            collectViews(decor).filterIsInstance<Button>().first { it.text == "Grid" }.performClick()
-            val gridTexts = waitForText(activity, decor, 720, 1600) { it.contains("List") }
-            assertTrue("View button toggled to List: $gridTexts", gridTexts.contains("List"))
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "View: List" }.performClick()
+            val gridTexts = waitForText(activity, decor, 720, 1600) { it.contains("View: Grid") }
+            assertTrue("View button toggled to List: $gridTexts", gridTexts.contains("View: Grid"))
             assertTrue("Selection preserved across Grid toggle: $gridTexts", gridTexts.any { it.startsWith("1 selected") })
         } finally {
             controller.pause().stop().destroy()
@@ -364,15 +364,15 @@ class RecoveryActivityUiTest {
             assertTrue("Ascending order confirmed", ascTexts.indexOf(names[0]) < ascTexts.indexOf(names[2]))
 
             // Switch to Grid, select sortcheck-small.bin, switch back to List -> selection & order retained.
-            collectViews(decor).filterIsInstance<Button>().first { it.text == "Grid" }.performClick()
-            waitForText(activity, decor, 720, 1600) { it.contains("List") && names.all { n -> it.contains(n) } }
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "View: List" }.performClick()
+            waitForText(activity, decor, 720, 1600) { it.contains("View: Grid") && names.all { n -> it.contains(n) } }
             val gridCheck = collectViews(decor).filterIsInstance<CheckBox>().first { it.contentDescription == "Select ${names[0]}" }
             gridCheck.isChecked = true
             waitForText(activity, decor, 720, 1600) { it.any { t -> t.startsWith("1 selected") } }
 
-            collectViews(decor).filterIsInstance<Button>().first { it.text == "List" }.performClick()
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "View: Grid" }.performClick()
             val restoredTexts = waitForText(activity, decor, 720, 1600) { texts ->
-                texts.contains("Grid") && texts.indexOf(names[0]) in 0 until texts.indexOf(names[2])
+                texts.contains("View: List") && texts.indexOf(names[0]) in 0 until texts.indexOf(names[2])
             }
             assertTrue("List order restored: $restoredTexts", restoredTexts.indexOf(names[0]) < restoredTexts.indexOf(names[2]))
             val restoredCheck = collectViews(decor).filterIsInstance<CheckBox>().first { it.contentDescription == "Select ${names[0]}" }
@@ -1557,7 +1557,7 @@ class RecoveryActivityUiTest {
             var lr: View? = largestRowLabel
             while (lr != null && !lr.isClickable) lr = lr.parent as? View
             lr!!.performClick()
-            waitForText(activity, decor, 720, 1600) { it.contains("Upload listed") }
+            waitForText(activity, decor, 720, 1600) { it.contains("Sort: Largest ▾") }
             val largestButtons = collectViews(decor).filterIsInstance<Button>().filter { it.visibility == View.VISIBLE && it.width > 0 }
             for (b in largestButtons) {
                 assertTrue("Button '${b.text}' height ${b.height}px < 96px (48dp)", b.height >= 96)
@@ -2249,7 +2249,7 @@ class RecoveryActivityUiTest {
             assertTrue("BetaPack nested file must exist inside ArchiveTarget", File(tempStorageRoot, "Download/ArchiveTarget/BetaPack/doc_b.txt").isFile)
 
             // 2. GRID MODE: switch to Grid, select GammaPack folder + loose_note.txt file (mixed batch), and DELETE.
-            collectViews(decor).filterIsInstance<Button>().first { it.text == "Grid" }.performClick()
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "View: List" }.performClick()
             waitForText(activity, decor, 720, 1600) { it.contains("GammaPack") && it.contains("loose_note.txt") }
             collectViews(decor).filterIsInstance<CheckBox>().first { it.contentDescription == "Select folder GammaPack" }.isChecked = true
             collectViews(decor).filterIsInstance<CheckBox>().first { it.contentDescription == "Select loose_note.txt" }.isChecked = true
@@ -2278,7 +2278,7 @@ class RecoveryActivityUiTest {
             assertFalse("Standalone loose_note.txt must be deleted", looseFile.exists())
 
             // 3. Switch back to List, enter ArchiveTarget, RENAME single selected folder AlphaPack -> AlphaRenamed.
-            collectViews(decor).filterIsInstance<Button>().first { it.text == "List" }.performClick()
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "View: Grid" }.performClick()
             waitForText(activity, decor, 720, 1600) { it.contains("ArchiveTarget") }
             tapRow("ArchiveTarget")
             waitForText(activity, decor, 720, 1600) { it.contains("AlphaPack") && it.contains("BetaPack") }
@@ -2425,15 +2425,15 @@ class RecoveryActivityUiTest {
 
             // 1. Open Files: Grid/List button must NOT be in the top header bar alongside Settings; it must sit in the file toolbar.
             collectViews(decor).filterIsInstance<Button>().first { it.text == "Files" }.performClick()
-            waitForText(activity, decor, 720, 1600) { it.contains("BulkMedia") && it.contains("Grid") }
+            waitForText(activity, decor, 720, 1600) { it.contains("BulkMedia") && it.contains("View: List") }
 
             val settingsBtn = collectViews(decor).filterIsInstance<Button>().first { it.text == "Settings" }
             val topHeaderBar = settingsBtn.parent as ViewGroup
             assertTrue(
                 "Top header bar must never contain Grid or List toggle",
-                collectViews(topHeaderBar).filterIsInstance<Button>().none { it.text == "Grid" || it.text == "List" }
+                collectViews(topHeaderBar).filterIsInstance<Button>().none { it.text == "View: List" || it.text == "View: Grid" }
             )
-            val gridBtn = collectViews(decor).filterIsInstance<Button>().first { it.visibility == View.VISIBLE && it.text == "Grid" }
+            val gridBtn = collectViews(decor).filterIsInstance<Button>().first { it.visibility == View.VISIBLE && it.text == "View: List" }
             assertTrue(
                 "Grid toggle must sit inside the file organization toolbar below the search bar (${screenTop(gridBtn)} > ${screenTop(settingsBtn) + 80})",
                 screenTop(gridBtn) > screenTop(settingsBtn) + 80
@@ -2446,7 +2446,7 @@ class RecoveryActivityUiTest {
             bulkRow!!.performClick()
             waitForText(activity, decor, 720, 1600) { texts -> texts.any { it.startsWith("vacation_4k_") } }
 
-            collectViews(decor).filterIsInstance<Button>().first { it.visibility == View.VISIBLE && it.text == "Grid" }.performClick()
+            collectViews(decor).filterIsInstance<Button>().first { it.visibility == View.VISIBLE && it.text == "View: List" }.performClick()
             Shadows.shadowOf(activity.mainLooper).idle()
             measureAndLayout(decor, 720, 1600)
 
@@ -2476,11 +2476,11 @@ class RecoveryActivityUiTest {
             while (lr != null && !lr.isClickable) lr = lr.parent as? View
             lr!!.performClick()
 
-            waitForText(activity, decor, 720, 1600) { texts -> texts.any { it.startsWith("Load more") } }
+            waitForText(activity, decor, 720, 1600) { texts -> texts.any { it.startsWith("Show more") } }
             val largestHeadingCount = visibleTexts(decor).count { it == "Largest files" }
             assertEquals("Only the single top app bar title should say 'Largest files' (no duplicate sub-heading)", 1, largestHeadingCount)
 
-            val loadMoreBtn = collectViews(decor).filterIsInstance<Button>().first { it.visibility == View.VISIBLE && it.text.toString().startsWith("Load more") }
+            val loadMoreBtn = collectViews(decor).filterIsInstance<Button>().first { it.visibility == View.VISIBLE && it.text.toString().startsWith("Show more") }
             val activeFileContainer = if (fileGrid.visibility == View.VISIBLE) fileGrid else collectViews(decor).filterIsInstance<ListView>().first()
             assertTrue(
                 "Load more footer (${screenTop(loadMoreBtn)}) must sit BELOW the visible file container (${screenTop(activeFileContainer)})",
@@ -2769,7 +2769,7 @@ class RecoveryActivityUiTest {
             rowView!!.performClick()
 
             waitForText(activity, decor, 720, 1600) { texts ->
-                texts.any { it.startsWith("Load more (160 of ") }
+                texts.any { it.startsWith("Show more · 160 of ") }
             }
 
             // Switch to sparse Audio filter (1 matching item on screen) WITHOUT scrolling in List mode.
@@ -2787,11 +2787,11 @@ class RecoveryActivityUiTest {
             val listTexts = visibleTexts(decor)
             assertTrue(
                 "Sparse Audio filter in List mode must NOT auto-fetch more pages on layout: $listTexts",
-                listTexts.any { it.startsWith("Load more (160 of ") }
+                listTexts.any { it.startsWith("Show more · 160 of ") }
             )
 
             // Switch to Grid mode (still 1 matching tile, NO scrolling) -> must STILL stay at 160 loaded.
-            collectViews(decor).filterIsInstance<Button>().first { it.text == "Grid" }.performClick()
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "View: List" }.performClick()
             repeat(3) {
                 measureAndLayout(decor, 720, 1600)
                 Thread.sleep(60)
@@ -2802,19 +2802,19 @@ class RecoveryActivityUiTest {
             val gridTexts = visibleTexts(decor)
             assertTrue(
                 "Sparse Audio filter in Grid mode must NOT auto-fetch more pages on layout: $gridTexts",
-                gridTexts.any { it.startsWith("Load more (160 of ") }
+                gridTexts.any { it.startsWith("Show more · 160 of ") }
             )
 
             // Explicit tap on Load more button still fetches the next page.
             collectViews(decor).filterIsInstance<Button>()
-                .first { it.visibility == View.VISIBLE && it.text.toString().startsWith("Load more (160 of ") }
+                .first { it.visibility == View.VISIBLE && it.text.toString().startsWith("Show more · 160 of ") }
                 .performClick()
             val afterLoadMore = waitForText(activity, decor, 720, 1600) { texts ->
-                texts.none { it.startsWith("Load more (") }
+                texts.none { it.startsWith("Show more · ") }
             }
             assertTrue(
                 "Explicit Load more tap must load the remaining files: $afterLoadMore",
-                afterLoadMore.none { it.startsWith("Load more (") }
+                afterLoadMore.none { it.startsWith("Show more · ") }
             )
         } finally {
             controller.pause().stop().destroy()

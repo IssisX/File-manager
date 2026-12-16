@@ -198,6 +198,8 @@ class RecoveryActivity : Activity() {
 
     // Catalog, search, index & cleanup state
     private var largestCategory = StorageToolkit.MediaCategory.ALL
+    private var largestSort = Recovery.SortOrder.SIZE_DESC
+    private var largestSortOpen = false
     private var indexOverview: StorageToolkit.IndexOverview? = null
     private var showIndexIssues = false
     private var safTreeUri: Uri? = null
@@ -944,6 +946,7 @@ class RecoveryActivity : Activity() {
         censusGeneration++
         cancelSearch()
         browseJob?.cancel(true)
+        loadingPath = null
         censusJob?.cancel(true)
         activeDriveClient?.cancel()
         TaskLane.entries.forEach { cancelLane(it, updateUi = false) }
@@ -1083,19 +1086,21 @@ class RecoveryActivity : Activity() {
     }
 
     private fun loadDirectory(path: String) {
-        if (loadingPath == path) return
+        // A load dropped by stopAll() or a permission change must not block the next one.
+        if (loadingPath == path && browseJob?.isDone == false) return
         browseJob?.cancel(true)
         val generation = ++browseGeneration
         loadingPath = path
         browseJob = browseWorker.submit {
             val result = try {
                 Result.success(Recovery.list(storageRoot(), path))
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 Result.failure(e)
             }
+            // Folder sizes are extra; a slow or failed catalog query must not hold up the listing.
             val totals = try {
                 files.folderTotals(path, includeCompletedZero = true).associateBy { it.path }
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 emptyMap()
             }
             ui {
@@ -1520,8 +1525,8 @@ class RecoveryActivity : Activity() {
     }
 
     private fun viewModeButton(): Button =
-        UiKit.button(this, if (gridMode) "List" else "Grid", primary = false) { toggleFileView() }.apply {
-            contentDescription = if (gridMode) "Show list" else "Show icon grid"
+        UiKit.button(this, if (gridMode) "View: Grid" else "View: List", primary = false) { toggleFileView() }.apply {
+            contentDescription = if (gridMode) "View, currently grid. Switch to list" else "View, currently list. Switch to grid"
             setPadding(dp(8), 0, dp(8), 0)
             textSize = 12.5f
         }
@@ -2110,7 +2115,7 @@ class RecoveryActivity : Activity() {
     }
 
     private fun largestPage() {
-        val filtered = largestItems.filter { largestCategory.matches(it) }
+        val filtered = largestSort.sorted(largestItems.filter { largestCategory.matches(it) }) { it }
         val chipScroll = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
             clipToPadding = false
@@ -2130,29 +2135,37 @@ class RecoveryActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             background = UiKit.round(this@RecoveryActivity, UiKit.SURFACE, 5)
         }
-        actionBar.addView(viewModeButton(), LinearLayout.LayoutParams(0, dp(48), 0.75f))
+        val (sortButton, sortChoices) = sortControl(
+            area = "Largest",
+            current = largestSort,
+            options = Recovery.SortOrder.entries.filter { it != Recovery.SortOrder.RELEVANCE },
+            open = largestSortOpen,
+            onToggle = { largestSortOpen = it }
+        ) { order ->
+            largestSort = order
+            render(false)
+        }
+        actionBar.addView(sortButton, LinearLayout.LayoutParams(0, dp(48), 1.35f))
+        actionBar.addView(viewModeButton(), LinearLayout.LayoutParams(0, dp(48), 0.95f).apply { marginStart = dp(6) })
         actionBar.addView(
             UiKit.button(this, "Select ▾", primary = false) { selectListed() }.apply {
                 setPadding(dp(6), 0, dp(6), 0)
                 textSize = 12.5f
             },
-            LinearLayout.LayoutParams(0, dp(48), 0.92f).apply { marginStart = dp(6) }
-        )
-        actionBar.addView(
-            UiKit.button(this, "Upload listed", primary = false) {
-                val picks = if (selected.isNotEmpty()) selected.values.toList() else filtered
-                if (picks.isEmpty()) setStatus("No files in this filter") else startOffload(picks)
-            }.apply {
-                setPadding(dp(6), 0, dp(6), 0)
-                textSize = 12.5f
-            },
-            LinearLayout.LayoutParams(0, dp(48), 1.25f).apply { marginStart = dp(6) }
+            LinearLayout.LayoutParams(0, dp(48), 0.85f).apply { marginStart = dp(6) }
         )
         actionBar.addView(
             UiKit.button(this, "More ▾", primary = false) {
                 val d = UiKit.dialogBuilder(this)
                     .setTitle("Largest files actions")
-                    .setItems(arrayOf("Organize with Claude (paid)…")) { _, _ -> group() }
+                    .setItems(arrayOf("Upload these to Google Drive…", "Organize with Claude (paid)…")) { _, i ->
+                        if (i == 0) {
+                            val picks = if (selected.isNotEmpty()) selected.values.toList() else filtered
+                            if (picks.isEmpty()) setStatus("No files in this filter") else startOffload(picks)
+                        } else {
+                            group()
+                        }
+                    }
                     .create()
                 d.show()
                 UiKit.styleDialog(this, d)
@@ -2160,13 +2173,14 @@ class RecoveryActivity : Activity() {
                 setPadding(dp(6), 0, dp(6), 0)
                 textSize = 12.5f
             },
-            LinearLayout.LayoutParams(0, dp(48), 0.92f).apply { marginStart = dp(6) }
+            LinearLayout.LayoutParams(0, dp(48), 0.88f).apply { marginStart = dp(6) }
         )
         content.addView(actionBar, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) })
+        content.addView(sortChoices, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(2) })
 
         val s = catalogSummary
         val subtitle = when {
-            s != null -> "${UiKit.plural(filtered.size, "file")} · ${bytes(filtered.sumOf { it.bytes })} · ${WorkStatus.count(s.count.toLong())} scanned"
+            s != null -> "Biggest ${UiKit.plural(filtered.size, "file")} · ${bytes(filtered.sumOf { it.bytes })} · of ${WorkStatus.count(s.count.toLong())} on this phone"
             analyzing -> "Loading files…"
             else -> "No files scanned yet"
         }
@@ -2181,7 +2195,7 @@ class RecoveryActivity : Activity() {
         if ((s?.count ?: 0L) > largestItems.size) {
             val moreBtn = UiKit.button(
                 this,
-                if (loadingMoreCatalog) "Loading more files…" else "Load more (${largestItems.size} of ${s!!.count} loaded)",
+                if (loadingMoreCatalog) "Loading more files…" else "Show more · ${WorkStatus.count(largestItems.size.toLong())} of ${WorkStatus.count(s!!.count.toLong())} shown",
                 primary = false,
                 enabled = !loadingMoreCatalog
             ) {
@@ -5592,10 +5606,13 @@ class RecoveryActivity : Activity() {
                             setStatus(if (lane == TaskLane.INDEX) WorkStatus.PAUSED else "Stopped")
                         }
                     }
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
+                    // Errors (out of memory included) must end the task visibly, not silently.
+                    val msg = if (e is OutOfMemoryError) "Stopped: too many files to do this at once. Pick a smaller folder."
+                        else e.message ?: e.javaClass.simpleName
                     ui {
                         if (state.generation == taskGen) {
-                            setStatus(e.message ?: e.javaClass.simpleName)
+                            setStatus(msg)
                         }
                     }
                 } finally {

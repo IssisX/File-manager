@@ -123,7 +123,7 @@ def run(pkg, baseline, mode, width, height, fixture):
     wait(lambda t:order(t,NAMES),"ascending size order")
     capture(mode+"-smallest")
     if not baseline:
-        click("Grid")
+        click("View: List")
         grid=wait(lambda t:t if all(find(t,n) is not None for n in NAMES) else None,"grid fixture entries")
         positions=[coord(find(grid,n)) for n in NAMES]
         assert len({x for x,y in positions})>=2, "Grid must show multiple columns"
@@ -132,7 +132,7 @@ def run(pkg, baseline, mode, width, height, fixture):
         selection=wait(lambda t:next((n for n in t.iter("node") if n.get("content-desc")=="Select "+NAMES[0]),None),"grid checkbox")
         sh("input","tap",*map(str,coord(selection)))
         wait(lambda t:next((n for n in t.iter("node") if (n.get("text") or "").startswith("1 selected")),None),"selection count")
-        click("List")
+        click("View: Grid")
         wait(lambda t:order(t,NAMES),"list order restored")
         wait(lambda t:next((n for n in t.iter("node") if n.get("content-desc")=="Select "+NAMES[0] and n.get("checked")=="true"),None),"selection retained")
         capture(mode+"-list-restored")
