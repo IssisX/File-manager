@@ -52,5 +52,8 @@ class WorkStatusTest {
     @Test fun finishedWording() {
         assertEquals(WorkStatus.FINISHED, WorkStatus.finished(false))
         assertEquals("Making files searchable · continuing shortly", WorkStatus.finished(true))
+        assertEquals("Search is up to date · 1,234 files searchable", WorkStatus.finished(false, 1234))
+        assertEquals("Search is up to date · 1 file searchable", WorkStatus.finished(false, 1))
+        assertEquals("Search is up to date · no readable files found", WorkStatus.finished(false, 0))
     }
 }

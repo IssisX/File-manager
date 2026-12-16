@@ -2117,7 +2117,14 @@ class RecoveryActivity : Activity() {
             LinearLayout.LayoutParams(0, dp(48), 1.25f).apply { marginStart = dp(6) }
         )
         actionBar.addView(
-            UiKit.button(this, "Claude groups", primary = false) { group() }.apply {
+            UiKit.button(this, "More ▾", primary = false) {
+                val d = UiKit.dialogBuilder(this)
+                    .setTitle("Largest files actions")
+                    .setItems(arrayOf("Organize with Claude (paid)…")) { _, _ -> group() }
+                    .create()
+                d.show()
+                UiKit.styleDialog(this, d)
+            }.apply {
                 setPadding(dp(6), 0, dp(6), 0)
                 textSize = 12.5f
             },
@@ -2504,8 +2511,8 @@ class RecoveryActivity : Activity() {
                     this,
                     R.drawable.ic_ai_outline,
                     "Organize scattered files",
-                    "Organize with Claude groups your largest files for review (paid, you approve the cost first). " +
-                        "Free Goals plan does it on this phone at no cost."
+                    "Tap Organize with Claude to have Claude sort your largest files into groups to review. " +
+                        "It's paid, and you approve the cost first. Free Goals plan works on this phone at no cost."
                 )
             )
             return
@@ -2750,7 +2757,10 @@ class RecoveryActivity : Activity() {
                         if (autoRep.isNotBlank() && !autoRep.startsWith("Processed 0 · reused 0 · removed 0")) {
                             safIndexReport = autoRep
                         }
-                        setStatus(WorkStatus.finished(automaticIndexNeeded))
+                        // An empty file list means nothing was checked yet, so claim nothing.
+                        if (batch != null || automaticIndexNeeded) {
+                            setStatus(WorkStatus.finished(automaticIndexNeeded, ov.indexedFiles))
+                        }
                         if (page == "Index" || page == "Home") render(false)
                         scheduleAutomaticIndex()
                     }

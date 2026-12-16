@@ -89,6 +89,9 @@ object IndexUi {
         hero.addView(head)
 
         when {
+            overview != null && overview.indexedFiles == 0 -> {
+                // The status line above already says nothing is indexed; avoid repeating "0 files".
+            }
             overview != null -> {
                 hero.addView(
                     UiKit.label(
