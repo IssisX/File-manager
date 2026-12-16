@@ -109,6 +109,8 @@ class RecoveryActivity : Activity() {
     private var searching = false
     @Volatile private var analyzing = false
     @Volatile private var findingPaused = false
+    /** True until the paused scan has actually queued a catalog refresh. */
+    @Volatile private var findingRefreshPending = false
     internal var beforeCensusWorkForTest: (() -> Unit)? = null
     internal fun isFindingPausedForTest(): Boolean = findingPaused
     internal fun isAnalyzingForTest(): Boolean = analyzing
@@ -1130,8 +1132,9 @@ class RecoveryActivity : Activity() {
 
     private fun resumeFinding() {
         if (!findingPaused || analyzing) return
+        val refresh = findingRefreshPending
         findingPaused = false
-        scan(refresh = false)
+        scan(refresh = refresh)
     }
 
     private data class ActivityJob(
@@ -2949,6 +2952,7 @@ class RecoveryActivity : Activity() {
         if (analyzing) return
         cancelAutomaticIndex()
         findingPaused = false
+        findingRefreshPending = refresh
         analyzing = true
         val generation = ++censusGeneration
         analysisMessage = WorkStatus.finding(null).text
@@ -2988,7 +2992,10 @@ class RecoveryActivity : Activity() {
             try {
                 beforeCensusWorkForTest?.invoke()
                 publish(true)
-                if (refresh) files.requestRefresh()
+                if (refresh) {
+                    files.requestRefresh()
+                    findingRefreshPending = false
+                }
                 if (files.summary().pending > 0) {
                     files.populate({ _ ->
                         ui {
@@ -3005,6 +3012,7 @@ class RecoveryActivity : Activity() {
                     if (generation == censusGeneration && granted()) {
                         catalogSummary = final
                         analyzing = false
+                        findingRefreshPending = false
                         analysisMessage = ""
                         refreshWork()
                         if (page == "Home" || page == "Largest") render(false)

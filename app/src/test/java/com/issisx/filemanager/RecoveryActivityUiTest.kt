@@ -276,15 +276,25 @@ class RecoveryActivityUiTest {
         val gate = CountDownLatch(1)
         val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also {
             it.get().automaticIndexDownloadModelForTest = false
-            it.get().beforeCensusWorkForTest = { gate.await(8, TimeUnit.SECONDS) }
         }.start().resume()
         try {
             val activity = controller.get()
             val decor = activity.window.decorView
+            val finished = waitForText(activity, decor, 720, 1600) { it.contains("Refresh folder sizes") && it.contains("zebra_large.bin").not() && it.contains("Largest files") }
+            assertTrue("First scan should finish: $finished", finished.contains("Refresh folder sizes"))
+            clickRow(decor, "Largest files")
+            val beforeAdd = waitForText(activity, decor, 720, 1600) { it.contains("zebra_large.bin") }
+            assertFalse(beforeAdd.contains("arrived_after_pause.bin"))
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Storage" }.performClick()
+            waitForText(activity, decor, 720, 1600) { it.contains("Refresh folder sizes") }
+
+            File(tempStorageRoot, "Documents/arrived_after_pause.bin").writeBytes(ByteArray(64 * 1024))
+            activity.beforeCensusWorkForTest = { gate.await(8, TimeUnit.SECONDS) }
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Refresh folder sizes" }.performClick()
             val started = waitForText(activity, decor, 720, 1600) { texts ->
                 texts.any { it.startsWith("Finding your files") }
             }
-            assertTrue("Discovery should be running: $started", started.any { it.startsWith("Finding your files") })
+            assertTrue("Refresh should be running: $started", started.any { it.startsWith("Finding your files") })
             collectViews(decor).first { it.contentDescription?.toString() == "Activity" && it.isClickable }.performClick()
             Shadows.shadowOf(activity.mainLooper).idle()
             val running = ShadowAlertDialog.getLatestAlertDialog()!!
@@ -307,12 +317,24 @@ class RecoveryActivityUiTest {
             val pausedAt = pausedTexts.indexOf("Finding your files")
             assertEquals("Paused finding your files", pausedTexts[pausedAt + 1])
             assertTrue(pausedTexts.contains("Resume"))
+            paused.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+
+            clickRow(decor, "Largest files")
+            val stillOld = waitForText(activity, decor, 720, 1600) { it.contains("zebra_large.bin") }
+            assertFalse("Paused refresh must not see the new file yet: $stillOld", stillOld.contains("arrived_after_pause.bin"))
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Storage" }.performClick()
+            waitForText(activity, decor, 720, 1600) { it.contains("Largest files") }
 
             activity.beforeCensusWorkForTest = null
             gate.countDown()
-            collectViews(pausedRoot).filterIsInstance<Button>().first { it.text == "Resume" }.performClick()
+            collectViews(decor).first { it.contentDescription?.toString() == "Activity" && it.isClickable }.performClick()
             Shadows.shadowOf(activity.mainLooper).idle()
-            assertFalse(paused.isShowing)
+            val resumeDialog = ShadowAlertDialog.getLatestAlertDialog()!!
+            val resumeRoot = resumeDialog.window!!.decorView
+            measureAndLayout(resumeRoot, 700, 1200)
+            collectViews(resumeRoot).filterIsInstance<Button>().first { it.text == "Resume" }.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
             val deadline = System.currentTimeMillis() + 8_000L
             while (activity.isFindingPausedForTest() || activity.isAnalyzingForTest()) {
                 if (System.currentTimeMillis() > deadline) break
@@ -321,14 +343,9 @@ class RecoveryActivityUiTest {
             }
             assertFalse(activity.isFindingPausedForTest())
             assertFalse("Discovery did not finish after Resume", activity.isAnalyzingForTest())
-            collectViews(decor).first { it.contentDescription?.toString() == "Activity" && it.isClickable }.performClick()
-            Shadows.shadowOf(activity.mainLooper).idle()
-            val done = ShadowAlertDialog.getLatestAlertDialog()!!
-            val doneRoot = done.window!!.decorView
-            measureAndLayout(doneRoot, 700, 1200)
-            val doneTexts = visibleTexts(doneRoot)
-            val doneAt = doneTexts.indexOf("Finding your files")
-            assertEquals("Up to date", doneTexts[doneAt + 1])
+            clickRow(decor, "Largest files")
+            val found = waitForText(activity, decor, 720, 1600) { it.contains("arrived_after_pause.bin") }
+            assertTrue("Resume must refresh and find the new file: $found", found.contains("arrived_after_pause.bin"))
         } finally {
             gate.countDown()
             controller.get().beforeCensusWorkForTest = null
