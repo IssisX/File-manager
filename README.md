@@ -107,6 +107,22 @@ The suite seeds synthetic files, exercises real navigation, records the APK
 hash and commit, and captures evidence on failure. It restores display size
 and density to emulator defaults afterward.
 
+### Free local screenshots (no emulator)
+
+Cloud workspaces often have no KVM, so the emulator can't run. `tools/local_screens.sh`
+renders the real screens with Robolectric native graphics at the same cover and inner
+sizes and fixture as the suite above, in a few minutes, at no cost:
+
+```bash
+tools/local_screens.sh ui-evidence/local            # every screen, both sizes
+tools/local_screens.sh ui-evidence/local largest inner
+```
+
+PNGs land in the output folder with a `provenance.json` (commit and a hash of uncommitted
+app changes). Status-bar and system UI are not drawn. Indexing PDFs and photos hits a
+Robolectric-only gap, so the status strip may read "Paused making files searchable ·
+something went wrong" after the first file; phones don't do this.
+
 ### Iterate on UI changes
 
 Prefer a local emulator: keep it running, rebuild after edits, and compare

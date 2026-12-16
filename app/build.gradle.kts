@@ -27,6 +27,11 @@ android {
     kotlinOptions { jvmTarget = "17" }
     testOptions {
         unitTests.isIncludeAndroidResources = true
+        // Robolectric downloads its Android runtime from Maven Central, which rate-limits (HTTP 429)
+        // CI and cloud workspaces. Google's mirror of Maven Central serves the same files.
+        unitTests.all {
+            it.systemProperty("robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2")
+        }
     }
 }
 dependencies {
