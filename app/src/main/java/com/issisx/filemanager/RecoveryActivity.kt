@@ -211,6 +211,8 @@ class RecoveryActivity : Activity() {
     // Catalog, search, index & cleanup state
     private var largestCategory = StorageToolkit.MediaCategory.ALL
     private var indexOverview: StorageToolkit.IndexOverview? = null
+    /** Why "Making files searchable" stopped, in plain words; shown in Activity, never raw errors. */
+    private var indexPauseReason: String? = null
     private var showIndexIssues = false
     private var safTreeUri: Uri? = null
     private var safIndexReport = ""
@@ -1166,20 +1168,15 @@ class RecoveryActivity : Activity() {
         }
         val indexing = laneBusy(TaskLane.INDEX) || automaticIndexJob != null
         val indexPaused = !indexing && (automaticIndexPaused || statusMessage.startsWith(WorkStatus.PAUSED))
+        val searchable = indexOverview?.indexedFiles
         val indexDetail = when {
             indexing -> {
                 val raw = automaticIndexProgress.ifBlank { laneState(TaskLane.INDEX).message }
-                val line = WorkStatus.searchableOr(raw)
-                val percent = line.percent?.let { " · $it%" }.orEmpty()
-                line.headline + percent
+                WorkStatus.activityDetail(raw)
             }
-            indexPaused -> statusMessage.lineSequence().firstOrNull { it.isNotBlank() } ?: "Paused"
+            indexPaused -> "Paused" + (indexPauseReason?.let { " · $it" } ?: " · tap Resume to continue")
+            searchable != null && searchable > 0 -> "Up to date · ${WorkStatus.count(searchable.toLong())} files searchable"
             else -> "Up to date"
-        }
-        val smartDetail = when {
-            indexing -> "Running · on this phone, free"
-            indexPaused -> "Paused · on this phone, free"
-            else -> "Up to date · on this phone, free"
         }
         val indexLabel = when {
             indexing -> "Pause"
@@ -1188,13 +1185,12 @@ class RecoveryActivity : Activity() {
         }
         val indexAction: (() -> Unit)? = when {
             indexing -> { { pauseDeviceIndexing() } }
-            indexPaused -> { { indexBatch() } }
+            indexPaused -> { { indexPauseReason = null; indexBatch() } }
             else -> null
         }
         return listOf(
             ActivityJob("Finding your files", findingDetail, findingLabel, findingAction),
-            ActivityJob("Making files searchable", indexDetail, indexLabel, indexAction),
-            ActivityJob("Smart search, on this phone, free", smartDetail, indexLabel, indexAction)
+            ActivityJob("Making files searchable", indexDetail, indexLabel, indexAction)
         )
     }
 
@@ -1203,10 +1199,14 @@ class RecoveryActivity : Activity() {
         sheet.addView(UiKit.label(this, "This runs on its own. Nothing is needed from you.", UiKit.TEXT_BODY, UiKit.MUTED).apply {
             setPadding(0, 0, 0, dp(8))
         })
+        val footnote = UiKit.label(this, WorkStatus.ACTIVITY_FOOTNOTE, UiKit.TEXT_META, UiKit.MUTED).apply {
+            setPadding(0, dp(8), 0, 0)
+        }
         var dialog: AlertDialog? = null
         activityJobs().forEach { job ->
             sheet.addView(activityJobRow(job) { dialog?.dismiss() })
         }
+        sheet.addView(footnote)
         dialog = UiKit.dialogBuilder(this)
             .setTitle("Activity")
             .setView(ScrollView(this).apply { addView(sheet) })
@@ -1224,7 +1224,7 @@ class RecoveryActivity : Activity() {
         }
         val text = UiKit.vertical(this)
         text.addView(UiKit.label(this, job.title, UiKit.TEXT_BODY, UiKit.INK, bold = true))
-        text.addView(UiKit.label(this, job.detail, UiKit.TEXT_META, UiKit.MUTED).apply { maxLines = 2 })
+        text.addView(UiKit.label(this, job.detail, UiKit.TEXT_META, UiKit.MUTED).apply { maxLines = 3 })
         row.addView(text, LinearLayout.LayoutParams(0, -2, 1f))
         if (job.actionLabel != null && job.action != null) {
             row.addView(
@@ -1288,8 +1288,13 @@ class RecoveryActivity : Activity() {
     private fun knownFolderBytes(relPath: String): Long? =
         browseFolders[relPath]?.bytes ?: homeFolders.firstOrNull { it.path == relPath }?.bytes
 
+    /** Pages that list files you can select; elsewhere the bar would cover the page's own buttons. */
+    private fun selectionPage(): Boolean =
+        openedGroup != null || page in setOf("Files", "Search", "Largest", "Copies", "Cleanup", "Groups")
+
     private fun updateSelectionBar() {
-        val vis = if (!hasSelection()) View.GONE else View.VISIBLE
+        // The selection is kept when you leave; the bar comes back on the next file list.
+        val vis = if (!hasSelection() || !selectionPage()) View.GONE else View.VISIBLE
         selectionBar.visibility = vis
         selectionDivider.visibility = vis
         if (!hasSelection()) return
@@ -3110,8 +3115,7 @@ class RecoveryActivity : Activity() {
     /** Run only while the app is usable and idle; interactive index work preempts the index worker without blocking file actions or goal planning. */
     private fun scheduleAutomaticIndex() {
         if (!automaticIndexNeeded || automaticIndexPaused || automaticIndexJob != null ||
-            analyzing || anyLaneBusy() || !inForeground || !granted() || isFinishing || isDestroyed ||
-            DriveTransferService.isRunning()) return
+            analyzing || anyLaneBusy() || !inForeground || !granted() || isFinishing || isDestroyed) return
         val generation = ++automaticIndexGeneration
         val requestSeqAtStart = automaticIndexRequestSeq
         val prepareModel = !automaticIndexModelAttempted && automaticIndexDownloadModelForTest
@@ -3183,10 +3187,8 @@ class RecoveryActivity : Activity() {
                         automaticIndexNeeded = false
                         automaticIndexProgress = ""
                         // An Error's message is a stack-level detail (e.g. a missing native method); keep it out of the UI.
-                        setStatus(
-                            if (e is Exception) "${WorkStatus.PAUSED}: ${e.message ?: e.javaClass.simpleName}"
-                            else "${WorkStatus.PAUSED} · something went wrong"
-                        )
+                        indexPauseReason = WorkStatus.pauseReason(e)
+                        setStatus(WorkStatus.PAUSED)
                         if (page == "Index" || page == "Home") render(false)
                     }
                 }
@@ -4576,7 +4578,12 @@ class RecoveryActivity : Activity() {
                             pickDriveFolder(
                                 accountEmail = account.email,
                                 onPicked = { pickedToken, folderIds ->
-                                    val chosenId = folderIds.first()
+                                    // Never guess between several returned folders.
+                                    if (folderIds.size != 1) {
+                                        onFailed("Choose exactly one folder in Google's window.", "Picker returned ${folderIds.size} items")
+                                        return@pickDriveFolder
+                                    }
+                                    val chosenId = folderIds.single()
                                     browseWorker.submit {
                                         try {
                                             val verifyClient = driveClientFactoryForTest?.invoke(pickedToken)
@@ -4697,7 +4704,7 @@ class RecoveryActivity : Activity() {
         refreshLiveDriveBanner()
 
         if (next.running) {
-            if (automaticIndexJob != null) cancelAutomaticIndex()
+            // Uploads wait on the network and indexing reads on the CPU, so both keep going.
             if (page == "Drive") {
                 val cardHolder = liveDriveCard
                 if (cardHolder != null && prevRunning) {

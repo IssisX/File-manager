@@ -409,11 +409,11 @@ object GoalPlanUi {
             background = UiKit.round(activity, UiKit.RAISED, 10, UiKit.LINE)
             setPadding(UiKit.dp(activity, 10), UiKit.dp(activity, 8), UiKit.dp(activity, 10), UiKit.dp(activity, 8))
         }
-        covBox.addView(UiKit.label(activity, "Coverage", 11.5f, UiKit.MUTED))
+        covBox.addView(UiKit.label(activity, "Files checked", 11.5f, UiKit.MUTED))
         covBox.addView(
             UiKit.label(
                 activity,
-                "${plan.analyzedFiles} of ${plan.totalCatalogFiles} files",
+                "${WorkStatus.count(plan.analyzedFiles.toLong())} of ${WorkStatus.count(plan.totalCatalogFiles.toLong())}",
                 15f,
                 UiKit.INK,
                 bold = true
@@ -422,7 +422,7 @@ object GoalPlanUi {
         covBox.addView(
             UiKit.label(
                 activity,
-                "${UiKit.plural(plan.distinctDirectories, "folder")} · ${plan.reusedIntelFiles} cached",
+                "${UiKit.plural(plan.distinctDirectories, "folder")} · ${WorkStatus.count(plan.reusedIntelFiles.toLong())} read inside",
                 11f,
                 UiKit.MUTED
             )
@@ -434,7 +434,7 @@ object GoalPlanUi {
         val detailsText = buildString {
             append(plan.coverageSummary).append("\n")
             append("Text content available: ").append(UiKit.plural(plan.indexedFiles, "file")).append('\n')
-            append("Reused cached intelligence: ").append(UiKit.plural(plan.reusedIntelFiles, "file")).append('\n')
+            append("Read inside earlier: ").append(UiKit.plural(plan.reusedIntelFiles, "file")).append('\n')
             append("Batches completed: ").append(plan.batchesCompleted).append(" of ").append(plan.batchCount).append("\n")
             append("Cost / usage: ").append(plan.aiUsageSummary)
         }

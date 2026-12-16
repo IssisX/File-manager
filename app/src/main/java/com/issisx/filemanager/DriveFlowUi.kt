@@ -222,6 +222,16 @@ object DriveFlowUi {
      * Supports browsing folders, navigating up, creating new folders, recent destinations,
      * keeping source subfolders, and confirming account/quota before uploading.
      */
+    internal const val PICKER_HINT =
+        "In Google's window, tap a folder once so it is highlighted, then tap Select. Opening a folder does not choose it."
+    internal const val PICKER_NOTHING_CHOSEN =
+        "No folder was chosen in Google's window, so nothing changed. Tap a folder once so it is highlighted, then tap Select."
+
+    internal fun uploadButtonLabel(destination: String): String {
+        val name = destination.substringAfterLast(" / ").trim().ifEmpty { "My Drive" }
+        return "Upload to " + if (name.length > 28) name.take(27) + "…" else name
+    }
+
     fun showDestinationBrowserDialog(
         activity: Activity,
         account: DriveOffload.Account,
@@ -247,6 +257,11 @@ object DriveFlowUi {
         val pathStack = ArrayList<DriveOffload.DriveFolder>()
         var selectedDestId = ""
         var selectedDestName = "My Drive"
+        // Nothing uploads until the person picks a destination in this dialog. An earlier
+        // version silently pre-selected the last used folder, so a picker that returned
+        // nothing left an old folder in place and files went somewhere else.
+        var destinationChosen = false
+        var pickNotice: String? = null
         var currentFolders = emptyList<DriveOffload.DriveFolder>()
         var loadError: String? = null
         var loadErrorDetail: String? = null
@@ -354,7 +369,12 @@ object DriveFlowUi {
             UiKit.button(activity, "Choose existing Drive folder", primary = false) {}.also { btn ->
                 browserCard.addView(
                     btn,
-                    LinearLayout.LayoutParams(-1, UiKit.dp(activity, 48)).apply { bottomMargin = UiKit.dp(activity, 8) }
+                    LinearLayout.LayoutParams(-1, UiKit.dp(activity, 48)).apply { bottomMargin = UiKit.dp(activity, 4) }
+                )
+                browserCard.addView(
+                    UiKit.label(activity, PICKER_HINT, 12f, UiKit.MUTED).apply {
+                        setPadding(0, 0, 0, UiKit.dp(activity, 8))
+                    }
                 )
             }
         } else {
@@ -399,6 +419,15 @@ object DriveFlowUi {
         fun updateDestinationSummary() {
             val mirror = mirrorBox.isChecked
             val baseDest = if (selectedDestId.isEmpty()) "My Drive" else selectedDestName
+            dialogHolder[0]?.getButton(AlertDialog.BUTTON_POSITIVE)?.let { pos ->
+                pos.text = if (destinationChosen) uploadButtonLabel(baseDest) else "Upload"
+                UiKit.applyEnabledState(pos, destinationChosen && !pickingFolder && !creatingFolder)
+            }
+            if (!destinationChosen) {
+                confirmDestView.text = "Destination: not chosen yet"
+                confirmNoteView.text = "Tap My Drive, a recent folder, a folder below, or Choose existing Drive folder."
+                return
+            }
             confirmDestView.text = if (mirror) {
                 if (selectedDestId.isEmpty()) "Destination: My Drive / ${DriveOffload.OFFLOAD_ROOT_FOLDER} / source subfolders"
                 else "Destination: $baseDest / source subfolders"
@@ -443,10 +472,19 @@ object DriveFlowUi {
                 UiKit.applyEnabledState(quickRow.getChildAt(i), !controlsBusy)
             }
             dialogHolder[0]?.getButton(AlertDialog.BUTTON_POSITIVE)?.let { pos ->
-                UiKit.applyEnabledState(pos, !controlsBusy)
+                UiKit.applyEnabledState(pos, !controlsBusy && destinationChosen)
             }
 
             folderListContainer.removeAllViews()
+            pickNotice?.let { notice ->
+                if (!pickingFolder) {
+                    folderListContainer.addView(
+                        UiKit.label(activity, notice, 12.5f, UiKit.DANGER).apply {
+                            setPadding(0, UiKit.dp(activity, 4), 0, UiKit.dp(activity, 8))
+                        }
+                    )
+                }
+            }
             when {
                 creatingFolder -> {
                     folderListContainer.addView(UiKit.loadingRow(activity, "Creating Google Drive folder…"))
@@ -520,6 +558,8 @@ object DriveFlowUi {
                             pathStack.add(folder)
                             selectedDestId = folder.id
                             selectedDestName = pathStack.joinToString(" / ") { it.name }
+                            destinationChosen = true
+                            pickNotice = null
                             renderQuickChips()
                             updateDestinationSummary()
                             loadCurrentFolder(false)
@@ -554,11 +594,13 @@ object DriveFlowUi {
                 )
                 chipCount++
             }
-            addChip("My Drive", selectedDestId.isEmpty()) {
+            addChip("My Drive", destinationChosen && selectedDestId.isEmpty()) {
                 if (creatingFolder || pickingFolder) return@addChip
                 pathStack.clear()
                 selectedDestId = ""
                 selectedDestName = "My Drive"
+                destinationChosen = true
+                pickNotice = null
                 renderQuickChips()
                 updateDestinationSummary()
                 loadCurrentFolder(false)
@@ -590,6 +632,8 @@ object DriveFlowUi {
                                 pathStack.add(rootFolder)
                                 selectedDestId = rootFolder.id
                                 selectedDestName = rootFolder.name
+                                destinationChosen = true
+                                pickNotice = null
                                 currentFolders = kids
                                 renderQuickChips()
                                 updateDestinationSummary()
@@ -619,6 +663,8 @@ object DriveFlowUi {
                     pathStack.add(DriveOffload.DriveFolder(dest.id, dest.displayName(), null))
                     selectedDestId = dest.id
                     selectedDestName = dest.displayName()
+                    destinationChosen = true
+                    pickNotice = null
                     renderQuickChips()
                     updateDestinationSummary()
                     loadCurrentFolder(false)
@@ -663,6 +709,8 @@ object DriveFlowUi {
             pathStack.removeAt(pathStack.lastIndex)
             val top = pathStack.lastOrNull()
             selectedDestId = top?.id.orEmpty()
+            destinationChosen = true
+            pickNotice = null
             selectedDestName = if (pathStack.isEmpty()) "My Drive" else pathStack.joinToString(" / ") { it.name }
             renderQuickChips()
             updateDestinationSummary()
@@ -689,6 +737,8 @@ object DriveFlowUi {
                     pathStack.add(folder)
                     selectedDestId = folder.id
                     selectedDestName = folder.name
+                    destinationChosen = true
+                    pickNotice = null
                     loadError = null
                     loadErrorDetail = null
                     renderQuickChips()
@@ -698,11 +748,14 @@ object DriveFlowUi {
                 {
                     pickingFolder = false
                     if (activity.isFinishing || activity.isDestroyed) return@picker
+                    pickNotice = PICKER_NOTHING_CHOSEN
                     renderFolderList()
+                    updateDestinationSummary()
                 },
                 { message, technicalDetail ->
                     pickingFolder = false
                     if (activity.isFinishing || activity.isDestroyed) return@picker
+                    pickNotice = null
                     loadError = message
                     loadErrorDetail = technicalDetail
                     renderFolderList()
@@ -762,6 +815,8 @@ object DriveFlowUi {
                             pathStack.add(created)
                             selectedDestId = created.id
                             selectedDestName = pathStack.joinToString(" / ") { it.name }
+                            destinationChosen = true
+                            pickNotice = null
                             currentFolders = kids
                             renderQuickChips()
                             updateDestinationSummary()
@@ -787,13 +842,7 @@ object DriveFlowUi {
 
         mirrorBox.setOnCheckedChangeListener { _, _ -> updateDestinationSummary() }
 
-        // Pre-select last used destination for this account if any.
-        val lastDest = recents.firstOrNull()
-        if (lastDest != null && !lastDest.isRoot) {
-            pathStack.add(DriveOffload.DriveFolder(lastDest.id, lastDest.displayName(), null))
-            selectedDestId = lastDest.id
-            selectedDestName = lastDest.displayName()
-        }
+        // No pre-selection: recent folders are one tap away as chips, but the person picks.
 
         renderQuickChips()
         updateDestinationSummary()
@@ -802,7 +851,8 @@ object DriveFlowUi {
             .setTitle("Choose Google Drive folder")
             .setView(ScrollView(activity).apply { addView(outer) })
             .setNegativeButton("Cancel", null)
-            .setPositiveButton("Upload now") { _, _ ->
+            .setPositiveButton("Upload") { _, _ ->
+                if (!destinationChosen) return@setPositiveButton
                 val mirror = mirrorBox.isChecked
                 val promptDelete = moveBox.isChecked
                 val finalName = if (selectedDestId.isEmpty()) "My Drive" else selectedDestName
@@ -815,6 +865,7 @@ object DriveFlowUi {
         dialogHolder[0] = dialog
         dialog.show()
         UiKit.styleDialog(activity, dialog)
+        updateDestinationSummary()
         loadCurrentFolder(false)
         return dialog
     }

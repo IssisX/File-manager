@@ -931,6 +931,19 @@ class RecoveryActivityUiTest {
                 Thread.sleep(20)
             }
 
+            // Nothing is pre-selected: a recent folder is offered, never chosen for you.
+            assertTrue(visibleTexts(dlgRoot).contains("Destination: not chosen yet"))
+            assertFalse("Upload waits for a chosen folder", dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled)
+            collectViews(dlgRoot).filterIsInstance<Button>().first { it.text == "Recent Vault" }.performClick()
+            val recentDeadline = System.currentTimeMillis() + 5_000L
+            while (System.currentTimeMillis() < recentDeadline) {
+                Shadows.shadowOf(activity.mainLooper).idle()
+                val newBtn = collectViews(dlgRoot).filterIsInstance<Button>().firstOrNull { it.text == "+ New folder" }
+                if (newBtn != null && newBtn.isEnabled) break
+                Thread.sleep(20)
+            }
+            assertEquals("Upload to Recent Vault", dialog.getButton(AlertDialog.BUTTON_POSITIVE).text.toString())
+
             // Pause folder creation mid-flight to simulate tapping My Drive / recent chip during creation.
             val enteredCreate = CountDownLatch(1)
             val releaseCreate = CountDownLatch(1)
@@ -1078,7 +1091,10 @@ class RecoveryActivityUiTest {
             Shadows.shadowOf(activity.mainLooper).idle()
             measureAndLayout(dlgRoot, 700, 1400)
             assertTrue("Choose button stays enabled after cancelled pick", chooseBtn.isEnabled)
-            assertTrue("Upload button stays enabled after cancelled pick", browserDlg.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled)
+            // A picker that returns nothing must not leave any folder chosen (Cory's "Alison" upload).
+            assertFalse("Upload stays off until a folder is chosen", browserDlg.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled)
+            assertTrue(visibleTexts(dlgRoot).contains(DriveFlowUi.PICKER_NOTHING_CHOSEN))
+            assertTrue(visibleTexts(dlgRoot).contains("Destination: not chosen yet"))
 
             // Second click grants access via Picker and selects Taxes Preexisting.
             chooseBtn.performClick()
@@ -1091,6 +1107,7 @@ class RecoveryActivityUiTest {
             }
             val afterPickTexts = visibleTexts(dlgRoot)
             assertTrue("Selected destination must show Taxes Preexisting: $afterPickTexts", afterPickTexts.any { it.contains("Destination: Taxes Preexisting") })
+            assertEquals("Upload to Taxes Preexisting", browserDlg.getButton(AlertDialog.BUTTON_POSITIVE).text.toString())
             assertEquals("Choose existing folder saved in recents", existingFolderId, DriveDestinationStore.lastDestination(activity, "acct-1")?.id)
 
             // Confirm Upload now -> verify DriveTransferService intent carries exact destination and runs upload cleanly.
@@ -1422,7 +1439,12 @@ class RecoveryActivityUiTest {
                 Thread.sleep(25)
             }
             assertNotNull("Drive folder browser should open on retry", driveDlg2)
-            driveDlg2!!.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+            // The recent folder is offered as a chip; the person taps it to choose it.
+            // Nothing is pre-chosen; the person taps My Drive (the old default).
+            collectViews(driveDlg2.window!!.decorView).filterIsInstance<Button>().first { it.text == "My Drive" }.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            assertEquals("Upload to My Drive", driveDlg2.getButton(AlertDialog.BUTTON_POSITIVE).text.toString())
+            driveDlg2.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
             Shadows.shadowOf(activity.mainLooper).idle()
 
             // Android accepted an in-memory service request, but no journal write has happened yet.
