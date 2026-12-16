@@ -1751,25 +1751,8 @@ class RecoveryActivity : Activity() {
     private fun createGridTileHolder(): GridTileHolder {
         val tile = UiKit.vertical(this).apply {
             gravity = Gravity.START
-            setPadding(dp(9), 0, dp(5), dp(5))
+            setPadding(dp(9), dp(7), dp(5), dp(2))
         }
-        // Keep type cues light without reducing the checkbox's 48dp touch target.
-        val top = UiKit.horizontal(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        val iconView = ImageView(this)
-        top.addView(iconView, LinearLayout.LayoutParams(dp(14), dp(14)).apply { marginEnd = dp(5) })
-        val typeLabel = UiKit.label(this, "", 10.5f, UiKit.MUTED).apply {
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-            setLineSpacing(0f, 1f)
-        }
-        top.addView(typeLabel, LinearLayout.LayoutParams(-2, -2))
-        top.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
-        val checkbox = CheckBox(this).apply {
-            buttonTintList = ColorStateList.valueOf(UiKit.ACCENT)
-        }
-        top.addView(checkbox, LinearLayout.LayoutParams(dp(48), dp(48)))
-        tile.addView(top, LinearLayout.LayoutParams(-1, dp(48)))
-
         val nameLabel = UiKit.label(this, "", 13f, UiKit.INK, bold = true).apply {
             minLines = 2
             maxLines = 2
@@ -1777,25 +1760,39 @@ class RecoveryActivity : Activity() {
             breakStrategy = android.text.Layout.BREAK_STRATEGY_BALANCED
             hyphenationFrequency = android.text.Layout.HYPHENATION_FREQUENCY_NONE
             gravity = Gravity.START
-            setPadding(0, dp(2), dp(4), dp(4))
+            setPadding(0, 0, dp(4), 0)
         }
         tile.addView(nameLabel, LinearLayout.LayoutParams(-1, LinearLayout.LayoutParams.WRAP_CONTENT))
 
-        val metaRow = UiKit.horizontal(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        val sizeLabel = UiKit.label(this, "", 12.5f, UiKit.INK, bold = true).apply {
+        // Use the checkbox's existing 48dp row for type, size and details.
+        val footer = UiKit.horizontal(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        val iconView = ImageView(this)
+        footer.addView(iconView, LinearLayout.LayoutParams(dp(14), dp(14)).apply { marginEnd = dp(5) })
+        val info = UiKit.vertical(this)
+        val summary = UiKit.horizontal(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        val typeLabel = UiKit.label(this, "", 10.5f, UiKit.MUTED).apply {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
-            gravity = Gravity.START
+            setPadding(0, 0, dp(4), 0)
         }
-        val subLabel = UiKit.label(this, "", 11f, UiKit.MUTED).apply {
+        val sizeLabel = UiKit.label(this, "", 11.5f, UiKit.INK, bold = true).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        summary.addView(typeLabel, LinearLayout.LayoutParams(-2, -2))
+        summary.addView(sizeLabel, LinearLayout.LayoutParams(0, -2, 1f))
+        info.addView(summary, LinearLayout.LayoutParams(-1, -2))
+        val subLabel = UiKit.label(this, "", 10.5f, UiKit.MUTED).apply {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.MIDDLE
-            gravity = Gravity.END
-            setPadding(dp(6), 0, dp(4), 0)
         }
-        metaRow.addView(sizeLabel, LinearLayout.LayoutParams(-2, -2))
-        metaRow.addView(subLabel, LinearLayout.LayoutParams(0, -2, 1f))
-        tile.addView(metaRow, LinearLayout.LayoutParams(-1, LinearLayout.LayoutParams.WRAP_CONTENT))
+        info.addView(subLabel, LinearLayout.LayoutParams(-1, -2))
+        footer.addView(info, LinearLayout.LayoutParams(0, -2, 1f))
+        val checkbox = CheckBox(this).apply {
+            buttonTintList = ColorStateList.valueOf(UiKit.ACCENT)
+        }
+        footer.addView(checkbox, LinearLayout.LayoutParams(dp(48), dp(48)))
+        tile.addView(footer, LinearLayout.LayoutParams(-1, dp(48)))
 
         val matchLabel = UiKit.label(this, "", 11f, UiKit.ACCENT, bold = true).apply {
             gravity = Gravity.START
@@ -1819,12 +1816,12 @@ class RecoveryActivity : Activity() {
 
         holder.tile.background = UiKit.rippleRound(this, if (chosen) UiKit.RAISED else UiKit.SURFACE, 6, if (chosen) UiKit.ACCENT else UiKit.LINE)
         if (folderEntry) {
-            holder.typeLabel.text = "FOLDER"
-            holder.typeLabel.setTextColor(UiKit.FOLDER_TINT)
+            holder.typeLabel.visibility = View.GONE
             holder.iconView.setImageResource(R.drawable.ic_folder_outline)
             holder.iconView.imageTintList = ColorStateList.valueOf(UiKit.FOLDER_TINT)
         } else {
             val vis = UiKit.fileVisual(path)
+            holder.typeLabel.visibility = View.VISIBLE
             holder.typeLabel.text = vis.tag
             holder.typeLabel.setTextColor(vis.tint)
             holder.iconView.setImageResource(vis.iconRes)
@@ -1872,7 +1869,7 @@ class RecoveryActivity : Activity() {
                 holder.subLabel.visibility = View.GONE
             }
             else -> {
-                holder.sizeLabel.text = "No files cataloged"
+                holder.sizeLabel.text = "Not cataloged"
                 holder.sizeLabel.setTextColor(UiKit.MUTED)
                 holder.subLabel.visibility = View.GONE
             }
