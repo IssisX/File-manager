@@ -208,11 +208,15 @@ object UiKit {
         val inset = dp(context, 6)
         val surface = if (fill == Color.TRANSPARENT) null else
             android.graphics.drawable.InsetDrawable(round(context, fill, 5), 0, inset, 0, inset)
+        // setBackground() adopts the InsetDrawable's padding (0 left/right), which silently
+        // erased the 12dp side padding above and left labels touching the button edges.
+        val l = paddingLeft; val t = paddingTop; val r = paddingRight; val b = paddingBottom
         background = RippleDrawable(
             ColorStateList.valueOf(if (primary) 0x24000000 else 0x24ffffff),
             surface,
             round(context, Color.WHITE, 5)
         )
+        setPadding(l, t, r, b)
         backgroundTintList = null
         setTextColor(
             when {
@@ -240,7 +244,11 @@ object UiKit {
         val mask = android.graphics.drawable.InsetDrawable(
             round(context, Color.WHITE, 4), 0, insetV, 0, insetV
         )
+        // Keep the chip's own padding: the inset background would otherwise replace it with
+        // 0dp sides and 9dp top/bottom, cramping and clipping the label.
+        val l = button.paddingLeft; val t = button.paddingTop; val r = button.paddingRight; val b = button.paddingBottom
         button.background = RippleDrawable(ColorStateList.valueOf(0x24ffffff), shape, mask)
+        button.setPadding(l, t, r, b)
         button.backgroundTintList = null
         button.setTextColor(if (selected) ACCENT else MUTED)
         button.setTypeface(null, if (selected) Typeface.BOLD else Typeface.NORMAL)

@@ -137,6 +137,13 @@ class RecoveryActivityUiTest {
         view.layout(0, 0, widthPx, heightPx)
     }
 
+    /** Click the nearest clickable ancestor of the first TextView showing [label] (e.g. a Storage row). */
+    private fun clickRow(decor: View, label: String) {
+        var row: View? = collectViews(decor).filterIsInstance<TextView>().first { it.text == label }
+        while (row != null && !row.isClickable) row = row.parent as? View
+        requireNotNull(row) { "No clickable row for $label" }.performClick()
+    }
+
     private fun waitForText(activity: RecoveryActivity, decor: View, widthPx: Int, heightPx: Int, predicate: (List<String>) -> Boolean): List<String> {
         val deadline = System.currentTimeMillis() + 5_000L
         while (System.currentTimeMillis() < deadline) {
@@ -402,18 +409,12 @@ class RecoveryActivityUiTest {
         try {
             val activity = controller.get()
             val decor = activity.window.decorView
-            waitForText(activity, decor, 720, 1600) { it.contains("More tools") }
-
-            // Storage -> More tools lists the free tool first and labels Claude as paid.
-            val moreLabel = collectViews(decor).filterIsInstance<TextView>().first { it.text == "More tools" }
-            var rowView: View? = moreLabel
-            while (rowView != null && !rowView.isClickable) rowView = rowView.parent as? View
-            rowView!!.performClick()
-            Shadows.shadowOf(activity.mainLooper).idle()
-            val toolsDlg = ShadowAlertDialog.getLatestAlertDialog()!!
-            val tools = (0 until toolsDlg.listView.adapter.count).map { toolsDlg.listView.adapter.getItem(it).toString() }
-            assertEquals(listOf("Search inside files · free", "Claude file groups · paid"), tools)
-            Shadows.shadowOf(toolsDlg).clickOnItem(1)
+            // Storage lists the free tools before Claude, and labels Claude as paid before it is opened.
+            val homeTexts = waitForText(activity, decor, 720, 1600) { it.contains("Claude groups") && it.contains("Search inside files") }
+            assertTrue("Free tools come first: $homeTexts", homeTexts.indexOf("Search inside files") < homeTexts.indexOf("Claude groups"))
+            assertTrue("Claude row says paid: $homeTexts", homeTexts.contains("Optional · paid, you approve the cost first"))
+            assertTrue("No key yet: $homeTexts", homeTexts.contains("Not set up"))
+            clickRow(decor, "Claude groups")
 
             val groupTexts = waitForText(activity, decor, 720, 1600) { it.contains("Organize with Claude") && it.contains("Free Goals plan") }
             assertTrue("Groups page names both paths: $groupTexts", groupTexts.contains("Free Goals plan"))
@@ -1811,7 +1812,7 @@ class RecoveryActivityUiTest {
         try {
             val activity = controller.get()
             val decor = activity.window.decorView
-            waitForText(activity, decor, 720, 1600) { it.contains("Refresh folder sizes") && it.contains("More tools") }
+            waitForText(activity, decor, 720, 1600) { it.contains("Refresh folder sizes") && it.contains("Search inside files") }
 
             fun awaitEnabledButton(label: String, timeoutMillis: Long = 10_000L): Button {
                 val deadline = System.currentTimeMillis() + timeoutMillis
@@ -1830,15 +1831,9 @@ class RecoveryActivityUiTest {
                 throw AssertionError("Timed out waiting for enabled button '$label' after ${timeoutMillis}ms; visible=$snap; busy=${activity.isBusyForTest()}; page=${activity.currentPageForTest()}")
             }
 
-            // Open Storage -> More tools -> Search inside files
-            val moreLabel = collectViews(decor).filterIsInstance<TextView>().first { it.text == "More tools" }
-            var rowView: View? = moreLabel
-            while (rowView != null && !rowView.isClickable) rowView = rowView.parent as? View
-            rowView!!.performClick()
+            // Open Storage -> Search inside files (its own row, no menu)
+            clickRow(decor, "Search inside files")
             Shadows.shadowOf(activity.mainLooper).idle()
-            val toolsDlg = ShadowAlertDialog.getLatestAlertDialog()!!
-            val toolsShadow = Shadows.shadowOf(toolsDlg)
-            toolsShadow.clickOnItem(0) // "Search inside files · free"
 
             waitForText(activity, decor, 720, 1600) { it.contains("Index device files") && it.contains("Choose folder…") }
 
@@ -1944,7 +1939,7 @@ class RecoveryActivityUiTest {
         try {
             val activity = controller.get()
             val decor = activity.window.decorView
-            waitForText(activity, decor, 720, 1600) { it.contains("Refresh folder sizes") && it.contains("More tools") }
+            waitForText(activity, decor, 720, 1600) { it.contains("Refresh folder sizes") && it.contains("Search inside files") }
 
             fun awaitEnabledButton(label: String, timeoutMillis: Long = 10_000L): Button {
                 val deadline = System.currentTimeMillis() + timeoutMillis
@@ -1963,14 +1958,9 @@ class RecoveryActivityUiTest {
                 throw AssertionError("Timed out waiting for enabled button '$label' after ${timeoutMillis}ms; visible=$snap; busy=${activity.isBusyForTest()}; page=${activity.currentPageForTest()}")
             }
 
-            // Open More tools -> Search inside files
-            val moreLabel = collectViews(decor).filterIsInstance<TextView>().first { it.text == "More tools" }
-            var rowView: View? = moreLabel
-            while (rowView != null && !rowView.isClickable) rowView = rowView.parent as? View
-            rowView!!.performClick()
+            // Open Storage -> Search inside files (its own row, no menu)
+            clickRow(decor, "Search inside files")
             Shadows.shadowOf(activity.mainLooper).idle()
-            val toolsDlg = ShadowAlertDialog.getLatestAlertDialog()!!
-            Shadows.shadowOf(toolsDlg).clickOnItem(0) // "Search inside files · free"
 
             waitForText(activity, decor, 720, 1600) { it.contains("Index device files") }
             val indexBtn = awaitEnabledButton("Index device files")

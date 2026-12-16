@@ -222,8 +222,7 @@ def suite(device, out, profile, screen="all"):
                 device.tap("‹ All plans")
             if "groups" in selected:
                 device.tap("Storage")
-                device.tap("More tools", scroll=True)
-                device.tap("Claude file groups · paid")
+                device.tap("Claude groups", scroll=True)
                 device.wait("Organize with Claude")
                 capture("groups")
                 # Without an API key, Claude explains itself; nothing is sent.

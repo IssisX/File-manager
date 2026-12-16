@@ -870,6 +870,13 @@ class RecoveryActivity : Activity() {
     }
 
     private fun switch(name: String) {
+        // An idle one-off message belongs to the page it came from. Pause and finish notices stay:
+        // they describe the whole app and the pause one carries Resume.
+        if (name != page && !anyLaneBusy() && !searching && !contentSearching && !analyzing &&
+            !statusMessage.startsWith(WorkStatus.PAUSED) && !statusMessage.startsWith(WorkStatus.FINISHED)) {
+            statusMessage = ""
+            statusUsesAi = false
+        }
         page = name
         limit = 80
         openedGroup = null
@@ -1343,16 +1350,6 @@ class RecoveryActivity : Activity() {
         leftCol.addView(recovery, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
         recoveryRow(
             recovery,
-            R.drawable.ic_ai_outline,
-            "Goal planner",
-            "Organize or recover by goal",
-            if (savedGoalPlans.isEmpty()) "" else "${savedGoalPlans.size} saved"
-        ) {
-            reloadGoalPlans()
-            switch("Goals")
-        }
-        recoveryRow(
-            recovery,
             R.drawable.ic_file_outline,
             "Largest files",
             "Review the biggest files",
@@ -1372,25 +1369,42 @@ class RecoveryActivity : Activity() {
             R.drawable.ic_cleanup_outline,
             "Cleanup suggestions",
             "Review cleanup candidates",
-            if (cleanupGroups.isEmpty()) "" else bytes(cleanupGroups.sumOf { g -> g.members.sumOf { it.bytes } })
-        ) { analyzeCleanup() }
-        recoveryRow(
-            recovery,
-            R.drawable.ic_file_outline,
-            "More tools",
-            "Search inside files, plus optional Claude groups",
-            "",
+            if (cleanupGroups.isEmpty()) "" else bytes(cleanupGroups.sumOf { g -> g.members.sumOf { it.bytes } }),
             last = true
-        ) {
-            val d = UiKit.dialogBuilder(this)
-                .setTitle("More tools")
-                .setItems(arrayOf("Search inside files · free", "Claude file groups · paid")) { _, i ->
-                    switch(if (i == 0) "Index" else "Groups")
-                }
-                .create()
-            d.show()
-            UiKit.styleDialog(this, d)
+        ) { analyzeCleanup() }
+
+        // Free on-device tools first; the one paid tool says so before it is opened.
+        section("Organize and search", target = leftCol)
+        val tools = UiKit.vertical(this).apply {
+            background = UiKit.round(this@RecoveryActivity, UiKit.SURFACE, 6, UiKit.LINE)
+            setPadding(dp(6), 0, dp(6), 0)
         }
+        leftCol.addView(tools, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+        recoveryRow(
+            tools,
+            R.drawable.ic_folder_outline,
+            "Goal planner",
+            "Free · plans moves and cleanups on this phone",
+            if (savedGoalPlans.isEmpty()) "" else "${savedGoalPlans.size} saved"
+        ) {
+            reloadGoalPlans()
+            switch("Goals")
+        }
+        recoveryRow(
+            tools,
+            R.drawable.ic_file_outline,
+            "Search inside files",
+            "Free · finds words inside documents and images",
+            searchToolValue()
+        ) { switch("Index") }
+        recoveryRow(
+            tools,
+            R.drawable.ic_ai_outline,
+            "Claude groups",
+            "Optional · paid, you approve the cost first",
+            if (keys.configured()) keys.selectedModel().shortName else "Not set up",
+            last = true
+        ) { switch("Groups") }
 
         val folderDesc = when {
             s != null -> "${UiKit.plural(s.count, "file")} · ${bytes(s.bytes)} total"
@@ -1434,6 +1448,16 @@ class RecoveryActivity : Activity() {
             val techSummary = "Indexed files: ${s.count}\nTotal size: ${bytes(s.bytes)}\nPending folders: ${s.pending}\nSkipped: ${s.skipped}\nPending metadata updates: ${s.provisional}"
             content.addView(UiKit.expandableDetails(this, techSummary, labelClosed = "Scan details ▾", labelOpen = "Scan details ▴"))
         }
+    }
+
+    /** Live, plain status for the Search inside files row on Storage. */
+    private fun searchToolValue(): String {
+        val lane = laneState(TaskLane.INDEX)
+        // Live progress is in the status strip; this row is not redrawn per file, so no stale percent here.
+        if (lane.busy || automaticIndexJob != null) return "Running"
+        if (automaticIndexPaused) return "Paused"
+        val searchable = indexOverview?.indexedFiles ?: return ""
+        return if (searchable == 0) "None yet" else "${WorkStatus.count(searchable.toLong())} files"
     }
 
     private fun recoveryRow(
