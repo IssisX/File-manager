@@ -32,8 +32,8 @@ object Haiku {
             tierLabel = "Paid API · Lowest rate",
             inputUsdPerMTok = 0.10,
             outputUsdPerMTok = 0.50,
-            relativeCostLabel = "1× · Paid API",
-            costGuidance = "Paid Anthropic API (billed per token, not $0) — ~$0.10/M in · $0.50/M out. Lowest paid Claude rate."
+            relativeCostLabel = "1×",
+            costGuidance = "Paid Anthropic API (billed per token, not $0). Lowest Claude rate."
         ),
         SONNET(
             id = "claude-sonnet-5-5",
@@ -42,8 +42,8 @@ object Haiku {
             tierLabel = "Paid API · Balanced",
             inputUsdPerMTok = 2.00,
             outputUsdPerMTok = 10.00,
-            relativeCostLabel = "~20× Haiku",
-            costGuidance = "Paid Anthropic API (~20× Haiku: ~$2/M in · $10/M out). Stronger cross-folder reasoning."
+            relativeCostLabel = "20×",
+            costGuidance = "Paid Anthropic API, about 20× the lowest Claude rate."
         ),
         OPUS(
             id = "claude-opus-5-5",
@@ -52,8 +52,8 @@ object Haiku {
             tierLabel = "Paid API · Deep reasoning",
             inputUsdPerMTok = 4.00,
             outputUsdPerMTok = 20.00,
-            relativeCostLabel = "~40× Haiku",
-            costGuidance = "Paid Anthropic API (~40× Haiku: ~$4/M in · $20/M out). Highest cost for complex archives."
+            relativeCostLabel = "40×",
+            costGuidance = "Paid Anthropic API, about 40× the lowest Claude rate."
         );
 
         companion object {

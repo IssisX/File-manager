@@ -209,8 +209,8 @@ object GoalPlanUi {
 
         var activePaidModel = selectedModel
         fun paidCtaLabel(m: Haiku.ClaudeModel): String =
-            if (apiKeyConfigured) "Build & refine with ${m.shortName} (Paid API)"
-            else "Add API key for paid ${m.shortName}…"
+            if (apiKeyConfigured) "Build and refine with Claude (${m.relativeCostLabel})"
+            else "Add a Claude key (${m.relativeCostLabel})…"
 
         lateinit var paidButton: android.widget.Button
         addModelSelector(
@@ -309,7 +309,7 @@ object GoalPlanUi {
             if (plan.estimatedRecoverableBytes > 0L) {
                 metaParts.add("Saves ~${UiKit.formatBytes(activity, plan.estimatedRecoverableBytes)}")
             }
-            metaParts.add(if (plan.usedAi) Haiku.ClaudeModel.fromId(plan.modelId).shortName else "Local ($0)")
+            metaParts.add(if (plan.usedAi) "Claude" else "Local ($0)")
             card.addView(
                 UiKit.label(activity, metaParts.joinToString(" · "), 12f, UiKit.MUTED).apply {
                     setPadding(0, UiKit.dp(activity, 4), 0, UiKit.dp(activity, 8))
@@ -576,8 +576,8 @@ object GoalPlanUi {
             var currentModel = selectedModel
             fun labelFor(m: Haiku.ClaudeModel): String = when {
                 !apiKeyConfigured -> "Add API key in Settings"
-                plan.batchesCompleted == 0 -> "Refine with ${m.shortName} (Batch 1)"
-                else -> "Analyze next batch with ${m.shortName} (${plan.batchesCompleted + 1}/${maxOf(plan.batchCount, plan.batchesCompleted + 1)})"
+                plan.batchesCompleted == 0 -> "Refine with Claude (Batch 1)"
+                else -> "Analyze next batch with Claude (${plan.batchesCompleted + 1}/${maxOf(plan.batchCount, plan.batchesCompleted + 1)})"
             }
             lateinit var batchBtn: android.widget.Button
             addModelSelector(activity, aiCard, selectedModel, busy) { chosen ->
@@ -705,7 +705,7 @@ object GoalPlanUi {
         onSelect: (Haiku.ClaudeModel) -> Unit
     ) {
         parent.addView(
-            UiKit.label(activity, "Claude model (Haiku is economical default)", 12.5f, UiKit.INK, bold = true).apply {
+            UiKit.label(activity, "Claude, paid", 12.5f, UiKit.INK, bold = true).apply {
                 setPadding(0, 0, 0, UiKit.dp(activity, if (subtitle != null) 2 else 6))
             }
         )
@@ -729,9 +729,9 @@ object GoalPlanUi {
 
         Haiku.ClaudeModel.entries.forEachIndexed { idx, model ->
             val label = when (model) {
-                Haiku.ClaudeModel.HAIKU -> "Haiku · 1×"
-                Haiku.ClaudeModel.SONNET -> "Sonnet · 20×"
-                Haiku.ClaudeModel.OPUS -> "Opus · 40×"
+                Haiku.ClaudeModel.HAIKU -> "Claude · 1×"
+                Haiku.ClaudeModel.SONNET -> "Claude · 20×"
+                Haiku.ClaudeModel.OPUS -> "Claude · 40×"
             }
             val chip = UiKit.chip(activity, label, selected = model == selectedModel) {
                 if (!disabled) {

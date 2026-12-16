@@ -486,14 +486,14 @@ class RecoveryActivityUiTest {
             collectViews(decor).filterIsInstance<Button>().first { it.text == "Find" }.performClick()
 
             val searchTexts = waitForText(activity, decor, 720, 1600) { texts ->
-                names.all { texts.contains(it) } && texts.contains("Sort: Best match ▾")
+                names.all { texts.contains(it) } && texts.contains("Best match")
             }
             assertTrue("All 3 search fixtures visible: $searchTexts", names.all { searchTexts.contains(it) })
 
-            // Open inline Search sort -> Largest first -> verify descending order.
-            collectViews(decor).filterIsInstance<Button>().first { it.text == "Sort: Best match ▾" }.performClick()
-            waitForText(activity, decor, 720, 1600) { it.contains("Largest first") }
-            collectViews(decor).filterIsInstance<Button>().first { it.text == "Largest first" }.performClick()
+            // Open the sort chip -> Size -> verify descending order.
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Best match" }.performClick()
+            waitForText(activity, decor, 720, 1600) { it.contains("Size") }
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Size" }.performClick()
             val descTexts = waitForText(activity, decor, 720, 1600) { texts ->
                 val iL = texts.indexOf(names[2])
                 val iM = texts.indexOf(names[1])
@@ -502,10 +502,10 @@ class RecoveryActivityUiTest {
             }
             assertTrue("Descending order confirmed", descTexts.indexOf(names[2]) < descTexts.indexOf(names[0]))
 
-            // Open inline Search sort -> Smallest first -> verify ascending order.
-            collectViews(decor).filterIsInstance<Button>().first { it.text == "Sort: Largest ▾" }.performClick()
-            waitForText(activity, decor, 720, 1600) { it.contains("Smallest first") }
-            collectViews(decor).filterIsInstance<Button>().first { it.text == "Smallest first" }.performClick()
+            // Tap the active Size field to flip direction and verify ascending order.
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Size ↓" }.performClick()
+            waitForText(activity, decor, 720, 1600) { it.contains("Size") }
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Size" }.performClick()
             val ascTexts = waitForText(activity, decor, 720, 1600) { texts ->
                 val iS = texts.indexOf(names[0])
                 val iM = texts.indexOf(names[1])
@@ -514,16 +514,16 @@ class RecoveryActivityUiTest {
             }
             assertTrue("Ascending order confirmed", ascTexts.indexOf(names[0]) < ascTexts.indexOf(names[2]))
 
-            // Switch to Grid, select sortcheck-small.bin, switch back to List -> selection & order retained.
-            collectViews(decor).filterIsInstance<Button>().first { it.text == "Grid" }.performClick()
-            waitForText(activity, decor, 720, 1600) { it.contains("List") && names.all { n -> it.contains(n) } }
+            // View chip shows List. Tap it for grid, select a file, tap Grid to return. Order and selection stay.
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "List" }.performClick()
+            waitForText(activity, decor, 720, 1600) { it.contains("Grid") && names.all { n -> it.contains(n) } }
             val gridCheck = collectViews(decor).filterIsInstance<CheckBox>().first { it.contentDescription == "Select ${names[0]}" }
             gridCheck.isChecked = true
             waitForText(activity, decor, 720, 1600) { it.any { t -> t.startsWith("1 selected") } }
 
-            collectViews(decor).filterIsInstance<Button>().first { it.text == "List" }.performClick()
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Grid" }.performClick()
             val restoredTexts = waitForText(activity, decor, 720, 1600) { texts ->
-                texts.contains("Grid") && texts.indexOf(names[0]) in 0 until texts.indexOf(names[2])
+                texts.contains("List") && texts.indexOf(names[0]) in 0 until texts.indexOf(names[2])
             }
             assertTrue("List order restored: $restoredTexts", restoredTexts.indexOf(names[0]) < restoredTexts.indexOf(names[2]))
             val restoredCheck = collectViews(decor).filterIsInstance<CheckBox>().first { it.contentDescription == "Select ${names[0]}" }
@@ -1098,22 +1098,22 @@ class RecoveryActivityUiTest {
             measureAndLayout(dlgRoot, 700, 1600)
 
             val texts = visibleTexts(dlgRoot)
-            assertTrue("Haiku economical chip visible: $texts", texts.contains("Haiku · 1×"))
-            assertTrue("Sonnet chip visible: $texts", texts.contains("Sonnet · 20×"))
-            assertTrue("Opus chip visible: $texts", texts.contains("Opus · 40×"))
+            assertTrue("Lowest Claude chip visible: $texts", texts.contains("Claude · 1×"))
+            assertTrue("Middle Claude chip visible: $texts", texts.contains("Claude · 20×"))
+            assertTrue("Highest Claude chip visible: $texts", texts.contains("Claude · 40×"))
             assertTrue("Local-first $0 guidance visible: $texts", texts.any { it.contains("$0") })
             assertEquals(Haiku.ClaudeModel.HAIKU, ApiKeyStore(activity).selectedModel())
 
             // Switch to Sonnet and verify persistence + live cost guidance update
-            collectViews(dlgRoot).filterIsInstance<Button>().first { it.text == "Sonnet · 20×" }.performClick()
+            collectViews(dlgRoot).filterIsInstance<Button>().first { it.text == "Claude · 20×" }.performClick()
             Shadows.shadowOf(activity.mainLooper).idle()
             measureAndLayout(dlgRoot, 700, 1600)
             assertEquals(Haiku.ClaudeModel.SONNET, ApiKeyStore(activity).selectedModel())
             val updatedTexts = visibleTexts(dlgRoot)
-            assertTrue("Sonnet cost guidance updated: $updatedTexts", updatedTexts.any { it.contains("~20× Haiku") })
+            assertTrue("Higher Claude cost guidance updated: $updatedTexts", updatedTexts.any { it.contains("20×") })
 
-            // Switch to Opus and verify persistence
-            collectViews(dlgRoot).filterIsInstance<Button>().first { it.text == "Opus · 40×" }.performClick()
+            // Switch to the highest tier and verify persistence
+            collectViews(dlgRoot).filterIsInstance<Button>().first { it.text == "Claude · 40×" }.performClick()
             Shadows.shadowOf(activity.mainLooper).idle()
             assertEquals(Haiku.ClaudeModel.OPUS, ApiKeyStore(activity).selectedModel())
             dialog.dismiss()
@@ -1149,7 +1149,7 @@ class RecoveryActivityUiTest {
 
             val composerTexts = waitForText(activity, decor, 720, 1600) { it.contains("Build local plan ($0)") }
             assertTrue("Local-first $0 CTA visible: $composerTexts", composerTexts.contains("Build local plan ($0)"))
-            assertTrue("Model selector visible in Goal planner: $composerTexts", composerTexts.contains("Haiku · 1×"))
+            assertTrue("Model selector visible in Goal planner: $composerTexts", composerTexts.contains("Claude · 1×"))
             assertTrue("All four presets must be exposed: $composerTexts",
                 composerTexts.containsAll(listOf("Organize docs", "Recover space", "Archive media", "Find duplicates")))
 
@@ -1657,7 +1657,7 @@ class RecoveryActivityUiTest {
             // Enter text and switch Claude model -> goalInput EditText instance and draft text must stay intact!
             val goalInputBefore = collectViews(decor).filterIsInstance<EditText>().first { it.contentDescription == "File management goal" }
             goalInputBefore.setText("Organize invoice statements into Documents/Billing")
-            val sonnetChip = collectViews(decor).filterIsInstance<Button>().first { it.text == "Sonnet · 20×" }
+            val sonnetChip = collectViews(decor).filterIsInstance<Button>().first { it.text == "Claude · 20×" }
             sonnetChip.performClick()
             Shadows.shadowOf(activity.mainLooper).idle()
             measureAndLayout(decor, 720, 1600)
@@ -2507,10 +2507,10 @@ class RecoveryActivityUiTest {
             )
 
             // Paid Claude CTA updates live when switching Haiku -> Sonnet without an API key configured
-            val paidBtn = collectViews(decor).filterIsInstance<Button>().first { it.text == "Add API key for paid Haiku…" }
-            collectViews(decor).filterIsInstance<Button>().first { it.text == "Sonnet · 20×" }.performClick()
+            val paidBtn = collectViews(decor).filterIsInstance<Button>().first { it.text == "Add a Claude key (1×)…" }
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Claude · 20×" }.performClick()
             Shadows.shadowOf(activity.mainLooper).idle()
-            assertEquals("Paid CTA must update to Sonnet", "Add API key for paid Sonnet…", paidBtn.text.toString())
+            assertEquals("Paid CTA must update with the tier", "Add a Claude key (20×)…", paidBtn.text.toString())
 
             // Verify 50,000-file catalog local plan completes fast (< 3 seconds) with zero regex bottlenecks
             val syntheticRoot = File(tempStorageRoot, "Synthetic50k")
@@ -2942,7 +2942,7 @@ class RecoveryActivityUiTest {
             )
 
             // Switch to Grid mode (still 1 matching tile, NO scrolling) -> must STILL stay at 160 loaded.
-            collectViews(decor).filterIsInstance<Button>().first { it.text == "Grid" }.performClick()
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "List" }.performClick()
             repeat(3) {
                 measureAndLayout(decor, 720, 1600)
                 Thread.sleep(60)

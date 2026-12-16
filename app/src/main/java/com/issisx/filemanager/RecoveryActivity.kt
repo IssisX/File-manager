@@ -241,6 +241,8 @@ class RecoveryActivity : Activity() {
     private var sizeSort = false
     private var folderSortMenuOpen = false
     private var folderSort = Recovery.SortOrder.NAME_ASC
+    private var largestSortMenuOpen = false
+    private var largestSort = Recovery.SortOrder.SIZE_DESC
     private var limit = 80
     private var localHits = emptyList<Match>()
     private var searchScope = Recovery.SearchScope()
@@ -311,6 +313,8 @@ class RecoveryActivity : Activity() {
         gridMode = uiPrefs.getBoolean("grid", false)
         folderSort = Recovery.SortOrder.entries.firstOrNull { it.name == uiPrefs.getString("folder_sort", null) }
             ?: Recovery.SortOrder.NAME_ASC
+        largestSort = Recovery.SortOrder.entries.firstOrNull { it.name == uiPrefs.getString("largest_sort", null) }
+            ?: Recovery.SortOrder.SIZE_DESC
         automaticIndexPaused = uiPrefs.getBoolean("automatic_index_paused", false)
 
         val hPad = UiKit.horizontalContentPadding(this, 12)
@@ -1367,10 +1371,10 @@ class RecoveryActivity : Activity() {
         }
         scroll.visibility = if (showList) View.GONE else View.VISIBLE
         listPanel.visibility = if (showList) View.VISIBLE else View.GONE
-        val wideFiles = showList && !gridMode && page == "Files" && openedGroup == null && UiKit.isWideScreen(this)
-        fileList.visibility = if (gridMode || wideFiles) View.GONE else View.VISIBLE
+        val wideList = showList && !gridMode && UiKit.isWideScreen(this)
+        fileList.visibility = if (gridMode || wideList) View.GONE else View.VISIBLE
         fileGrid.visibility = if (gridMode) View.VISIBLE else View.GONE
-        if (::fileColumns.isInitialized) fileColumns.visibility = if (wideFiles) View.VISIBLE else View.GONE
+        if (::fileColumns.isInitialized) fileColumns.visibility = if (wideList) View.VISIBLE else View.GONE
         backButton.visibility = if (openedGroup != null || page !in setOf("Home", "Files") || (folder.isNotEmpty() && page == "Files")) View.VISIBLE else View.GONE
         if (::overflowButton.isInitialized) {
             overflowButton.visibility = if (page == "Files" && openedGroup == null) View.VISIBLE else View.GONE
@@ -1583,7 +1587,7 @@ class RecoveryActivity : Activity() {
             R.drawable.ic_ai_outline,
             "Claude groups",
             "Paid · you approve each cost",
-            if (keys.configured()) keys.selectedModel().shortName else "Not set up",
+            if (keys.configured()) "Ready" else "Not set up",
             last = true
         ) { switch("Groups") }
 
@@ -1693,10 +1697,12 @@ class RecoveryActivity : Activity() {
     }
 
     private fun viewModeButton(): Button =
-        UiKit.button(this, if (gridMode) "List" else "Grid", primary = false) { toggleFileView() }.apply {
-            contentDescription = if (gridMode) "Show list" else "Show icon grid"
-            setPadding(dp(8), 0, dp(8), 0)
-            textSize = 12.5f
+        UiKit.chip(this, if (gridMode) "Grid" else "List", selected = true) { toggleFileView() }.apply {
+            contentDescription = if (gridMode) {
+                "View, currently grid. Switch to list"
+            } else {
+                "View, currently list. Switch to grid"
+            }
         }
 
     private val shortDateFormat = java.text.SimpleDateFormat("MMM d, yyyy", Locale.US)
@@ -2234,14 +2240,64 @@ class RecoveryActivity : Activity() {
         }
     }
 
-    private fun filesViewChip(): Button =
-        UiKit.chip(this, if (gridMode) "Grid" else "List", selected = true) { toggleFileView() }.apply {
-            contentDescription = if (gridMode) {
-                "View, currently grid. Switch to list"
-            } else {
-                "View, currently list. Switch to grid"
-            }
+    private fun filesViewChip(): Button = viewModeButton()
+
+    private fun setLargestSort(order: Recovery.SortOrder) {
+        largestSort = order
+        getSharedPreferences("file_presentation", MODE_PRIVATE).edit().putString("largest_sort", order.name).apply()
+    }
+
+    private fun listSortChipText(order: Recovery.SortOrder): String = when (order) {
+        Recovery.SortOrder.RELEVANCE -> "Best match"
+        Recovery.SortOrder.PATH_ASC -> "Folder"
+        Recovery.SortOrder.NAME_ASC, Recovery.SortOrder.NAME_DESC,
+        Recovery.SortOrder.SIZE_ASC, Recovery.SortOrder.SIZE_DESC,
+        Recovery.SortOrder.DATE_ASC, Recovery.SortOrder.DATE_DESC,
+        Recovery.SortOrder.TYPE_ASC, Recovery.SortOrder.TYPE_DESC -> filesSortChipText(order)
+    }
+
+    private fun listSortField(order: Recovery.SortOrder): String = when (order) {
+        Recovery.SortOrder.RELEVANCE -> "Best match"
+        Recovery.SortOrder.PATH_ASC -> "Folder"
+        Recovery.SortOrder.NAME_ASC, Recovery.SortOrder.NAME_DESC,
+        Recovery.SortOrder.SIZE_ASC, Recovery.SortOrder.SIZE_DESC,
+        Recovery.SortOrder.DATE_ASC, Recovery.SortOrder.DATE_DESC,
+        Recovery.SortOrder.TYPE_ASC, Recovery.SortOrder.TYPE_DESC -> filesSortField(order)
+    }
+
+    private fun sortFieldPanel(fields: List<String>, current: Recovery.SortOrder, onPick: (String) -> Unit): LinearLayout {
+        val panel = UiKit.vertical(this).apply {
+            background = UiKit.round(this@RecoveryActivity, UiKit.SURFACE, 16, UiKit.LINE)
+            setPadding(dp(8), dp(8), dp(8), dp(8))
         }
+        panel.addView(UiKit.label(this, "Sort by", UiKit.TEXT_META, UiKit.MUTED, bold = true).apply {
+            setPadding(dp(4), 0, 0, dp(8))
+        })
+        val scroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+        val row = UiKit.horizontal(this)
+        val active = listSortField(current)
+        fields.forEachIndexed { index, field ->
+            row.addView(
+                UiKit.chip(this, field, selected = field == active) { onPick(field) },
+                LinearLayout.LayoutParams(-2, dp(48)).apply { if (index > 0) marginStart = dp(8) }
+            )
+        }
+        scroll.addView(row)
+        panel.addView(scroll)
+        return panel
+    }
+
+    private fun pickListSort(current: Recovery.SortOrder, field: String): Recovery.SortOrder {
+        if (field == "Best match") return Recovery.SortOrder.RELEVANCE
+        if (field == "Folder") return Recovery.SortOrder.PATH_ASC
+        if (listSortField(current) == field) return flipFolderSort(current)
+        return when (field) {
+            "Size" -> Recovery.SortOrder.SIZE_DESC
+            "Date" -> Recovery.SortOrder.DATE_DESC
+            "Type" -> Recovery.SortOrder.TYPE_ASC
+            else -> Recovery.SortOrder.NAME_ASC
+        }
+    }
 
     private fun showFilesOverflow() {
         val d = UiKit.dialogBuilder(this)
@@ -2403,7 +2459,7 @@ class RecoveryActivity : Activity() {
     }
 
     private fun largestPage() {
-        val filtered = largestItems.filter { largestCategory.matches(it) }
+        val filtered = largestSort.sorted(largestItems.filter { largestCategory.matches(it) }) { it }
         val chipScroll = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
             clipToPadding = false
@@ -2414,48 +2470,54 @@ class RecoveryActivity : Activity() {
                 largestCategory = cat
                 render(false)
             }
-            chipRow.addView(chip, LinearLayout.LayoutParams(-2, dp(48)).apply { if (idx > 0) marginStart = dp(6) })
+            chipRow.addView(chip, LinearLayout.LayoutParams(-2, dp(48)).apply { if (idx > 0) marginStart = dp(8) })
         }
         chipScroll.addView(chipRow)
-        content.addView(chipScroll, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(2) })
+        content.addView(chipScroll, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
 
-        val actionBar = UiKit.horizontal(this).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            background = UiKit.round(this@RecoveryActivity, UiKit.SURFACE, 5)
-        }
-        actionBar.addView(viewModeButton(), LinearLayout.LayoutParams(0, dp(48), 0.75f))
-        actionBar.addView(
-            UiKit.button(this, "Select ▾", primary = false) { selectListed() }.apply {
-                setPadding(dp(6), 0, dp(6), 0)
-                textSize = 12.5f
+        val tools = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+        val toolRow = UiKit.horizontal(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        toolRow.addView(
+            UiKit.chip(this, listSortChipText(largestSort), selected = true) {
+                largestSortMenuOpen = !largestSortMenuOpen
+                render(false)
+            }.apply {
+                contentDescription = "Sort, currently ${listSortField(largestSort)}"
             },
-            LinearLayout.LayoutParams(0, dp(48), 0.92f).apply { marginStart = dp(6) }
+            LinearLayout.LayoutParams(-2, dp(48)).apply { marginEnd = dp(8) }
         )
-        actionBar.addView(
-            UiKit.button(this, "Upload listed", primary = false) {
+        toolRow.addView(viewModeButton(), LinearLayout.LayoutParams(-2, dp(48)).apply { marginEnd = dp(8) })
+        toolRow.addView(
+            UiKit.chip(this, "Select", selected = false) { selectListed() },
+            LinearLayout.LayoutParams(-2, dp(48)).apply { marginEnd = dp(8) }
+        )
+        toolRow.addView(
+            UiKit.chip(this, "Upload listed", selected = false) {
                 val picks = if (selected.isNotEmpty()) selected.values.toList() else filtered
                 if (picks.isEmpty()) setStatus("No files in this filter") else startOffload(picks)
-            }.apply {
-                setPadding(dp(6), 0, dp(6), 0)
-                textSize = 12.5f
             },
-            LinearLayout.LayoutParams(0, dp(48), 1.25f).apply { marginStart = dp(6) }
+            LinearLayout.LayoutParams(-2, dp(48)).apply { marginEnd = dp(8) }
         )
-        actionBar.addView(
-            UiKit.button(this, "More ▾", primary = false) {
+        toolRow.addView(
+            UiKit.chip(this, "More", selected = false) {
                 val d = UiKit.dialogBuilder(this)
                     .setTitle("Largest files actions")
                     .setItems(arrayOf("Organize with Claude (paid)…")) { _, _ -> group() }
                     .create()
                 d.show()
                 UiKit.styleDialog(this, d)
-            }.apply {
-                setPadding(dp(6), 0, dp(6), 0)
-                textSize = 12.5f
             },
-            LinearLayout.LayoutParams(0, dp(48), 0.92f).apply { marginStart = dp(6) }
+            LinearLayout.LayoutParams(-2, dp(48))
         )
-        content.addView(actionBar, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) })
+        tools.addView(toolRow)
+        content.addView(tools, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        if (largestSortMenuOpen) {
+            content.addView(sortFieldPanel(listOf("Name", "Size", "Date", "Type"), largestSort) { field ->
+                setLargestSort(pickListSort(largestSort, field))
+                largestSortMenuOpen = false
+                render(false)
+            })
+        }
 
         val s = catalogSummary
         val subtitle = when {
@@ -2666,46 +2728,35 @@ class RecoveryActivity : Activity() {
     private fun searchPage() {
         val scopeBar = UiKit.horizontal(this)
         scopeBar.addView(
-            UiKit.button(this, "Location: ${if (searchScope.folder.isEmpty()) "Storage" else searchScope.folder.substringAfterLast('/')}", primary = false) { chooseScope() }.apply {
-                setPadding(dp(8), 0, dp(8), 0)
-                textSize = 12.5f
-            },
-            LinearLayout.LayoutParams(0, dp(48), 1.15f)
+            UiKit.chip(this, "Location: ${if (searchScope.folder.isEmpty()) "Storage" else searchScope.folder.substringAfterLast('/')}", selected = false) { chooseScope() },
+            LinearLayout.LayoutParams(-2, dp(48)).apply { marginEnd = dp(8) }
         )
         scopeBar.addView(
-            UiKit.button(this, if (searchScope.recursive) "Subfolders: on" else "Subfolders: off", primary = false) {
+            UiKit.chip(this, if (searchScope.recursive) "Subfolders: on" else "Subfolders: off", selected = searchScope.recursive) {
                 searchScope = searchScope.copy(recursive = !searchScope.recursive)
                 if (query.text.isNotBlank()) find() else render()
-            }.apply {
-                setPadding(dp(8), 0, dp(8), 0)
-                textSize = 12.5f
             },
-            LinearLayout.LayoutParams(0, dp(48), 0.95f).apply { marginStart = dp(6) }
+            LinearLayout.LayoutParams(-2, dp(48))
         )
-        content.addView(scopeBar, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) })
+        content.addView(scopeBar, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
 
-        val toolbar = UiKit.horizontal(this).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            background = UiKit.round(this@RecoveryActivity, UiKit.SURFACE, 5)
-        }
-        val (sortButton, choices) = sortControl(
-            area = "Search",
-            current = searchSort,
-            options = Recovery.SortOrder.entries,
-            open = sortMenuOpen,
-            onToggle = { sortMenuOpen = it }
-        ) { order -> selectSort(order) }
-        toolbar.addView(sortButton, LinearLayout.LayoutParams(0, dp(48), 1.3f))
-        toolbar.addView(viewModeButton(), LinearLayout.LayoutParams(0, dp(48), 0.8f).apply { marginStart = dp(6) })
+        val toolbar = UiKit.horizontal(this).apply { gravity = Gravity.CENTER_VERTICAL }
         toolbar.addView(
-            UiKit.button(this, "Select ▾", primary = false) { selectListed() }.apply {
-                setPadding(dp(6), 0, dp(6), 0)
-                textSize = 12.5f
+            UiKit.chip(this, listSortChipText(searchSort), selected = true) {
+                sortMenuOpen = !sortMenuOpen
+                render(false)
+            }.apply {
+                contentDescription = "Sort, currently ${listSortField(searchSort)}"
             },
-            LinearLayout.LayoutParams(0, dp(48), 0.95f).apply { marginStart = dp(6) }
+            LinearLayout.LayoutParams(-2, dp(48)).apply { marginEnd = dp(8) }
+        )
+        toolbar.addView(viewModeButton(), LinearLayout.LayoutParams(-2, dp(48)).apply { marginEnd = dp(8) })
+        toolbar.addView(
+            UiKit.chip(this, "Select", selected = false) { selectListed() },
+            LinearLayout.LayoutParams(-2, dp(48)).apply { marginEnd = dp(8) }
         )
         toolbar.addView(
-            UiKit.button(this, "More ▾", primary = false) {
+            UiKit.chip(this, "More", selected = false) {
                 val d = UiKit.dialogBuilder(this)
                     .setTitle("Search actions")
                     .setItems(arrayOf("Organize with Claude (paid)…", "Refresh location", "Back to folders")) { _, i ->
@@ -2718,15 +2769,17 @@ class RecoveryActivity : Activity() {
                     .create()
                 d.show()
                 UiKit.styleDialog(this, d)
-            }.apply {
-                setPadding(dp(6), 0, dp(6), 0)
-                textSize = 12.5f
             },
-            LinearLayout.LayoutParams(0, dp(48), 0.9f).apply { marginStart = dp(6) }
+            LinearLayout.LayoutParams(-2, dp(48))
         )
-        content.addView(toolbar, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) })
-
-        content.addView(choices, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(2) })
+        content.addView(toolbar, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        if (sortMenuOpen) {
+            content.addView(sortFieldPanel(listOf("Best match", "Name", "Size", "Date", "Type"), searchSort) { field ->
+                val next = pickListSort(searchSort, field)
+                sortMenuOpen = false
+                selectSort(next)
+            })
+        }
 
         val summaryLine = buildString {
             if (searchTerm.isNotEmpty() && localHits.isNotEmpty()) {
@@ -2829,6 +2882,10 @@ class RecoveryActivity : Activity() {
             listEntries = g.members.map { ListEntry.Entry(Match(it)) }
             return
         }
+        content.addView(
+            UiKit.badge(this, if (keys.configured()) "Paid · key saved" else "Paid · Not set up"),
+            LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = dp(8) }
+        )
         row("Organize with Claude" to { group() }, "Free Goals plan" to { reloadGoalPlans(); switch("Goals") }, primary = true)
         if (aiGroups.isEmpty()) {
             content.addView(
@@ -3493,12 +3550,12 @@ class RecoveryActivity : Activity() {
             "File paths, sizes, and short text excerpts will be sent to Anthropic to suggest groups. No files will be moved or deleted."
         UiKit.showPlainDialog(
             context = this,
-            title = "Organize with ${plan.model.shortName}",
+            title = "Organize with Claude",
             summary = summary,
             details = plan.payload,
-            positiveLabel = "Run ${plan.model.shortName}",
+            positiveLabel = "Run Claude",
             onPositive = {
-                runLaneTask(TaskLane.ANALYSIS, "Organizing with ${plan.model.shortName}…", ai = true) { _ ->
+                runLaneTask(TaskLane.ANALYSIS, "Organizing with Claude…", ai = true) { _ ->
                     check(granted() && items.all(Recovery::unchanged)) { "Files changed; refresh and try again" }
                     val key = keys.read() ?: error("Add your Anthropic API key in Settings")
                     val response = Haiku.execute(plan, key, haikuTransportForTest ?: Haiku.HttpsTransport)
@@ -3625,7 +3682,7 @@ class RecoveryActivity : Activity() {
     ) {
         if (laneBusy(TaskLane.ANALYSIS) || !allowed()) return
         val initialMsg = if (autoRefineModel != null) {
-            "Scanning local baseline before ${autoRefineModel.shortName} cost estimate…"
+            "Checking files on this phone before the Claude cost estimate…"
         } else {
             "Building local plan ($0)…"
         }
@@ -3697,12 +3754,12 @@ class RecoveryActivity : Activity() {
                 }
                 UiKit.showPlainDialog(
                     context = this,
-                    title = "Refine with ${model.displayName}",
+                    title = "Refine with Claude",
                     summary = summary,
                     details = batch.request.payload,
-                    positiveLabel = "Run ${model.shortName}",
+                    positiveLabel = "Run Claude",
                     onPositive = {
-                        runLaneTaskWithNext(TaskLane.ANALYSIS, "Refining batch ${batch.batchIndex} with ${model.shortName}…", ai = true) { _ ->
+                        runLaneTaskWithNext(TaskLane.ANALYSIS, "Refining batch ${batch.batchIndex} with Claude…", ai = true) { _ ->
                             val key = keys.read() ?: error("Add your Anthropic API key in Settings")
                             val response = Haiku.executeGoalPlan(
                                 request = batch.request,
