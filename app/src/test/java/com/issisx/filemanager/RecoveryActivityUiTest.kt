@@ -492,7 +492,8 @@ class RecoveryActivityUiTest {
 
             // Open the sort chip -> Size -> verify descending order.
             collectViews(decor).filterIsInstance<Button>().first { it.text == "Best match" }.performClick()
-            waitForText(activity, decor, 720, 1600) { it.contains("Size") }
+            val sortChoices = waitForText(activity, decor, 720, 1600) { it.contains("Size") && it.contains("Folder") }
+            assertTrue("Folder sort stays available: $sortChoices", sortChoices.contains("Folder"))
             collectViews(decor).filterIsInstance<Button>().first { it.text == "Size" }.performClick()
             val descTexts = waitForText(activity, decor, 720, 1600) { texts ->
                 val iL = texts.indexOf(names[2])
@@ -528,6 +529,53 @@ class RecoveryActivityUiTest {
             assertTrue("List order restored: $restoredTexts", restoredTexts.indexOf(names[0]) < restoredTexts.indexOf(names[2]))
             val restoredCheck = collectViews(decor).filterIsInstance<CheckBox>().first { it.contentDescription == "Select ${names[0]}" }
             assertTrue("Selection retained after returning to List", restoredCheck.isChecked)
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun longSearchLocationKeepsSubfoldersOnScreen() {
+        val longName = "VeryLongFolderNameThatWouldPushSubfoldersOffTheCoverScreen"
+        File(tempStorageRoot, "$longName/note.txt").apply {
+            parentFile?.mkdirs()
+            writeText("note")
+        }
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also {
+            it.get().automaticIndexDownloadModelForTest = false
+        }.start().resume()
+        try {
+            val activity = controller.get()
+            val decor = activity.window.decorView
+            waitForText(activity, decor, 720, 1600) { it.contains("Files") }
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Files" }.performClick()
+            waitForText(activity, decor, 720, 1600) { it.contains(longName) }
+            clickRow(decor, longName)
+            waitForText(activity, decor, 720, 1600) { it.contains("note.txt") }
+            collectViews(decor).filterIsInstance<EditText>().first().setText("note")
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Find" }.performClick()
+            val texts = waitForText(activity, decor, 720, 1600) { it.any { t -> t.startsWith("Subfolders:") } }
+            assertTrue(texts.any { it.startsWith("Location:") })
+            measureAndLayout(decor, 720, 1600)
+            fun screenLeft(view: View): Int {
+                var x = view.left
+                var p = view.parent
+                while (p is View) {
+                    x += p.left
+                    p = p.parent
+                }
+                return x
+            }
+            val location = collectViews(decor).filterIsInstance<Button>().first { it.text.startsWith("Location:") }
+            val subfolders = collectViews(decor).filterIsInstance<Button>().first { it.text.startsWith("Subfolders:") }
+            val locationRight = screenLeft(location) + location.width
+            val subLeft = screenLeft(subfolders)
+            val subRight = subLeft + subfolders.width
+            assertTrue(
+                "Subfolders ($subLeft..$subRight) must stay on the 720px cover beside Location ($locationRight)",
+                subLeft >= locationRight - 4 && subRight <= 720 && subfolders.width >= 48
+            )
         } finally {
             controller.pause().stop().destroy()
         }

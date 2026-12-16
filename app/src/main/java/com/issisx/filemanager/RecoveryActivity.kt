@@ -2727,10 +2727,8 @@ class RecoveryActivity : Activity() {
 
     private fun searchPage() {
         val scopeBar = UiKit.horizontal(this)
-        scopeBar.addView(
-            UiKit.chip(this, "Location: ${if (searchScope.folder.isEmpty()) "Storage" else searchScope.folder.substringAfterLast('/')}", selected = false) { chooseScope() },
-            LinearLayout.LayoutParams(-2, dp(48)).apply { marginEnd = dp(8) }
-        )
+        val locationChip = UiKit.chip(this, "Location: ${if (searchScope.folder.isEmpty()) "Storage" else searchScope.folder.substringAfterLast('/')}", selected = false) { chooseScope() }
+        scopeBar.addView(locationChip, LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(8) })
         scopeBar.addView(
             UiKit.chip(this, if (searchScope.recursive) "Subfolders: on" else "Subfolders: off", selected = searchScope.recursive) {
                 searchScope = searchScope.copy(recursive = !searchScope.recursive)
@@ -2774,7 +2772,7 @@ class RecoveryActivity : Activity() {
         )
         content.addView(toolbar, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
         if (sortMenuOpen) {
-            content.addView(sortFieldPanel(listOf("Best match", "Name", "Size", "Date", "Type"), searchSort) { field ->
+            content.addView(sortFieldPanel(listOf("Best match", "Name", "Size", "Date", "Type", "Folder"), searchSort) { field ->
                 val next = pickListSort(searchSort, field)
                 sortMenuOpen = false
                 selectSort(next)
