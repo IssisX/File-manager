@@ -18,16 +18,17 @@ object WorkStatus {
 
     const val FINDING = "Finding your files"
     const val SEARCHABLE = "Making files searchable"
-    const val FINISHED = "All files are searchable"
+    /** Neutral: a finished pass can still leave unreadable or unsupported files without content. */
+    const val FINISHED = "Search is up to date"
     const val PAUSED = "Paused making files searchable"
     const val ON_DEVICE = "On this phone, free. Keep using the app."
     const val RESUME = "Resume"
 
     private val progressPattern = Regex("""^(?:Indexing|Checking) file (\d+) of (\d+)""")
 
-    fun count(n: Int): String = NumberFormat.getIntegerInstance(Locale.getDefault()).format(n)
+    fun count(n: Long): String = NumberFormat.getIntegerInstance(Locale.getDefault()).format(n)
 
-    fun finding(found: Int?): Line =
+    fun finding(found: Long?): Line =
         Line(if (found != null && found > 0) "$FINDING · ${count(found)} found" else "$FINDING…", ON_DEVICE)
 
     /** Translate raw progress from [Index] into a plain headline with a measurable percentage. */
@@ -39,7 +40,7 @@ object WorkStatus {
             if (total > 0) {
                 val clamped = done.coerceIn(0, total)
                 val percent = ((clamped.toLong() * 100) / total).toInt()
-                return Line("$SEARCHABLE · ${count(clamped)} of ${count(total)}", ON_DEVICE, percent)
+                return Line("$SEARCHABLE · ${count(clamped.toLong())} of ${count(total.toLong())}", ON_DEVICE, percent)
             }
         }
         return Line("$SEARCHABLE…", ON_DEVICE)
