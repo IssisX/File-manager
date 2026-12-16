@@ -961,6 +961,8 @@ class RecoveryActivityUiTest {
             val composerTexts = waitForText(activity, decor, 720, 1600) { it.contains("Build local plan ($0)") }
             assertTrue("Local-first $0 CTA visible: $composerTexts", composerTexts.contains("Build local plan ($0)"))
             assertTrue("Model selector visible in Goal planner: $composerTexts", composerTexts.contains("Haiku · 1×"))
+            assertTrue("All four presets must be exposed: $composerTexts",
+                composerTexts.containsAll(listOf("Organize docs", "Recover space", "Archive media", "Find duplicates")))
 
             // Enter natural-language goal and run local-first analysis ($0)
             val goalField = collectViews(decor).filterIsInstance<EditText>().first { it.contentDescription == "File management goal" }
@@ -1398,7 +1400,7 @@ class RecoveryActivityUiTest {
 
             collectViews(decor).filterIsInstance<Button>().first { it.text == "Files" }.performClick()
             val rootTexts = waitForText(activity, decor, 720, 1600) { it.contains("EmptyBox") && it.contains("Documents") }
-            assertTrue("Idle empty folder should say 'Empty' instead of stuck 'Calculating size…': $rootTexts", rootTexts.contains("Empty"))
+            assertTrue("Missing catalog totals must not claim a folder is empty: $rootTexts", rootTexts.contains("No files cataloged"))
             assertFalse("Idle empty folder must not show 'Calculating size…': $rootTexts", rootTexts.contains("Calculating size…"))
 
             // Verify ListView adapter recycles folder views (getViewTypeCount == 2) without duplicating views.
@@ -1603,6 +1605,34 @@ class RecoveryActivityUiTest {
             assertTrue("Zero indeterminate spinners on failed index load", collectViews(container).filterIsInstance<ProgressBar>().none { it.isIndeterminate })
             collectViews(container).filterIsInstance<Button>().first { it.text == "Retry" }.performClick()
             assertTrue("Retry CTA must invoke onRefreshOverview", retried)
+
+            val emptyIndex = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+            IndexUi.renderIndexPage(
+                activity = activity,
+                parent = emptyIndex,
+                overview = StorageToolkit.IndexOverview("Text-only", false, 0, 0, 0, 0, "", emptyList()),
+                overviewLoading = false,
+                overviewError = null,
+                busy = false,
+                latestReport = "",
+                showIssues = true,
+                safTreeUri = null,
+                safHits = emptyList(),
+                safSearchPerformed = false,
+                onRefreshOverview = {},
+                onIndexDeviceFiles = {},
+                onToggleIssues = {},
+                onChooseExternalFolder = {},
+                onIndexExternalFolder = { _, _ -> },
+                onSearchExternalFolder = {},
+                onCompareExternalModes = {},
+                onOpenExternalHit = { _, _ -> }
+            )
+            measureAndLayout(emptyIndex, 720, 1600)
+            val emptyTexts = visibleTexts(emptyIndex)
+            assertTrue("An empty index must not claim to be ready", emptyTexts.contains("No searchable files indexed yet"))
+            assertTrue("Zero records must not claim successful extraction", emptyTexts.contains("No files processed yet."))
+            assertFalse("Do not advertise complete file coverage", emptyTexts.contains("All supported files extracted cleanly."))
         } finally {
             controller.pause().stop().destroy()
         }

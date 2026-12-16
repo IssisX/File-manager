@@ -540,7 +540,9 @@ class RecoveryActivity : Activity() {
             LinearLayout.LayoutParams(-2, dp(48)).apply { marginStart = dp(6) }
         )
         selectionBar.addView(
-            UiKit.button(this, "More ▾", primary = false) { selectionActions() },
+            UiKit.button(this, "More ▾", primary = false) { selectionActions() }.apply {
+                contentDescription = "Selected item actions"
+            },
             LinearLayout.LayoutParams(-2, dp(48)).apply { marginStart = dp(6) }
         )
         root.addView(selectionBar)
@@ -1591,7 +1593,7 @@ class RecoveryActivity : Activity() {
         holder.countLabel.text = when {
             total != null -> UiKit.plural(total.count, "file")
             analyzing -> "Calculating size…"
-            else -> "Empty"
+            else -> "No files cataloged"
         }
         if (total != null) {
             holder.sizeLabel.text = bytes(total.bytes)
@@ -1646,28 +1648,36 @@ class RecoveryActivity : Activity() {
             LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(10) }
         )
         val details = UiKit.vertical(this)
+        // Let the filename use the full remaining row width. Keep size and type
+        // on the metadata line so longer names are readable on the cover display.
         val nameLabel = UiKit.label(this, "", 14f, UiKit.INK, bold = true).apply {
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.MIDDLE
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            breakStrategy = android.text.Layout.BREAK_STRATEGY_BALANCED
+            hyphenationFrequency = android.text.Layout.HYPHENATION_FREQUENCY_NONE
+        }
+        details.addView(nameLabel, LinearLayout.LayoutParams(-1, -2))
+        val metaRow = UiKit.horizontal(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(1), 0, 0)
         }
         val pathLabel = UiKit.label(this, "", 11.5f, UiKit.MUTED).apply {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.MIDDLE
-            setPadding(0, dp(1), 0, 0)
         }
-        details.addView(nameLabel)
-        details.addView(pathLabel)
-        row.addView(details, LinearLayout.LayoutParams(0, -2, 1f))
-
-        val metaCol = UiKit.vertical(this).apply { gravity = Gravity.END }
-        val sizeLabel = UiKit.label(this, "", 13f, UiKit.INK, bold = true).apply { gravity = Gravity.END }
+        val sizeLabel = UiKit.label(this, "", 11.5f, UiKit.INK, bold = true).apply {
+            maxLines = 1
+            gravity = Gravity.END
+        }
         val typeTag = UiKit.label(this, "", 10.5f, UiKit.MUTED, bold = true).apply {
             gravity = Gravity.END
             maxLines = 1
         }
-        metaCol.addView(sizeLabel)
-        metaCol.addView(typeTag)
-        row.addView(metaCol, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(10) })
+        metaRow.addView(pathLabel, LinearLayout.LayoutParams(0, -2, 1f))
+        metaRow.addView(sizeLabel, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
+        metaRow.addView(typeTag, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(6) })
+        details.addView(metaRow, LinearLayout.LayoutParams(-1, -2))
+        row.addView(details, LinearLayout.LayoutParams(0, -2, 1f))
         outer.addView(row)
         val matchHeader = UiKit.label(this, "", 11f, UiKit.ACCENT, bold = true).apply {
             setPadding(dp(8), dp(4), 0, 0)
@@ -1775,7 +1785,9 @@ class RecoveryActivity : Activity() {
         val nameLabel = UiKit.label(this, "", 13f, UiKit.INK, bold = true).apply {
             minLines = 2
             maxLines = 2
-            ellipsize = TextUtils.TruncateAt.MIDDLE
+            ellipsize = TextUtils.TruncateAt.END
+            breakStrategy = android.text.Layout.BREAK_STRATEGY_BALANCED
+            hyphenationFrequency = android.text.Layout.HYPHENATION_FREQUENCY_NONE
             gravity = Gravity.START
             setPadding(0, dp(2), dp(4), dp(4))
         }
@@ -1876,7 +1888,7 @@ class RecoveryActivity : Activity() {
                 holder.subLabel.visibility = View.GONE
             }
             else -> {
-                holder.sizeLabel.text = "Empty"
+                holder.sizeLabel.text = "No files cataloged"
                 holder.sizeLabel.setTextColor(UiKit.MUTED)
                 holder.subLabel.visibility = View.GONE
             }

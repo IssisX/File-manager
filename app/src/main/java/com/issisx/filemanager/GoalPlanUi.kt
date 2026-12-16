@@ -11,7 +11,6 @@ import android.view.Gravity
 import android.view.View
 import android.widget.CheckBox
 import android.widget.EditText
-import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
@@ -92,7 +91,7 @@ object GoalPlanUi {
         composer.addView(
             UiKit.label(
                 activity,
-                "Describe what to organize or recover. Run locally ($0) or refine with paid Claude AI.",
+                "What do you want to organize or recover?",
                 12.5f,
                 UiKit.MUTED
             ),
@@ -123,30 +122,29 @@ object GoalPlanUi {
         }
         composer.addView(goalInput, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 4) })
 
-        // Quick preset chips
-        val presetScroll = HorizontalScrollView(activity).apply {
-            isHorizontalScrollBarEnabled = false
-            clipToPadding = false
-        }
-        val presetRow = UiKit.horizontal(activity)
-        QUICK_GOALS.forEachIndexed { idx, preset ->
-            val shortLabel = when (idx) {
-                0 -> "Organize documents"
-                1 -> "Recover space safely"
-                2 -> "Archive large media"
-                else -> "Find duplicates"
-            }
-            presetRow.addView(
-                UiKit.chip(activity, shortLabel, selected = false) {
+        // Keep every preset discoverable without horizontal scrolling on the cover display.
+        val presetLabels = listOf("Organize docs", "Recover space", "Archive media", "Find duplicates")
+        val columns = if (UiKit.isWideScreen(activity)) 4 else 2
+        QUICK_GOALS.indices.chunked(columns).forEach { indices ->
+            val presetRow = UiKit.horizontal(activity)
+            indices.forEachIndexed { position, idx ->
+                val preset = QUICK_GOALS[idx]
+                val chip = UiKit.chip(activity, presetLabels[idx], selected = false) {
                     goalInput.setText(preset)
                     goalInput.setSelection(preset.length)
                     callbacks.onDraftGoalChanged(preset)
-                },
-                LinearLayout.LayoutParams(-2, -2).apply { if (idx > 0) marginStart = UiKit.dp(activity, 6) }
-            )
+                }.apply {
+                    setPadding(UiKit.dp(activity, 6), 0, UiKit.dp(activity, 6), 0)
+                }
+                presetRow.addView(
+                    chip,
+                    LinearLayout.LayoutParams(0, UiKit.dp(activity, 48), 1f).apply {
+                        if (position > 0) marginStart = UiKit.dp(activity, 6)
+                    }
+                )
+            }
+            composer.addView(presetRow, LinearLayout.LayoutParams(-1, -2))
         }
-        presetScroll.addView(presetRow)
-        composer.addView(presetScroll, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 4) })
 
         // Scope picker row
         val scopeRow = UiKit.horizontal(activity).apply { gravity = Gravity.CENTER_VERTICAL }
@@ -189,7 +187,7 @@ object GoalPlanUi {
         localBox.addView(
             UiKit.label(
                 activity,
-                "Matches filenames, SHA-256 duplicates, and indexed text locally. Sends nothing to Anthropic.",
+                "Uses filenames, exact duplicates and indexed text. Stays on-device.",
                 11.5f,
                 UiKit.MUTED
             ).apply { setPadding(0, UiKit.dp(activity, 3), 0, UiKit.dp(activity, 8)) }
@@ -231,7 +229,7 @@ object GoalPlanUi {
             parent = paidBox,
             selectedModel = selectedModel,
             disabled = busy,
-            subtitle = "Haiku, Sonnet, and Opus use your Anthropic API key and bill per token (you approve estimated cost before sending).",
+            subtitle = "Uses your API key. Review the token cost estimate before sending.",
             onSelect = { chosen ->
                 activePaidModel = chosen
                 paidButton.text = paidCtaLabel(chosen)

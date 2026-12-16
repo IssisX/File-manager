@@ -62,8 +62,9 @@ object IndexUi {
             paused -> "Indexing paused — stays stopped until you tap Resume"
             overview == null && overviewError != null -> "Could not read search index"
             overview == null -> "Checking on-device search…"
-            overview.neuralReady -> "Smart meaning + text search ready"
-            else -> "Text & image OCR search ready"
+            overview.indexedFiles == 0 -> "No searchable files indexed yet"
+            overview.neuralReady -> "Smart meaning + text search available"
+            else -> "Text & image OCR search available"
         }
         headText.addView(
             UiKit.label(
@@ -183,8 +184,9 @@ object IndexUi {
                 when {
                     overview == null && overviewError != null -> "Index status unavailable."
                     overview == null -> "Checking indexed files…"
-                    issueCount == 0 -> "All supported files extracted cleanly."
-                    else -> "${UiKit.plural(issueCount, "file")} had partial text or could not be read."
+                    overview.totalEntries == 0 -> "No files processed yet."
+                    issueCount == 0 -> "No extraction issues recorded for processed files."
+                    else -> "Showing ${UiKit.plural(issueCount, "recorded issue")}. Some files could not be fully read."
                 },
                 12.5f,
                 UiKit.MUTED
@@ -194,7 +196,7 @@ object IndexUi {
         covBtns.addView(
             UiKit.button(
                 activity,
-                if (showIssues) "Hide issues" else "View issues ($issueCount)",
+                if (showIssues) "Hide issues" else if (issueCount >= 80) "View issues (80+)" else "View issues ($issueCount)",
                 primary = false,
                 enabled = overview != null,
                 action = onToggleIssues
@@ -213,7 +215,7 @@ object IndexUi {
         )
         covCard.addView(covBtns)
         if (showIssues && overview != null) {
-            val issueText = if (overview.issues.isEmpty()) "No incomplete or unreadable files."
+            val issueText = if (overview.issues.isEmpty()) "No extraction issues recorded."
             else overview.issues.joinToString("\n") {
                 it.path + " · " + it.state + (if (it.detail.isNotBlank()) " (${it.detail})" else "")
             }
