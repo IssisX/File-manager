@@ -199,10 +199,10 @@ def index_rate(device, out):
             plan.append((p, "DCIM/Camera", "IMG_2025%04d_" + str(i) + ".jpg", 40))
         for i in range(3):
             p = folder / f"shot{i}.png"
-            text = ("Order #%d confirmed. Delivery Tuesday. Total $%d.42. Contact support about the Falcon "
-                    "invoice and the tax summary for quarter %d. " % (4400 + i, 80 + i, i + 1)) * 6
-            subprocess.check_call(["convert", "-size", "1080x2400", "-background", "white", "-fill", "black",
-                                   "-font", "DejaVu-Sans", "-pointsize", "44", "caption:" + text, str(p)])
+            lines = "\n".join(["Order #%d confirmed" % (4400 + i), "Delivery Tuesday", "Total $%d.42" % (80 + i),
+                               "Contact support about the Falcon", "invoice and the tax summary", "for quarter %d." % (i + 1)] * 5)
+            subprocess.check_call(["convert", "-size", "1080x2400", "xc:white", "-fill", "black",
+                                   "-pointsize", "44", "-annotate", "+60+120", lines, str(p)])
             plan.append((p, "Pictures/Screenshots", "Screenshot_2025%04d_" + str(i) + ".png", 40))
         for i in range(3):
             p = folder / f"chat{i}.jpg"
