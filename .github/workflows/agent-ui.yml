@@ -61,6 +61,11 @@ jobs:
           gradle-version: '8.11.1'
       - name: Build debug APK
         run: gradle --no-daemon :app:assembleDebug
+      - name: Install image tools for fixtures
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq imagemagick fonts-dejavu-core >/dev/null
+          convert -version | head -1
       - name: Enable emulator acceleration
         run: |
           test -e /dev/kvm
