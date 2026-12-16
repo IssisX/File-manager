@@ -32,7 +32,7 @@ object Haiku {
             shortName = "Haiku",
             inputUsdPerMTok = 0.10,
             outputUsdPerMTok = 0.50,
-            relativeCostLabel = "1×",
+            relativeCostLabel = "lowest price",
             costGuidance = "Paid Anthropic API (billed per token, not $0). Lowest Claude rate. $0.10/M in · $0.50/M out " +
                 "for prompts up to 100,000 tokens; $0.50/M in · $2.50/M out above that.",
             longPromptTokens = 100_000,
@@ -44,7 +44,7 @@ object Haiku {
             shortName = "Sonnet",
             inputUsdPerMTok = 2.00,
             outputUsdPerMTok = 10.00,
-            relativeCostLabel = "20×",
+            relativeCostLabel = "20× the price",
             costGuidance = "Paid Anthropic API, about 20× the lowest Claude rate. $2.00/M in · $10.00/M out."
         ),
         OPUS(
@@ -52,7 +52,7 @@ object Haiku {
             shortName = "Opus",
             inputUsdPerMTok = 4.00,
             outputUsdPerMTok = 20.00,
-            relativeCostLabel = "40×",
+            relativeCostLabel = "40× the price",
             costGuidance = "Paid Anthropic API, about 40× the lowest Claude rate. $4.00/M in · $20.00/M out."
         );
 
@@ -529,7 +529,7 @@ Rules:
     }
 
     private fun formatUsage(model: ClaudeModel, inTok: Int, outTok: Int): String {
-        val base = "Claude (${model.relativeCostLabel}) · in ${if (inTok >= 0) inTok else "?"} · out ${if (outTok >= 0) outTok else "?"} tokens"
+        val base = "${model.shortName} · in ${if (inTok >= 0) inTok else "?"} · out ${if (outTok >= 0) outTok else "?"} tokens"
         return if (inTok >= 0 && outTok >= 0) {
             val usd = actualUsd(model, inTok, outTok)
             val costStr = if (usd < 0.0001) "<$0.0001" else String.format(Locale.US, "~$%.4f", usd)

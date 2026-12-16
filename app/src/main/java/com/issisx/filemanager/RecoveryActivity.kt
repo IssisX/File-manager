@@ -357,8 +357,12 @@ class RecoveryActivity : Activity() {
         }
         header.addView(overflowButton, LinearLayout.LayoutParams(dp(48), dp(48)))
         header.addView(
-            UiKit.button(this, "Settings", primary = false) { preferences() },
-            LinearLayout.LayoutParams(-2, dp(48))
+            UiKit.button(this, "⚙", primary = false) { preferences() }.apply {
+                contentDescription = "Settings"
+                textSize = 20f
+                setPadding(0, 0, 0, 0)
+            },
+            LinearLayout.LayoutParams(dp(48), dp(48))
         )
         root.addView(header)
 
@@ -369,7 +373,7 @@ class RecoveryActivity : Activity() {
             setBackgroundColor(UiKit.SURFACE)
         }
         query = EditText(this).apply {
-            hint = "Search files  ·  *.zip"
+            hint = "Search all files"
             setHintTextColor(UiKit.MUTED)
             setTextColor(UiKit.INK)
             textSize = 14f
@@ -1632,18 +1636,24 @@ class RecoveryActivity : Activity() {
             }
         }
 
-        val refreshBtn = UiKit.button(
-            this,
-            if (analyzing) "${WorkStatus.FINDING}…" else "Refresh folder sizes",
-            primary = false,
-            enabled = !analyzing
-        ) { scan() }
-        rightCol.addView(refreshBtn, LinearLayout.LayoutParams(-1, dp(48)).apply { bottomMargin = dp(8) })
-
-        if (s != null) {
-            val techSummary = "Indexed files: ${s.count}\nTotal size: ${bytes(s.bytes)}\nPending folders: ${s.pending}\nSkipped: ${s.skipped}\nPending metadata updates: ${s.provisional}"
-            content.addView(UiKit.expandableDetails(this, techSummary, labelClosed = "Scan details ▾", labelOpen = "Scan details ▴"))
+        // Sizes refresh by themselves; a quiet Rescan stays for after big copies from a computer.
+        val rescanRow = UiKit.horizontal(this).apply { gravity = Gravity.END or Gravity.CENTER_VERTICAL }
+        if (s != null && !analyzing) {
+            rescanRow.addView(
+                UiKit.label(this, "${UiKit.plural(s.count, "file")} found", UiKit.TEXT_META, UiKit.MUTED),
+                LinearLayout.LayoutParams(0, -2, 1f)
+            )
         }
+        rescanRow.addView(
+            UiKit.button(
+                this,
+                if (analyzing) "${WorkStatus.FINDING}…" else RESCAN_LABEL,
+                primary = false,
+                enabled = !analyzing
+            ) { scan() },
+            LinearLayout.LayoutParams(-2, dp(48))
+        )
+        rightCol.addView(rescanRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
     }
 
     /** Live, plain status for the Search inside files row on Storage. */
@@ -2126,26 +2136,26 @@ class RecoveryActivity : Activity() {
                     }
                 }
             }
+            // Folder tiles: name first, then size and count underneath (not above the name).
             total != null && total.count == 0L -> {
-                holder.sizeLabel.text = "0 files"
-                holder.sizeLabel.setTextColor(UiKit.MUTED)
-                holder.subLabel.visibility = View.GONE
+                holder.sizeLabel.text = ""
+                holder.subLabel.text = "Empty"
+                holder.subLabel.visibility = View.VISIBLE
             }
             total != null -> {
-                holder.sizeLabel.text = bytes(total.bytes)
-                holder.sizeLabel.setTextColor(UiKit.INK)
-                holder.subLabel.text = UiKit.plural(total.count, "file")
+                holder.sizeLabel.text = ""
+                holder.subLabel.text = bytes(total.bytes) + " · " + UiKit.plural(total.count, "file")
                 holder.subLabel.visibility = View.VISIBLE
             }
             analyzing -> {
-                holder.sizeLabel.text = "Calculating…"
-                holder.sizeLabel.setTextColor(UiKit.MUTED)
-                holder.subLabel.visibility = View.GONE
+                holder.sizeLabel.text = ""
+                holder.subLabel.text = "Calculating…"
+                holder.subLabel.visibility = View.VISIBLE
             }
             else -> {
-                holder.sizeLabel.text = "Size unknown"
-                holder.sizeLabel.setTextColor(UiKit.MUTED)
-                holder.subLabel.visibility = View.GONE
+                holder.sizeLabel.text = ""
+                holder.subLabel.text = "Folder"
+                holder.subLabel.visibility = View.VISIBLE
             }
         }
         if (match != null && match.evidence.isNotBlank()) {
@@ -2284,7 +2294,7 @@ class RecoveryActivity : Activity() {
         panel.addView(UiKit.label(this, "Sort by", UiKit.TEXT_META, UiKit.MUTED, bold = true).apply {
             setPadding(dp(4), 0, 0, dp(8))
         })
-        val scroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+        val scroll = HorizontalScrollView(this).apply { isHorizontalFadingEdgeEnabled = true; setFadingEdgeLength(dp(32)); isHorizontalScrollBarEnabled = false }
         val row = UiKit.horizontal(this)
         val active = listSortField(current)
         fields.forEachIndexed { index, field ->
@@ -2389,7 +2399,7 @@ class RecoveryActivity : Activity() {
         }
         content.addView(bar)
 
-        val chipScroll = HorizontalScrollView(this).apply {
+        val chipScroll = HorizontalScrollView(this).apply { isHorizontalFadingEdgeEnabled = true; setFadingEdgeLength(dp(32));
             isHorizontalScrollBarEnabled = false
             clipToPadding = false
         }
@@ -2471,7 +2481,7 @@ class RecoveryActivity : Activity() {
 
     private fun largestPage() {
         val filtered = largestSort.sorted(largestItems.filter { largestCategory.matches(it) }) { it }
-        val chipScroll = HorizontalScrollView(this).apply {
+        val chipScroll = HorizontalScrollView(this).apply { isHorizontalFadingEdgeEnabled = true; setFadingEdgeLength(dp(32));
             isHorizontalScrollBarEnabled = false
             clipToPadding = false
         }
@@ -2486,7 +2496,7 @@ class RecoveryActivity : Activity() {
         chipScroll.addView(chipRow)
         content.addView(chipScroll, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
 
-        val tools = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+        val tools = HorizontalScrollView(this).apply { isHorizontalFadingEdgeEnabled = true; setFadingEdgeLength(dp(32)); isHorizontalScrollBarEnabled = false }
         val toolRow = UiKit.horizontal(this).apply { gravity = Gravity.CENTER_VERTICAL }
         toolRow.addView(
             UiKit.chip(this, listSortChipText(largestSort), selected = true) {
@@ -2567,7 +2577,7 @@ class RecoveryActivity : Activity() {
                         this,
                         R.drawable.ic_file_outline,
                         "No files found yet",
-                        "Refresh folder sizes from Storage to scan your device."
+                        "Tap Rescan storage on the Storage page to look again."
                     )
                 )
             }
@@ -3889,7 +3899,18 @@ class RecoveryActivity : Activity() {
             isBusy = { isIndexingActive() },
             onStatus = { setStatus(it) },
             onOpenIndex = { switch("Index") },
-            onKeyChanged = { render(false) }
+            onKeyChanged = { render(false) },
+            searchSummary = when {
+                isIndexingActive() -> "Reading files now. " + (indexOverview?.let { UiKit.plural(it.indexedFiles, "file") + " searchable so far." } ?: "")
+                automaticIndexPaused -> "Paused. " + (indexOverview?.let { UiKit.plural(it.indexedFiles, "file") + " searchable." } ?: "")
+                else -> indexOverview?.let { UiKit.plural(it.indexedFiles, "file") + " searchable. New files are read by themselves." }
+                    ?: "Reads text from your documents, notes and pictures on this phone, for free."
+            },
+            autoReadOn = !automaticIndexPaused,
+            onAutoReadChanged = { on ->
+                if (on) indexBatch() else pauseDeviceIndexing()
+                render(false)
+            }
         )
     }
 
@@ -6078,6 +6099,7 @@ class RecoveryActivity : Activity() {
     }
 
     companion object {
+        const val RESCAN_LABEL = "Rescan storage"
         internal fun duplicateOffloadTargets(members: List<Recovery.Item>, selectedPaths: Set<String>): List<Recovery.Item> {
             val picked = members.filter { it.path in selectedPaths }
             return if (picked.isNotEmpty()) picked else members.drop(1)

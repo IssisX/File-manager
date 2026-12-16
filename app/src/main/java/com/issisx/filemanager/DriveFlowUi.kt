@@ -26,6 +26,25 @@ import java.util.concurrent.ExecutorService
  *   with technical diagnostics tucked behind collapsible Details.
  */
 object DriveFlowUi {
+    /** An upload error in words a person can act on. Unknown errors keep a short form of the original. */
+    fun plainUploadError(raw: String): String {
+        val m = raw.trim()
+        val low = m.lowercase()
+        return when {
+            m.isEmpty() -> "Upload failed. Tap Retry."
+            "quota" in low || "storagequotaexceeded" in low -> "Google Drive is full. Free space in Drive, then retry."
+            "401" in low || "unauthorized" in low || "invalid_grant" in low || "token" in low && "expired" in low ->
+                "Google sign-in expired. Sign in again, then retry."
+            "403" in low || "forbidden" in low || "insufficient" in low -> "Google did not allow this upload. Choose the folder again, then retry."
+            "404" in low || "not found" in low && "file" !in low -> "The Drive folder is gone. Choose another folder."
+            "unknownhost" in low || "unable to resolve" in low || "timeout" in low || "timed out" in low || "network" in low ->
+                "No internet connection. It will retry when you're back online."
+            "enoent" in low || "no such file" in low || "filenotfound" in low -> "The file was moved or deleted on this phone."
+            "changed while" in low || "modified during" in low -> "The file changed during upload. Retry to send the new version."
+            else -> if (m.length > 140) m.take(137) + "…" else m
+        }
+    }
+
 
     /** Live banner shown at the top of non-Transfer pages during an active upload (updated in place). */
     class LiveBannerHolder(private val activity: Activity) {
@@ -943,9 +962,10 @@ object DriveFlowUi {
                 }
             )
         }
-        statCell(pending.size.toString(), if (failed.isNotEmpty()) "Pending (${failed.size} failed)" else "Pending", if (failed.isNotEmpty()) UiKit.DANGER else UiKit.INK)
-        statCell(ready.size.toString(), "Backed up", UiKit.SUCCESS)
-        statCell(removedHistory.size.toString(), "Freed", UiKit.MUTED)
+        statCell(WorkStatus.count((pending.size - failed.size).coerceAtLeast(0).toLong()), "Waiting", UiKit.INK)
+        if (failed.isNotEmpty()) statCell(WorkStatus.count(failed.size.toLong()), "Failed", UiKit.DANGER)
+        statCell(WorkStatus.count(ready.size.toLong()), "Backed up", UiKit.SUCCESS)
+        statCell(WorkStatus.count(removedHistory.size.toLong()), "Freed", UiKit.MUTED)
         summaryCard.addView(statsRow)
 
         summaryCard.addView(
@@ -1097,7 +1117,7 @@ object DriveFlowUi {
                 card.addView(
                     UiKit.label(
                         activity,
-                        entry.lastError,
+                        plainUploadError(entry.lastError),
                         12f,
                         if (entry.status == OffloadJournal.Status.FAILED) UiKit.DANGER else UiKit.MUTED
                     ).apply { setPadding(0, UiKit.dp(activity, 4), 0, UiKit.dp(activity, 4)) }
@@ -1203,7 +1223,7 @@ object DriveFlowUi {
             }
             if (result.failures.isNotEmpty()) {
                 append("Files needing attention:\n")
-                append(result.failures.take(100).joinToString("\n") { "${it.path} · ${it.message}" })
+                append(result.failures.take(100).joinToString("\n") { "${it.path.substringAfterLast('/')} · ${plainUploadError(it.message)}" })
                 if (result.failures.size > 100) append("\n+${result.failures.size - 100} more")
             }
         }.trim()

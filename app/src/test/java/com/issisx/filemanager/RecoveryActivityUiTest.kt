@@ -280,17 +280,17 @@ class RecoveryActivityUiTest {
         try {
             val activity = controller.get()
             val decor = activity.window.decorView
-            val finished = waitForText(activity, decor, 720, 1600) { it.contains("Refresh folder sizes") && it.contains("zebra_large.bin").not() && it.contains("Largest files") }
-            assertTrue("First scan should finish: $finished", finished.contains("Refresh folder sizes"))
+            val finished = waitForText(activity, decor, 720, 1600) { it.contains("Rescan storage") && it.contains("zebra_large.bin").not() && it.contains("Largest files") }
+            assertTrue("First scan should finish: $finished", finished.contains("Rescan storage"))
             clickRow(decor, "Largest files")
             val beforeAdd = waitForText(activity, decor, 720, 1600) { it.contains("zebra_large.bin") }
             assertFalse(beforeAdd.contains("arrived_after_pause.bin"))
             collectViews(decor).filterIsInstance<Button>().first { it.text == "Storage" }.performClick()
-            waitForText(activity, decor, 720, 1600) { it.contains("Refresh folder sizes") }
+            waitForText(activity, decor, 720, 1600) { it.contains("Rescan storage") }
 
             File(tempStorageRoot, "Documents/arrived_after_pause.bin").writeBytes(ByteArray(64 * 1024))
             activity.beforeCensusWorkForTest = { gate.await(8, TimeUnit.SECONDS) }
-            collectViews(decor).filterIsInstance<Button>().first { it.text == "Refresh folder sizes" }.performClick()
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Rescan storage" }.performClick()
             val started = waitForText(activity, decor, 720, 1600) { texts ->
                 texts.any { it.startsWith("Finding your files") }
             }
@@ -416,9 +416,9 @@ class RecoveryActivityUiTest {
         try {
             val activity = controller.get()
             val decor = activity.window.decorView
-            waitForText(activity, decor, 720, 1600) { it.contains("Settings") }
+            waitForText(activity, decor, 720, 1600) { it.contains("Storage") }
 
-            collectViews(decor).filterIsInstance<Button>().first { it.text == "Settings" }.performClick()
+            collectViews(decor).filterIsInstance<Button>().first { it.contentDescription == "Settings" }.performClick()
             Shadows.shadowOf(activity.mainLooper).idle()
 
             val dialog = ShadowAlertDialog.getLatestAlertDialog()
@@ -1152,9 +1152,9 @@ class RecoveryActivityUiTest {
         try {
             val activity = controller.get()
             val decor = activity.window.decorView
-            waitForText(activity, decor, 720, 1600) { it.contains("Settings") }
+            waitForText(activity, decor, 720, 1600) { it.contains("Storage") }
 
-            collectViews(decor).filterIsInstance<Button>().first { it.text == "Settings" }.performClick()
+            collectViews(decor).filterIsInstance<Button>().first { it.contentDescription == "Settings" }.performClick()
             Shadows.shadowOf(activity.mainLooper).idle()
 
             val dialog = ShadowAlertDialog.getLatestAlertDialog()
@@ -1659,7 +1659,7 @@ class RecoveryActivityUiTest {
             val activity = controller.get()
             val decor = activity.window.decorView
             // Wait until initial scan completes so analyzing == false.
-            waitForText(activity, decor, 720, 1600) { it.contains("Refresh folder sizes") }
+            waitForText(activity, decor, 720, 1600) { it.contains("Rescan storage") }
 
             collectViews(decor).filterIsInstance<Button>().first { it.text == "Files" }.performClick()
             val rootTexts = waitForText(activity, decor, 720, 1600) {
@@ -1830,7 +1830,7 @@ class RecoveryActivityUiTest {
             val decor = activity.window.decorView
             val idleTexts = waitForText(activity, decor, 720, 1600) { texts ->
                 texts.contains("No folders found yet.") &&
-                    texts.contains("Refresh folder sizes") &&
+                    texts.contains("Rescan storage") &&
                     texts.any { it.startsWith(WorkStatus.FINISHED) }
             }
             assertTrue("Empty idle Storage must show 'No folders found yet.': $idleTexts", idleTexts.contains("No folders found yet."))
@@ -1864,7 +1864,7 @@ class RecoveryActivityUiTest {
             )
             measureAndLayout(container, 720, 1600)
             val errTexts = visibleTexts(container)
-            assertTrue("Error headline must show on overview failure: $errTexts", errTexts.contains("Could not read search index"))
+            assertTrue("Error headline must show on overview failure: $errTexts", errTexts.contains("Not available"))
             assertTrue("Error detail must show: $errTexts", errTexts.contains("Could not read search database"))
             assertFalse("Health card must not say 'Checking indexed files…' on error: $errTexts", errTexts.contains("Checking indexed files…"))
             assertTrue("Zero indeterminate spinners on failed index load", collectViews(container).filterIsInstance<ProgressBar>().none { it.isIndeterminate })
@@ -1895,8 +1895,8 @@ class RecoveryActivityUiTest {
             )
             measureAndLayout(emptyIndex, 720, 1600)
             val emptyTexts = visibleTexts(emptyIndex)
-            assertTrue("An empty index must not claim to be ready", emptyTexts.contains("No searchable files indexed yet"))
-            assertTrue("Zero records must not claim successful extraction", emptyTexts.contains("No files processed yet."))
+            assertTrue("An empty index must not claim to be ready", emptyTexts.contains("No files yet"))
+            assertTrue("Zero records must not claim successful extraction", emptyTexts.contains("Starts by itself after the file scan. Nothing to set up."))
             assertFalse("Do not advertise complete file coverage", emptyTexts.contains("All supported files extracted cleanly."))
         } finally {
             controller.pause().stop().destroy()
@@ -1920,7 +1920,7 @@ class RecoveryActivityUiTest {
         try {
             val activity = controller.get()
             val decor = activity.window.decorView
-            waitForText(activity, decor, 720, 1600) { it.contains("Refresh folder sizes") && it.contains("Exact duplicates") }
+            waitForText(activity, decor, 720, 1600) { it.contains("Rescan storage") && it.contains("Exact duplicates") }
 
             fun tapRow(label: String) {
                 val tv = collectViews(decor).filterIsInstance<TextView>().first { it.text == label }
@@ -2033,7 +2033,7 @@ class RecoveryActivityUiTest {
         try {
             val activity = controller.get()
             val decor = activity.window.decorView
-            waitForText(activity, decor, 720, 1600) { it.contains("Refresh folder sizes") && it.contains("Search inside files") }
+            waitForText(activity, decor, 720, 1600) { it.contains("Rescan storage") && it.contains("Search inside files") }
 
             fun awaitEnabledButton(label: String, timeoutMillis: Long = 10_000L): Button {
                 val deadline = System.currentTimeMillis() + timeoutMillis
@@ -2056,20 +2056,20 @@ class RecoveryActivityUiTest {
             clickRow(decor, "Search inside files")
             Shadows.shadowOf(activity.mainLooper).idle()
 
-            waitForText(activity, decor, 720, 1600) { it.contains("Index device files") && it.contains("Choose folder…") }
+            waitForText(activity, decor, 720, 1600) { it.contains("Check for new files") && it.contains("Choose folder…") }
 
-            // 1. Run "Index device files" twice WITHOUT leaving Index screen.
-            awaitEnabledButton("Index device files").performClick()
-            waitForText(activity, decor, 720, 1600) { it.contains("Latest index run") }
-            val idxNextAgain = awaitEnabledButton("Index device files")
-            assertTrue("Index device files must re-enable after run", idxNextAgain.isEnabled)
+            // 1. Run "Check for new files" twice WITHOUT leaving Index screen.
+            awaitEnabledButton("Check for new files").performClick()
+            waitForText(activity, decor, 720, 1600) { it.contains("Last check") }
+            val idxNextAgain = awaitEnabledButton("Check for new files")
+            assertTrue("Check for new files must re-enable after run", idxNextAgain.isEnabled)
             assertTrue("Choose folder… must re-enable after run", awaitEnabledButton("Choose folder…").isEnabled)
 
             idxNextAgain.performClick()
             waitForText(activity, decor, 720, 1600) { texts ->
                 texts.any { it.contains("Processed 0") && it.contains("reused") }
             }
-            assertTrue("Index device files must stay enabled after second tap", awaitEnabledButton("Index device files").isEnabled)
+            assertTrue("Check for new files must stay enabled after second tap", awaitEnabledButton("Check for new files").isEnabled)
 
             // 2. Attach external folder via Choose folder… and persist tree permission.
             awaitEnabledButton("Choose folder…").performClick()
@@ -2139,7 +2139,7 @@ class RecoveryActivityUiTest {
                 "Search attached folder… must still re-enable after failed search without leaving Index",
                 awaitEnabledButton("Search attached folder…").isEnabled
             )
-            assertTrue("Index device files must still re-enable after failed search", awaitEnabledButton("Index device files").isEnabled)
+            assertTrue("Check for new files must still re-enable after failed search", awaitEnabledButton("Check for new files").isEnabled)
         } finally {
             externalFile.delete()
             providerController.shutdown()
@@ -2160,7 +2160,7 @@ class RecoveryActivityUiTest {
         try {
             val activity = controller.get()
             val decor = activity.window.decorView
-            waitForText(activity, decor, 720, 1600) { it.contains("Refresh folder sizes") && it.contains("Search inside files") }
+            waitForText(activity, decor, 720, 1600) { it.contains("Rescan storage") && it.contains("Search inside files") }
 
             fun awaitEnabledButton(label: String, timeoutMillis: Long = 10_000L): Button {
                 val deadline = System.currentTimeMillis() + timeoutMillis
@@ -2183,10 +2183,10 @@ class RecoveryActivityUiTest {
             clickRow(decor, "Search inside files")
             Shadows.shadowOf(activity.mainLooper).idle()
 
-            waitForText(activity, decor, 720, 1600) { it.contains("Index device files") }
-            val indexBtn = awaitEnabledButton("Index device files")
+            waitForText(activity, decor, 720, 1600) { it.contains("Check for new files") }
+            val indexBtn = awaitEnabledButton("Check for new files")
 
-            // Tap Index device files to start indexing in background...
+            // Tap Check for new files to start indexing in background...
             indexBtn.performClick()
             Shadows.shadowOf(activity.mainLooper).idle()
 
@@ -2562,7 +2562,7 @@ class RecoveryActivityUiTest {
             rowView!!.performClick()
 
             val texts = waitForText(activity, decor, 720, 1600) {
-                it.contains("On-device discovery (No AI)") && it.contains("Optional Claude AI refinement")
+                it.contains("Free plan, made on this phone") && it.contains("Optional: Claude refines it")
             }
             assertTrue("On-device section must carry '$0 · Local' badge: $texts", texts.contains("$0 · Local"))
             assertTrue("On-device CTA must be 'Build local plan ($0)': $texts", texts.contains("Build local plan ($0)"))
@@ -2577,10 +2577,10 @@ class RecoveryActivityUiTest {
             )
 
             // Paid Claude CTA updates live when switching Haiku -> Sonnet without an API key configured
-            val paidBtn = collectViews(decor).filterIsInstance<Button>().first { it.text == "Add a Claude key (1×)…" }
+            val paidBtn = collectViews(decor).filterIsInstance<Button>().first { it.text == "Set up Haiku (paid)…" }
             collectViews(decor).filterIsInstance<Button>().first { it.text == "Sonnet · $2.00" }.performClick()
             Shadows.shadowOf(activity.mainLooper).idle()
-            assertEquals("Paid CTA must update with the tier", "Add a Claude key (20×)…", paidBtn.text.toString())
+            assertEquals("Paid CTA must update with the tier", "Set up Sonnet (paid)…", paidBtn.text.toString())
 
             // Verify 50,000-file catalog local plan completes fast (< 3 seconds) with zero regex bottlenecks
             val syntheticRoot = File(tempStorageRoot, "Synthetic50k")
@@ -2632,7 +2632,7 @@ class RecoveryActivityUiTest {
         try {
             val activity = controller.get()
             val decor = activity.window.decorView
-            waitForText(activity, decor, 720, 1600) { it.contains("Refresh folder sizes") && it.contains("Largest files") }
+            waitForText(activity, decor, 720, 1600) { it.contains("Rescan storage") && it.contains("Largest files") }
 
             fun screenTop(view: View): Int {
                 var y = view.top
@@ -2648,7 +2648,7 @@ class RecoveryActivityUiTest {
             collectViews(decor).filterIsInstance<Button>().first { it.text == "Files" }.performClick()
             waitForText(activity, decor, 720, 1600) { it.contains("BulkMedia") && it.contains("List") }
 
-            val settingsBtn = collectViews(decor).filterIsInstance<Button>().first { it.text == "Settings" }
+            val settingsBtn = collectViews(decor).filterIsInstance<Button>().first { it.contentDescription == "Settings" }
             val topHeaderBar = settingsBtn.parent as ViewGroup
             assertTrue(
                 "Top header bar must never contain Grid or List toggle",
@@ -2725,10 +2725,10 @@ class RecoveryActivityUiTest {
         try {
             val activity = controller.get()
             val decor = activity.window.decorView
-            waitForText(activity, decor, 720, 1600) { it.contains("Refresh folder sizes") }
+            waitForText(activity, decor, 720, 1600) { it.contains("Rescan storage") }
 
             // 1. Settings dialog must NOT expose a competing 'Index next 250' button — only 'Open search index'.
-            collectViews(decor).filterIsInstance<Button>().first { it.text == "Settings" }.performClick()
+            collectViews(decor).filterIsInstance<Button>().first { it.contentDescription == "Settings" }.performClick()
             Shadows.shadowOf(activity.mainLooper).idle()
             val settingsDlg = ShadowAlertDialog.getLatestAlertDialog()!!
             val settingsRoot = settingsDlg.window!!.decorView
@@ -2739,7 +2739,7 @@ class RecoveryActivityUiTest {
 
             // Open Search inside files directly from Settings dialog
             collectViews(settingsRoot).filterIsInstance<Button>().first { it.text == "Open search index" }.performClick()
-            val indexTexts = waitForText(activity, decor, 720, 1600) { it.contains("Index device files") }
+            val indexTexts = waitForText(activity, decor, 720, 1600) { it.contains("Check for new files") }
             assertFalse("Index screen must not show legacy 'Index next 250': $indexTexts", indexTexts.contains("Index next 250"))
             assertFalse("Index screen must not show competing 'Index folder…': $indexTexts", indexTexts.contains("Index folder…"))
             assertTrue(
@@ -2888,7 +2888,7 @@ class RecoveryActivityUiTest {
             assertTrue("New file must NOT be auto-indexed while paused: $hitsWhilePaused", hitsWhilePaused.isEmpty())
 
             // Explicit Resume from Search inside files clears persisted pause and indexes the new file.
-            collectViews(decor2).filterIsInstance<Button>().first { it.text == "Settings" }.performClick()
+            collectViews(decor2).filterIsInstance<Button>().first { it.contentDescription == "Settings" }.performClick()
             Shadows.shadowOf(activity2.mainLooper).idle()
             val settingsRoot = ShadowAlertDialog.getLatestAlertDialog()!!.window!!.decorView
             collectViews(settingsRoot).filterIsInstance<Button>().first { it.text == "Open search index" }.performClick()
@@ -2932,11 +2932,11 @@ class RecoveryActivityUiTest {
                 texts.any { it.startsWith(WorkStatus.FINISHED) }
             }
 
-            collectViews(decor).filterIsInstance<Button>().first { it.text == "Settings" }.performClick()
+            collectViews(decor).filterIsInstance<Button>().first { it.contentDescription == "Settings" }.performClick()
             Shadows.shadowOf(activity.mainLooper).idle()
             val settingsRoot = ShadowAlertDialog.getLatestAlertDialog()!!.window!!.decorView
             collectViews(settingsRoot).filterIsInstance<Button>().first { it.text == "Open search index" }.performClick()
-            waitForText(activity, decor, 720, 1600) { it.contains("Index device files") }
+            waitForText(activity, decor, 720, 1600) { it.contains("Check for new files") }
 
             // Simulate folder discovery finishing AFTER manual indexing captured its initial snapshot.
             activity.duringIndexBatchHookForTest = {
@@ -2944,7 +2944,7 @@ class RecoveryActivityUiTest {
                 catalog.requestRefresh()
                 catalog.populate({}, {})
             }
-            collectViews(decor).filterIsInstance<Button>().first { it.text == "Index device files" }.performClick()
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Check for new files" }.performClick()
 
             val deadline = System.currentTimeMillis() + 8_000L
             var foundLateFile = false
@@ -3108,11 +3108,11 @@ class RecoveryActivityUiTest {
             }
 
             // Open Search inside files and add an unindexed file to catalog.
-            collectViews(decor).filterIsInstance<Button>().first { it.text == "Settings" }.performClick()
+            collectViews(decor).filterIsInstance<Button>().first { it.contentDescription == "Settings" }.performClick()
             Shadows.shadowOf(activity.mainLooper).idle()
             val settingsRoot = ShadowAlertDialog.getLatestAlertDialog()!!.window!!.decorView
             collectViews(settingsRoot).filterIsInstance<Button>().first { it.text == "Open search index" }.performClick()
-            waitForText(activity, decor, 720, 1600) { it.contains("Index device files") }
+            waitForText(activity, decor, 720, 1600) { it.contains("Check for new files") }
 
             File(docs, "queued_after_pause.txt").writeText("must_not_index_after_pause_token")
             catalog.requestRefresh()
@@ -3130,8 +3130,8 @@ class RecoveryActivityUiTest {
             val hookRanCount = AtomicInteger(0)
             activity.duringIndexBatchHookForTest = { hookRanCount.incrementAndGet() }
 
-            // Tap Index device files (Resume path) while worker is busy, then immediately tap Pause indexing while waiting.
-            collectViews(decor).filterIsInstance<Button>().first { it.text == "Index device files" }.performClick()
+            // Tap Check for new files (Resume path) while worker is busy, then immediately tap Pause indexing while waiting.
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Check for new files" }.performClick()
             waitForText(activity, decor, 720, 1600) { it.contains("Pause indexing") }
             collectViews(decor).filterIsInstance<Button>().first { it.text == "Pause indexing" }.performClick()
             Shadows.shadowOf(activity.mainLooper).idle()
@@ -3257,11 +3257,11 @@ class RecoveryActivityUiTest {
             }
 
             // Open Search inside files via Settings -> Open search index.
-            collectViews(decor).filterIsInstance<Button>().first { it.text == "Settings" }.performClick()
+            collectViews(decor).filterIsInstance<Button>().first { it.contentDescription == "Settings" }.performClick()
             Shadows.shadowOf(activity.mainLooper).idle()
             val settingsRoot = ShadowAlertDialog.getLatestAlertDialog()!!.window!!.decorView
             collectViews(settingsRoot).filterIsInstance<Button>().first { it.text == "Open search index" }.performClick()
-            waitForText(activity, decor, 720, 1600) { it.contains("Index device files") && it.contains("Choose folder…") }
+            waitForText(activity, decor, 720, 1600) { it.contains("Check for new files") && it.contains("Choose folder…") }
 
             // Attach external folder via Choose folder…
             awaitEnabledButton("Choose folder…").performClick()
@@ -3282,7 +3282,7 @@ class RecoveryActivityUiTest {
                 barrierRelease.await(5, TimeUnit.SECONDS)
             }
             assertTrue("Index worker barrier entered", barrierStarted.await(3, TimeUnit.SECONDS))
-            awaitEnabledButton("Index device files").performClick()
+            awaitEnabledButton("Check for new files").performClick()
             waitForText(activity, decor, 720, 1600) { it.contains("Pause indexing") }
             collectViews(decor).filterIsInstance<Button>().first { it.text == "Pause indexing" }.performClick()
             barrierRelease.countDown()

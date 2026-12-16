@@ -256,10 +256,10 @@ class LocalScreenshots {
 
             s.tap("Storage")
             s.tap("Search inside files")
-            s.waitFor("index page") { s.texts().contains("Index device files") || s.texts().contains("Pause indexing") }
+            s.waitFor("index page") { s.texts().contains("Check for new files") || s.texts().contains("Pause indexing") }
             if (s.texts().contains("Pause indexing")) {
                 s.shot("index-running")
-                runCatching { s.waitText("Index device files", 90) }.onFailure {
+                runCatching { s.waitText("Check for new files", 90) }.onFailure {
                     println("INDEX STILL RUNNING")
                     Thread.getAllStackTraces().filter { (t, _) -> t.isAlive && !t.isDaemon || t.name.contains("pool") || t.name.contains("index", true) }
                         .forEach { (t, st) -> println("THREAD ${t.name} ${t.state}\n  " + st.take(14).joinToString("\n  ")) }

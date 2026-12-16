@@ -392,7 +392,7 @@ def suite(device, out, profile, screen="all"):
                 capture("settings")
                 if "index" in selected:
                     device.tap("Open search index", scroll=True)
-                    device.wait("Index device files")
+                    device.wait("Check for new files")
                     capture("index")
         print("AGENT_UI_CAPTURE_PASS", flush=True)
     except Exception:

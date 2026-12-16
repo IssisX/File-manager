@@ -102,9 +102,9 @@ class GoalDrivenManagementTest {
         val highest = Haiku.estimateCost(Haiku.ClaudeModel.OPUS, 12_000, 1_000)
         assertTrue("The default tier must cost less than the middle tier", lowest.estimatedUsd < middle.estimatedUsd)
         assertTrue("The middle tier must cost less than the highest tier", middle.estimatedUsd < highest.estimatedUsd)
-        assertPaidCostLine(lowest, "1×", "$0.10/M in · $0.50/M out")
-        assertPaidCostLine(middle, "20×", "$2.00/M in · $10.00/M out")
-        assertPaidCostLine(highest, "40×", "$4.00/M in · $20.00/M out")
+        assertPaidCostLine(lowest, "lowest price", "$0.10/M in · $0.50/M out")
+        assertPaidCostLine(middle, "20× the price", "$2.00/M in · $10.00/M out")
+        assertPaidCostLine(highest, "40× the price", "$4.00/M in · $20.00/M out")
 
         val persisted = ApiKeyStore(context).selectedModel()
         val req = Haiku.prepareGoalPlan(
