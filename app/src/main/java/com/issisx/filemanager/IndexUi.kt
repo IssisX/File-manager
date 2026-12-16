@@ -15,6 +15,9 @@ import android.widget.LinearLayout
  * removable SD / USB SAF folders outside internal storage.
  */
 object IndexUi {
+    /** Tag on the header line that the activity updates live while indexing runs. */
+    const val PROGRESS_TAG = "index-progress"
+
 
     fun renderIndexPage(
         activity: Activity,
@@ -78,7 +81,7 @@ object IndexUi {
                     busy || overview?.neuralReady == true -> UiKit.ACCENT
                     else -> UiKit.MUTED
                 }
-            )
+            ).apply { if (busy) tag = PROGRESS_TAG }
         )
         head.addView(headText, LinearLayout.LayoutParams(0, -2, 1f))
         if (paused && !busy) {
@@ -235,7 +238,7 @@ object IndexUi {
 
         // Separate external SD / USB SAF folder indexing — clearly states why it is separate from internal storage
         val extCard = UiKit.card(activity)
-        extCard.addView(UiKit.label(activity, "External SD / USB folder (outside internal storage)", 14.5f, UiKit.INK, bold = true))
+        extCard.addView(UiKit.label(activity, "SD card or USB folder", 14.5f, UiKit.INK, bold = true))
         extCard.addView(
             UiKit.label(
                 activity,

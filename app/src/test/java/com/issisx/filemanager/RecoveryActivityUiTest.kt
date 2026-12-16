@@ -412,7 +412,7 @@ class RecoveryActivityUiTest {
             // Storage lists the free tools before Claude, and labels Claude as paid before it is opened.
             val homeTexts = waitForText(activity, decor, 720, 1600) { it.contains("Claude groups") && it.contains("Search inside files") }
             assertTrue("Free tools come first: $homeTexts", homeTexts.indexOf("Search inside files") < homeTexts.indexOf("Claude groups"))
-            assertTrue("Claude row says paid: $homeTexts", homeTexts.contains("Optional · paid, you approve the cost first"))
+            assertTrue("Claude row says paid: $homeTexts", homeTexts.contains("Paid · you approve each cost"))
             assertTrue("No key yet: $homeTexts", homeTexts.contains("Not set up"))
             clickRow(decor, "Claude groups")
 
@@ -2460,7 +2460,7 @@ class RecoveryActivityUiTest {
             )
             sampleTile.layout(0, 0, sampleTile.measuredWidth, sampleTile.measuredHeight)
             val tileLabels = collectViews(sampleTile).filterIsInstance<TextView>()
-            val nameView = tileLabels.first { it.text.toString().startsWith("vacation_4k_") }
+            val nameView = tileLabels.first { it.text.toString().replace("\u200B", "").startsWith("vacation_4k_") }
             val detailView = tileLabels.first { tv ->
                 val txt = tv.text.toString()
                 tv !== nameView && txt != "MP4" && txt.any { it.isDigit() }
@@ -2523,7 +2523,7 @@ class RecoveryActivityUiTest {
             assertFalse("Index screen must not show competing 'Index folder…': $indexTexts", indexTexts.contains("Index folder…"))
             assertTrue(
                 "External SAF section must explain why removable SD/USB folders are separate: $indexTexts",
-                indexTexts.contains("External SD / USB folder (outside internal storage)")
+                indexTexts.contains("SD card or USB folder")
             )
 
             // 2. Hitting Stop/Pause must keep indexing paused and NEVER auto-restart background indexing right after Stop.
@@ -2943,8 +2943,16 @@ class RecoveryActivityUiTest {
 
             activity.duringIndexBatchHookForTest = { hookRanCount.incrementAndGet() }
             collectViews(decor).filterIsInstance<Button>().first { it.text == "Resume indexing" }.performClick()
+            // The Search inside files page shows progress in its own header; the top-bar strip (with Stop)
+            // shows it on every other page.
+            Shadows.shadowOf(activity.mainLooper).idle()
+            measureAndLayout(decor, 720, 1600)
+            assertFalse("Index page must not repeat indexing in the top-bar strip", visibleTexts(decor).contains("Stop"))
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Storage" }.performClick()
             waitForText(activity, decor, 720, 1600) { it.contains("Stop") }
             collectViews(decor).filterIsInstance<Button>().first { it.visibility == View.VISIBLE && it.text == "Stop" }.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            clickRow(decor, "Search inside files")
             Shadows.shadowOf(activity.mainLooper).idle()
 
             blocker2Release.countDown()

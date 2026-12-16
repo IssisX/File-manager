@@ -1054,12 +1054,20 @@ class RecoveryActivity : Activity() {
         status.setTextColor(if (hasStoppable) UiKit.INK else UiKit.MUTED)
         status.setTypeface(null, if (hasStoppable) Typeface.BOLD else Typeface.NORMAL)
         val percent = work.percent
-        statusProgress.visibility = if (hasStoppable && percent != null) View.VISIBLE else View.GONE
         if (percent != null) statusProgress.progress = percent
         statusSpinner.visibility = if (hasStoppable) View.VISIBLE else View.GONE
         val showAi = (activeState?.ai == true) || (activeState == null && statusUsesAi) || (page == "Groups" && openedGroup?.ai == true)
         statusIcon.visibility = if (showAi && line.isNotBlank()) View.VISIBLE else View.GONE
-        val stripVis = if (line.isNotBlank() || hasStoppable) View.VISIBLE else View.GONE
+        // The Search inside files page shows indexing progress and its own Pause in its header;
+        // repeating both in the strip above it read as two separate jobs.
+        val indexOnly = !driveRunning && !searching && !contentSearching && !analyzing &&
+            (activeLane == TaskLane.INDEX || (activeState == null && automaticIndexJob != null))
+        val indexPageShowsIt = page == "Index" && indexOnly
+        if (indexPageShowsIt && ::content.isInitialized) {
+            content.findViewWithTag<TextView>(IndexUi.PROGRESS_TAG)?.text = work.headline
+        }
+        val stripVis = if (!indexPageShowsIt && (line.isNotBlank() || hasStoppable)) View.VISIBLE else View.GONE
+        statusProgress.visibility = if (!indexPageShowsIt && hasStoppable && percent != null) View.VISIBLE else View.GONE
         statusStrip.visibility = stripVis
         statusDivider.visibility = stripVis
     }
@@ -1353,7 +1361,7 @@ class RecoveryActivity : Activity() {
             R.drawable.ic_file_outline,
             "Largest files",
             "Review the biggest files",
-            if (largestItems.isEmpty()) "" else "${bytes(largestItems.sumOf { it.bytes })} · ${largestItems.size}"
+            if (largestItems.isEmpty()) "" else bytes(largestItems.sumOf { it.bytes })
         ) { switch("Largest") }
         recoveryRow(
             recovery,
@@ -1401,7 +1409,7 @@ class RecoveryActivity : Activity() {
             tools,
             R.drawable.ic_ai_outline,
             "Claude groups",
-            "Optional · paid, you approve the cost first",
+            "Paid · you approve each cost",
             if (keys.configured()) keys.selectedModel().shortName else "Not set up",
             last = true
         ) { switch("Groups") }
@@ -1792,10 +1800,35 @@ class RecoveryActivity : Activity() {
     }
 
     private fun createGridTileHolder(): GridTileHolder {
+        // Top: icon, type and size, checkbox. Below: the name across the whole tile, so long
+        // file names wrap in two even lines instead of being squeezed beside the checkbox.
         val tile = UiKit.vertical(this).apply {
             gravity = Gravity.START
-            setPadding(dp(8), dp(4), dp(3), dp(4))
+            setPadding(dp(10), 0, 0, dp(8))
         }
+        val top = UiKit.horizontal(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(48)
+        }
+        val iconView = ImageView(this)
+        top.addView(iconView, LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(6) })
+        val typeLabel = UiKit.label(this, "", 10.5f, UiKit.MUTED).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(0, 0, dp(5), 0)
+        }
+        top.addView(typeLabel, LinearLayout.LayoutParams(-2, -2))
+        val sizeLabel = UiKit.label(this, "", 11.5f, UiKit.INK, bold = true).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        top.addView(sizeLabel, LinearLayout.LayoutParams(0, -2, 1f))
+        val checkbox = CheckBox(this).apply {
+            buttonTintList = ColorStateList.valueOf(UiKit.ACCENT)
+        }
+        top.addView(checkbox, LinearLayout.LayoutParams(dp(48), dp(48)))
+        tile.addView(top, LinearLayout.LayoutParams(-1, -2))
+
         val nameLabel = UiKit.label(this, "", 13f, UiKit.INK, bold = true).apply {
             minLines = 2
             maxLines = 2
@@ -1803,40 +1836,15 @@ class RecoveryActivity : Activity() {
             breakStrategy = android.text.Layout.BREAK_STRATEGY_BALANCED
             hyphenationFrequency = android.text.Layout.HYPHENATION_FREQUENCY_NONE
             gravity = Gravity.START
-            setPadding(0, 0, dp(4), 0)
+            setPadding(0, 0, dp(10), 0)
         }
-        val row = UiKit.horizontal(this).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(48)
-        }
-        val iconView = ImageView(this)
-        row.addView(iconView, LinearLayout.LayoutParams(dp(14), dp(14)).apply { marginEnd = dp(5) })
-        val info = UiKit.vertical(this)
-        info.addView(nameLabel, LinearLayout.LayoutParams(-1, -2))
-        val summary = UiKit.horizontal(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        val typeLabel = UiKit.label(this, "", 10.5f, UiKit.MUTED).apply {
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-            setPadding(0, 0, dp(4), 0)
-        }
-        val sizeLabel = UiKit.label(this, "", 11.5f, UiKit.INK, bold = true).apply {
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-        }
-        summary.addView(typeLabel, LinearLayout.LayoutParams(-2, -2))
-        summary.addView(sizeLabel, LinearLayout.LayoutParams(0, -2, 1f))
-        info.addView(summary, LinearLayout.LayoutParams(-1, -2))
+        tile.addView(nameLabel, LinearLayout.LayoutParams(-1, -2))
         val subLabel = UiKit.label(this, "", 10.5f, UiKit.MUTED).apply {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.MIDDLE
+            setPadding(0, dp(2), dp(10), 0)
         }
-        info.addView(subLabel, LinearLayout.LayoutParams(-1, -2))
-        row.addView(info, LinearLayout.LayoutParams(0, -2, 1f))
-        val checkbox = CheckBox(this).apply {
-            buttonTintList = ColorStateList.valueOf(UiKit.ACCENT)
-        }
-        row.addView(checkbox, LinearLayout.LayoutParams(dp(48), dp(48)))
-        tile.addView(row, LinearLayout.LayoutParams(-1, -2))
+        tile.addView(subLabel, LinearLayout.LayoutParams(-1, -2))
 
         val matchLabel = UiKit.label(this, "", 11f, UiKit.ACCENT, bold = true).apply {
             gravity = Gravity.START
@@ -1885,7 +1893,7 @@ class RecoveryActivity : Activity() {
             holder.tile.background = UiKit.rippleRound(this, if (checked) UiKit.RAISED else UiKit.SURFACE, 6, if (checked) UiKit.ACCENT else UiKit.LINE)
             updateSelectionBar()
         }
-        holder.nameLabel.text = path.substringAfterLast('/')
+        holder.nameLabel.text = UiKit.wrappableName(path.substringAfterLast('/'))
         when {
             !folderEntry -> {
                 val b = item!!.bytes
@@ -2158,7 +2166,7 @@ class RecoveryActivity : Activity() {
 
         val s = catalogSummary
         val subtitle = when {
-            s != null -> "${filtered.size} ${largestCategory.label.lowercase(Locale.ROOT)} (${bytes(filtered.sumOf { it.bytes })}) · ${s.count} total scanned"
+            s != null -> "${UiKit.plural(filtered.size, "file")} · ${bytes(filtered.sumOf { it.bytes })} · ${WorkStatus.count(s.count.toLong())} scanned"
             analyzing -> "Loading files…"
             else -> "No files scanned yet"
         }
@@ -2801,13 +2809,19 @@ class RecoveryActivity : Activity() {
                         if (page == "Index" || page == "Home") render(false)
                     }
                 }
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                // Errors too (a native library that fails to load, out of memory): anything that
+                // escapes here would otherwise leave "Making files searchable" showing forever.
                 ui {
                     if (generation == automaticIndexGeneration) {
                         automaticIndexJob = null
                         automaticIndexNeeded = false
                         automaticIndexProgress = ""
-                        setStatus("${WorkStatus.PAUSED}: ${e.message ?: e.javaClass.simpleName}")
+                        // An Error's message is a stack-level detail (e.g. a missing native method); keep it out of the UI.
+                        setStatus(
+                            if (e is Exception) "${WorkStatus.PAUSED}: ${e.message ?: e.javaClass.simpleName}"
+                            else "${WorkStatus.PAUSED} · something went wrong"
+                        )
                         if (page == "Index" || page == "Home") render(false)
                     }
                 }

@@ -230,6 +230,21 @@ object UiKit {
         setOnClickListener { if (isEnabled) action() }
     }
 
+    /**
+     * Lets a long file name wrap after "_" or "-" and before its extension, instead of breaking
+     * mid-word ("Whiteboar|d_Scan.jpg"). Adds zero-width spaces only; nothing visible changes.
+     */
+    fun wrappableName(name: String): String {
+        val ext = name.lastIndexOf('.')
+        return buildString(name.length + 8) {
+            name.forEachIndexed { i, c ->
+                if (i == ext && i > 0) append('\u200B')
+                append(c)
+                if ((c == '_' || c == '-') && i < name.length - 1) append('\u200B')
+            }
+        }
+    }
+
     fun applyEnabledState(view: View, enabled: Boolean) {
         view.isEnabled = enabled
         view.alpha = if (enabled) 1f else 0.42f
