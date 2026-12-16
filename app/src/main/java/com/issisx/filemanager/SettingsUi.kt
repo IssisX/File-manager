@@ -22,17 +22,23 @@ object SettingsUi {
         onKeyChanged: () -> Unit
     ) {
         val outer = UiKit.vertical(activity).apply {
-            setPadding(UiKit.dp(activity, 16), UiKit.dp(activity, 12), UiKit.dp(activity, 16), UiKit.dp(activity, 12))
+            setPadding(UiKit.dp(activity, 14), 0, UiKit.dp(activity, 14), UiKit.dp(activity, 6))
             setBackgroundColor(UiKit.BG)
         }
-        fun addCard(): LinearLayout = UiKit.card(activity).also {
-            outer.addView(it, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 10) })
+        fun addSection(): LinearLayout {
+            if (outer.childCount > 0) {
+                outer.addView(UiKit.divider(activity), LinearLayout.LayoutParams(-1, UiKit.dp(activity, 1)))
+            }
+            return UiKit.vertical(activity).apply {
+                setPadding(0, UiKit.dp(activity, 7), 0, UiKit.dp(activity, 6))
+                outer.addView(this, LinearLayout.LayoutParams(-1, -2))
+            }
         }
 
         // 0. Installed app version & build number at top of Settings
         val pkg = activity.packageManager.getPackageInfo(activity.packageName, 0)
         val versionLabel = pkg.versionName?.takeIf { it.isNotBlank() } ?: "—"
-        val versionCard = addCard()
+        val versionCard = addSection()
         versionCard.addView(UiKit.label(activity, "File Manager", 15f, UiKit.INK, bold = true))
         versionCard.addView(
             UiKit.label(activity, "Version $versionLabel · Build ${pkg.longVersionCode}", 13f, UiKit.MUTED).apply {
@@ -41,10 +47,10 @@ object SettingsUi {
         )
 
         // 1. Google Drive defaults
-        val driveCard = addCard()
+        val driveCard = addSection()
         driveCard.addView(UiKit.label(activity, "Google Drive", 15f, UiKit.INK, bold = true))
         driveCard.addView(
-            UiKit.label(activity, "Defaults applied when you choose a folder for new uploads.", 12f, UiKit.MUTED).apply {
+            UiKit.label(activity, "Defaults for new uploads.", 12f, UiKit.MUTED).apply {
                 setPadding(0, UiKit.dp(activity, 3), 0, UiKit.dp(activity, 6))
             }
         )
@@ -71,12 +77,12 @@ object SettingsUi {
 
         // 2. Search inside files — single unified destination (no competing secondary indexing buttons)
         val dialogRef = arrayOfNulls<AlertDialog>(1)
-        val idxCard = addCard()
+        val idxCard = addSection()
         idxCard.addView(UiKit.label(activity, "Search inside files", 15f, UiKit.INK, bold = true))
         idxCard.addView(
             UiKit.label(
                 activity,
-                "Manage the single on-device content index for PDFs, Office docs, text, code, and images.",
+                "Manage local document, image and text search.",
                 12f,
                 UiKit.MUTED
             ).apply { setPadding(0, UiKit.dp(activity, 3), 0, UiKit.dp(activity, 10)) }
@@ -86,11 +92,11 @@ object SettingsUi {
                 dialogRef[0]?.dismiss()
                 onOpenIndex()
             },
-            LinearLayout.LayoutParams(-1, UiKit.dp(activity, 48))
+            LinearLayout.LayoutParams(-2, UiKit.dp(activity, 48))
         )
 
         // 3. Optional paid Claude AI organization & goal planning
-        val aiCard = addCard()
+        val aiCard = addSection()
         aiCard.addView(UiKit.label(activity, "Claude AI (optional · paid API)", 15f, UiKit.INK, bold = true))
         aiCard.addView(
             UiKit.label(
@@ -147,7 +153,7 @@ object SettingsUi {
         aiCard.addView(aiBtns)
 
         // 4. Expandable technical diagnostics
-        val appCard = addCard()
+        val appCard = addSection()
         val sha1 = StorageToolkit.apkSigningSha1(activity)
         val lastCrash = CrashReport.last(activity)
         val techDetails = buildString {

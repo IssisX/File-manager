@@ -83,23 +83,18 @@ object GoalPlanUi {
         busy: Boolean,
         callbacks: Callbacks
     ) {
-        val composer = UiKit.card(activity).apply {
-            setPadding(UiKit.dp(activity, 14), UiKit.dp(activity, 12), UiKit.dp(activity, 14), UiKit.dp(activity, 12))
+        val wide = UiKit.isWideScreen(activity)
+        val composer = UiKit.card(activity)
+        val workspace = if (wide) UiKit.horizontal(activity).apply {
+            gravity = Gravity.TOP
+            addView(composer, LinearLayout.LayoutParams(0, -2, 1.15f))
+        } else UiKit.vertical(activity).apply {
+            addView(composer, LinearLayout.LayoutParams(-1, -2))
         }
-        container.addView(composer, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 10) })
-
-        composer.addView(
-            UiKit.label(
-                activity,
-                "What do you want to organize or recover?",
-                12.5f,
-                UiKit.MUTED
-            ),
-            LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 8) }
-        )
+        container.addView(workspace, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 8) })
 
         val goalInput = EditText(activity).apply {
-            hint = "Example: Gather tax receipts across folders into Documents/Taxes 2026"
+            hint = "Describe your goal, e.g. gather tax receipts into Documents/Taxes"
             setText(draftGoal)
             setHintTextColor(UiKit.MUTED)
             setTextColor(UiKit.INK)
@@ -109,7 +104,7 @@ object GoalPlanUi {
             minHeight = UiKit.dp(activity, 54)
             gravity = Gravity.TOP or Gravity.START
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
-            background = UiKit.round(activity, UiKit.RAISED, 10, UiKit.LINE)
+            background = UiKit.round(activity, UiKit.RAISED, 5, UiKit.LINE)
             setPadding(UiKit.dp(activity, 12), UiKit.dp(activity, 8), UiKit.dp(activity, 12), UiKit.dp(activity, 8))
             contentDescription = "File management goal"
             addTextChangedListener(object : TextWatcher {
@@ -124,8 +119,7 @@ object GoalPlanUi {
 
         // Keep every preset discoverable without horizontal scrolling on the cover display.
         val presetLabels = listOf("Organize docs", "Recover space", "Archive media", "Find duplicates")
-        val columns = if (UiKit.isWideScreen(activity)) 4 else 2
-        QUICK_GOALS.indices.chunked(columns).forEach { indices ->
+        QUICK_GOALS.indices.chunked(2).forEach { indices ->
             val presetRow = UiKit.horizontal(activity)
             indices.forEachIndexed { position, idx ->
                 val preset = QUICK_GOALS[idx]
@@ -170,13 +164,11 @@ object GoalPlanUi {
             },
             LinearLayout.LayoutParams(-2, UiKit.dp(activity, 48))
         )
-        composer.addView(scopeRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 8) })
+        composer.addView(scopeRow, LinearLayout.LayoutParams(-1, -2))
+        composer.addView(UiKit.divider(activity), LinearLayout.LayoutParams(-1, UiKit.dp(activity, 1)))
 
         // 1. Strictly on-device ($0, zero AI tokens) section — completely separate from paid Claude models
-        val localBox = UiKit.vertical(activity).apply {
-            background = UiKit.round(activity, UiKit.RAISED, 10, UiKit.LINE)
-            setPadding(UiKit.dp(activity, 12), UiKit.dp(activity, 8), UiKit.dp(activity, 12), UiKit.dp(activity, 10))
-        }
+        val localBox = UiKit.vertical(activity).apply { setPadding(0, UiKit.dp(activity, 7), 0, 0) }
         val localHead = UiKit.horizontal(activity).apply { gravity = Gravity.CENTER_VERTICAL }
         localHead.addView(
             UiKit.label(activity, "On-device discovery (No AI)", 13f, UiKit.INK, bold = true),
@@ -201,15 +193,12 @@ object GoalPlanUi {
                 }
                 callbacks.onBuildLocalPlan(text, scopeFolder)
             },
-            LinearLayout.LayoutParams(-1, UiKit.dp(activity, 48))
+            LinearLayout.LayoutParams(-2, UiKit.dp(activity, 48))
         )
-        composer.addView(localBox, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 8) })
+        composer.addView(localBox, LinearLayout.LayoutParams(-1, -2))
 
         // 2. Clearly separated Paid Claude AI section (Haiku, Sonnet, Opus are all paid per-token API models)
-        val paidBox = UiKit.vertical(activity).apply {
-            background = UiKit.round(activity, UiKit.BG, 10, UiKit.LINE)
-            setPadding(UiKit.dp(activity, 12), UiKit.dp(activity, 8), UiKit.dp(activity, 12), UiKit.dp(activity, 10))
-        }
+        val paidBox = UiKit.card(activity)
         val paidHead = UiKit.horizontal(activity).apply { gravity = Gravity.CENTER_VERTICAL }
         paidHead.addView(
             UiKit.label(activity, "Optional Claude AI refinement", 13f, UiKit.INK, bold = true),
@@ -261,9 +250,13 @@ object GoalPlanUi {
         }
         paidBox.addView(
             paidButton,
-            LinearLayout.LayoutParams(-1, UiKit.dp(activity, 48)).apply { topMargin = UiKit.dp(activity, 8) }
+            LinearLayout.LayoutParams(-2, UiKit.dp(activity, 48))
         )
-        composer.addView(paidBox)
+        workspace.addView(
+            paidBox,
+            if (wide) LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = UiKit.dp(activity, 8) }
+            else LinearLayout.LayoutParams(-1, -2).apply { topMargin = UiKit.dp(activity, 6) }
+        )
 
         if (intelCount > 0) {
             composer.addView(
@@ -436,7 +429,7 @@ object GoalPlanUi {
         )
         metricsRow.addView(savingsBox, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
         metricsRow.addView(covBox, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply { marginStart = UiKit.dp(activity, 8) })
-        summaryCard.addView(metricsRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 8) })
+        summaryCard.addView(metricsRow, LinearLayout.LayoutParams(-1, -2))
 
         val detailsText = buildString {
             append(plan.coverageSummary).append("\n")
@@ -445,16 +438,6 @@ object GoalPlanUi {
             append("Batches completed: ").append(plan.batchesCompleted).append(" of ").append(plan.batchCount).append("\n")
             append("Cost / usage: ").append(plan.aiUsageSummary)
         }
-        summaryCard.addView(
-            UiKit.expandableDetails(
-                activity,
-                detailsText,
-                labelClosed = "Coverage & cost details ▾",
-                labelOpen = "Coverage & cost details ▴",
-                copyLabel = "Goal plan coverage"
-            )
-        )
-
         // Proposed actions (editable)
         val doneSummary = if (plan.doneCount > 0) " · ${plan.doneCount} completed" else ""
         container.addView(
@@ -565,6 +548,16 @@ object GoalPlanUi {
                 callbacks.onApplyApproved(plan.id)
             },
             LinearLayout.LayoutParams(-1, UiKit.dp(activity, 48))
+        )
+
+        container.addView(
+            UiKit.expandableDetails(
+                activity,
+                detailsText,
+                labelClosed = "Coverage & cost details ▾",
+                labelOpen = "Coverage & cost details ▴",
+                copyLabel = "Goal plan coverage"
+            )
         )
 
         if (!GoalPlanner.parseIntent(plan.goalText).duplicateOnly) {

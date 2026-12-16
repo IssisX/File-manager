@@ -203,14 +203,15 @@ object UiKit {
         val fill = when {
             primary -> ACCENT
             raised -> RAISED
-            else -> SURFACE
+            else -> Color.TRANSPARENT
         }
-        background = rippleRound(
-            context,
-            fill,
-            radiusDp = 10,
-            stroke = if (primary) null else LINE,
-            lightSurface = primary
+        val inset = dp(context, 6)
+        val surface = if (fill == Color.TRANSPARENT) null else
+            android.graphics.drawable.InsetDrawable(round(context, fill, 5), 0, inset, 0, inset)
+        background = RippleDrawable(
+            ColorStateList.valueOf(if (primary) 0x24000000 else 0x24ffffff),
+            surface,
+            round(context, Color.WHITE, 5)
         )
         backgroundTintList = null
         setTextColor(
@@ -231,19 +232,17 @@ object UiKit {
     }
 
     fun applyChipStyle(context: Context, button: Button, selected: Boolean) {
-        val insetV = dp(context, 6)
-        val pill = android.graphics.drawable.InsetDrawable(
-            round(context, if (selected) ACCENT else RAISED, 18, if (selected) null else LINE),
-            0, insetV, 0, insetV
+        val insetV = dp(context, 9)
+        val fill = if (selected) ACCENT_BG else SURFACE
+        val shape = android.graphics.drawable.InsetDrawable(
+            round(context, fill, 4, if (selected) ACCENT else LINE), 0, insetV, 0, insetV
         )
         val mask = android.graphics.drawable.InsetDrawable(
-            round(context, Color.WHITE, 18),
-            0, insetV, 0, insetV
+            round(context, Color.WHITE, 4), 0, insetV, 0, insetV
         )
-        val rippleColor = if (selected) 0x24000000 else 0x24ffffff
-        button.background = RippleDrawable(ColorStateList.valueOf(rippleColor), pill, mask)
+        button.background = RippleDrawable(ColorStateList.valueOf(0x24ffffff), shape, mask)
         button.backgroundTintList = null
-        button.setTextColor(if (selected) DARK_INK else INK)
+        button.setTextColor(if (selected) ACCENT else MUTED)
         button.setTypeface(null, if (selected) Typeface.BOLD else Typeface.NORMAL)
         button.isSelected = selected
     }
@@ -262,7 +261,7 @@ object UiKit {
         minimumHeight = h
         minWidth = dp(context, 48)
         minimumWidth = dp(context, 48)
-        setPadding(dp(context, 14), 0, dp(context, 14), 0)
+        setPadding(dp(context, 9), 0, dp(context, 9), 0)
         maxLines = 1
         ellipsize = TextUtils.TruncateAt.END
         applyChipStyle(context, this, selected)
@@ -285,14 +284,14 @@ object UiKit {
 
     fun card(context: Context, strokeColor: Int = LINE, fillColor: Int = SURFACE): LinearLayout =
         vertical(context).apply {
-            background = round(context, fillColor, 14, strokeColor)
-            setPadding(dp(context, 16), dp(context, 14), dp(context, 16), dp(context, 14))
+            background = round(context, fillColor, 6, strokeColor)
+            setPadding(dp(context, 12), dp(context, 9), dp(context, 12), dp(context, 9))
         }
 
     fun clickableCard(context: Context, strokeColor: Int = LINE, fillColor: Int = SURFACE): LinearLayout =
         vertical(context).apply {
-            background = rippleRound(context, fillColor, 14, strokeColor)
-            setPadding(dp(context, 16), dp(context, 14), dp(context, 16), dp(context, 14))
+            background = rippleRound(context, fillColor, 6, strokeColor)
+            setPadding(dp(context, 12), dp(context, 9), dp(context, 12), dp(context, 9))
         }
 
     fun divider(context: Context): View =
@@ -455,7 +454,7 @@ object UiKit {
     /** Applies consistent dark surface, high-contrast button typography, 48dp touch height, and wide-screen width cap. */
     fun styleDialog(context: Context, dialog: AlertDialog, dangerPositive: Boolean = false): AlertDialog {
         dialog.window?.let { win ->
-            win.setBackgroundDrawable(round(context, SURFACE, 16, LINE))
+            win.setBackgroundDrawable(round(context, SURFACE, 8, LINE))
             if (isWideScreen(context)) {
                 val targetPx = dp(context, minOf(560, context.resources.configuration.screenWidthDp - 48))
                 win.setLayout(targetPx, ViewGroup.LayoutParams.WRAP_CONTENT)
