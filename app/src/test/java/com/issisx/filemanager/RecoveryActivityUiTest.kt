@@ -207,8 +207,8 @@ class RecoveryActivityUiTest {
 
             // Switch to Files tab -> see Documents & DCIM folders + sort/grid controls.
             collectViews(decor).filterIsInstance<Button>().first { it.text == "Files" }.performClick()
-            val filesTexts = waitForText(activity, decor, 720, 1600) { it.contains("Documents") && it.contains("Name A–Z ▾") }
-            assertTrue("Sort chip visible: $filesTexts", filesTexts.contains("Name A–Z ▾"))
+            val filesTexts = waitForText(activity, decor, 720, 1600) { it.contains("Documents") && it.contains("Sort: Name A–Z ▾") }
+            assertTrue("Sort button names the current order: $filesTexts", filesTexts.contains("Sort: Name A–Z ▾"))
             assertTrue("Grid toggle visible: $filesTexts", filesTexts.contains("Grid"))
 
             // Tap into Documents folder to inspect file rows & selection bar.
@@ -223,13 +223,13 @@ class RecoveryActivityUiTest {
             }
             assertTrue("Files inside Documents rendered: $docsTexts", docsTexts.contains("alpha_small.txt"))
 
-            // Open inline sort selector -> choose Largest first -> verify button updates to "Largest first ▾".
-            collectViews(decor).filterIsInstance<TextView>().first { it.text == "Name A–Z ▾" }.performClick()
+            // Open inline sort selector -> choose Largest first -> verify button updates to "Sort: Largest ▾".
+            collectViews(decor).filterIsInstance<TextView>().first { it.text == "Sort: Name A–Z ▾" }.performClick()
             val sortOptionsTexts = waitForText(activity, decor, 720, 1600) { it.contains("Largest first") }
             assertTrue("Inline Largest first option visible: $sortOptionsTexts", sortOptionsTexts.contains("Largest first"))
             collectViews(decor).filterIsInstance<Button>().first { it.text == "Largest first" }.performClick()
-            val sortedTexts = waitForText(activity, decor, 720, 1600) { it.contains("Largest first ▾") }
-            assertTrue("Sort chip reflects Largest first: $sortedTexts", sortedTexts.contains("Largest first ▾"))
+            val sortedTexts = waitForText(activity, decor, 720, 1600) { it.contains("Sort: Largest ▾") }
+            assertTrue("Sort button reflects Largest first: $sortedTexts", sortedTexts.contains("Sort: Largest ▾"))
             val idxLarge = sortedTexts.indexOf("zebra_large.bin")
             val idxSmall = sortedTexts.indexOf("alpha_small.txt")
             assertTrue("Largest file should appear before smaller file ($idxLarge < $idxSmall): $sortedTexts", idxLarge in 0 until idxSmall)
@@ -328,12 +328,12 @@ class RecoveryActivityUiTest {
             collectViews(decor).filterIsInstance<Button>().first { it.text == "Find" }.performClick()
 
             val searchTexts = waitForText(activity, decor, 720, 1600) { texts ->
-                names.all { texts.contains(it) } && texts.contains("Sort ▾")
+                names.all { texts.contains(it) } && texts.contains("Sort: Best match ▾")
             }
             assertTrue("All 3 search fixtures visible: $searchTexts", names.all { searchTexts.contains(it) })
 
             // Open inline Search sort -> Largest first -> verify descending order.
-            collectViews(decor).filterIsInstance<Button>().first { it.text == "Sort ▾" }.performClick()
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Sort: Best match ▾" }.performClick()
             waitForText(activity, decor, 720, 1600) { it.contains("Largest first") }
             collectViews(decor).filterIsInstance<Button>().first { it.text == "Largest first" }.performClick()
             val descTexts = waitForText(activity, decor, 720, 1600) { texts ->
@@ -345,7 +345,7 @@ class RecoveryActivityUiTest {
             assertTrue("Descending order confirmed", descTexts.indexOf(names[2]) < descTexts.indexOf(names[0]))
 
             // Open inline Search sort -> Smallest first -> verify ascending order.
-            collectViews(decor).filterIsInstance<Button>().first { it.text == "Sort ▾" }.performClick()
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Sort: Largest ▾" }.performClick()
             waitForText(activity, decor, 720, 1600) { it.contains("Smallest first") }
             collectViews(decor).filterIsInstance<Button>().first { it.text == "Smallest first" }.performClick()
             val ascTexts = waitForText(activity, decor, 720, 1600) { texts ->
@@ -1313,10 +1313,10 @@ class RecoveryActivityUiTest {
             }
             assertTrue("Startup must refresh existing catalog and make new content searchable without any settings action", found)
             val finished = waitForText(activity, activity.window.decorView, 720, 1600) { texts ->
-                texts.any { it.startsWith("Content indexing finished") }
+                texts.any { it.startsWith(WorkStatus.FINISHED) }
             }
             assertTrue("Startup must leave a truthful completion status: $finished",
-                finished.any { it.startsWith("Content indexing finished") })
+                finished.any { it.startsWith(WorkStatus.FINISHED) })
         } finally {
             reader.dispose()
             controller.pause().stop().destroy()
@@ -1572,7 +1572,7 @@ class RecoveryActivityUiTest {
             val idleTexts = waitForText(activity, decor, 720, 1600) { texts ->
                 texts.contains("No folders found yet.") &&
                     texts.contains("Refresh folder sizes") &&
-                    texts.any { it.startsWith("Content indexing finished") }
+                    texts.any { it.startsWith(WorkStatus.FINISHED) }
             }
             assertTrue("Empty idle Storage must show 'No folders found yet.': $idleTexts", idleTexts.contains("No folders found yet."))
             val visibleSpinners = collectViews(decor).filterIsInstance<ProgressBar>()
@@ -2584,7 +2584,7 @@ class RecoveryActivityUiTest {
             val activity1 = controller1.get()
             val decor1 = activity1.window.decorView
             waitForText(activity1, decor1, 720, 1600) { texts ->
-                texts.any { it.startsWith("Content indexing finished") }
+                texts.any { it.startsWith(WorkStatus.FINISHED) }
             }
 
             // Pause via Stop while on Goal planner (same user path that locks automaticIndexPaused).
@@ -2681,7 +2681,7 @@ class RecoveryActivityUiTest {
             val activity = controller.get()
             val decor = activity.window.decorView
             waitForText(activity, decor, 720, 1600) { texts ->
-                texts.any { it.startsWith("Content indexing finished") }
+                texts.any { it.startsWith(WorkStatus.FINISHED) }
             }
 
             collectViews(decor).filterIsInstance<Button>().first { it.text == "Settings" }.performClick()
@@ -2856,7 +2856,7 @@ class RecoveryActivityUiTest {
             val activity = controller.get()
             val decor = activity.window.decorView
             waitForText(activity, decor, 720, 1600) { texts ->
-                texts.any { it.startsWith("Content indexing finished") }
+                texts.any { it.startsWith(WorkStatus.FINISHED) }
             }
 
             // Open Search inside files and add an unindexed file to catalog.
@@ -2980,7 +2980,7 @@ class RecoveryActivityUiTest {
             val activity = controller.get()
             val decor = activity.window.decorView
             waitForText(activity, decor, 720, 1600) { texts ->
-                texts.any { it.startsWith("Content indexing finished") }
+                texts.any { it.startsWith(WorkStatus.FINISHED) }
             }
 
             fun awaitEnabledButton(label: String, timeoutMillis: Long = 10_000L): Button {

@@ -1,0 +1,54 @@
+package com.issisx.filemanager
+
+import java.text.NumberFormat
+import java.util.Locale
+
+/**
+ * Plain-language wording for background work shown in the status strip and on the
+ * "Search inside files" page. Two steps run by themselves after launch:
+ *  1. "Finding your files" builds the file list (names, sizes, dates).
+ *  2. "Making files searchable" reads file contents on this phone so Search can look inside.
+ * Neither step uses a paid AI service, so neither shows the AI badge.
+ */
+object WorkStatus {
+    /** [percent] is 0..100 when progress is measurable, otherwise null (spinner only). */
+    data class Line(val headline: String, val detail: String = "", val percent: Int? = null) {
+        val text: String get() = if (detail.isBlank()) headline else "$headline\n$detail"
+    }
+
+    const val FINDING = "Finding your files"
+    const val SEARCHABLE = "Making files searchable"
+    const val FINISHED = "All files are searchable"
+    const val PAUSED = "Paused making files searchable"
+    const val ON_DEVICE = "On this phone, free. Keep using the app."
+    const val RESUME = "Resume"
+
+    private val progressPattern = Regex("""^(?:Indexing|Checking) file (\d+) of (\d+)""")
+
+    fun count(n: Int): String = NumberFormat.getIntegerInstance(Locale.getDefault()).format(n)
+
+    fun finding(found: Int?): Line =
+        Line(if (found != null && found > 0) "$FINDING · ${count(found)} found" else "$FINDING…", ON_DEVICE)
+
+    /** Translate raw progress from [Index] into a plain headline with a measurable percentage. */
+    fun searchable(raw: String): Line {
+        val match = progressPattern.find(raw.trim())
+        if (match != null) {
+            val done = match.groupValues[1].toIntOrNull() ?: 0
+            val total = match.groupValues[2].toIntOrNull() ?: 0
+            if (total > 0) {
+                val clamped = done.coerceIn(0, total)
+                val percent = ((clamped.toLong() * 100) / total).toInt()
+                return Line("$SEARCHABLE · ${count(clamped)} of ${count(total)}", ON_DEVICE, percent)
+            }
+        }
+        return Line("$SEARCHABLE…", ON_DEVICE)
+    }
+
+    /** Like [searchable], but keeps messages that carry no file count (e.g. external folders) as they are. */
+    fun searchableOr(raw: String): Line =
+        if (progressPattern.containsMatchIn(raw.trim())) searchable(raw) else Line(raw)
+
+    /** Status-strip and index-page wording once a pass ends. */
+    fun finished(moreToDo: Boolean): String = if (moreToDo) "$SEARCHABLE · continuing shortly" else FINISHED
+}
