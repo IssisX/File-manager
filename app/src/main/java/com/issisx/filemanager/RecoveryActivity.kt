@@ -1060,7 +1060,7 @@ class RecoveryActivity : Activity() {
                 Result.failure(e)
             }
             val totals = try {
-                files.folderTotals(path).associateBy { it.path }
+                files.folderTotals(path, includeCompletedZero = true).associateBy { it.path }
             } catch (_: Exception) {
                 emptyMap()
             }
@@ -1589,9 +1589,9 @@ class RecoveryActivity : Activity() {
         holder.countLabel.text = when {
             total != null -> UiKit.plural(total.count, "file")
             analyzing -> "Calculating size…"
-            else -> "No files cataloged"
+            else -> "Size unknown"
         }
-        if (total != null) {
+        if (total != null && total.count > 0) {
             holder.sizeLabel.text = bytes(total.bytes)
             holder.sizeLabel.visibility = View.VISIBLE
         } else {
@@ -1751,7 +1751,7 @@ class RecoveryActivity : Activity() {
     private fun createGridTileHolder(): GridTileHolder {
         val tile = UiKit.vertical(this).apply {
             gravity = Gravity.START
-            setPadding(dp(9), dp(7), dp(5), dp(2))
+            setPadding(dp(8), dp(4), dp(3), dp(4))
         }
         val nameLabel = UiKit.label(this, "", 13f, UiKit.INK, bold = true).apply {
             minLines = 2
@@ -1762,13 +1762,14 @@ class RecoveryActivity : Activity() {
             gravity = Gravity.START
             setPadding(0, 0, dp(4), 0)
         }
-        tile.addView(nameLabel, LinearLayout.LayoutParams(-1, LinearLayout.LayoutParams.WRAP_CONTENT))
-
-        // Use the checkbox's existing 48dp row for type, size and details.
-        val footer = UiKit.horizontal(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        val row = UiKit.horizontal(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(48)
+        }
         val iconView = ImageView(this)
-        footer.addView(iconView, LinearLayout.LayoutParams(dp(14), dp(14)).apply { marginEnd = dp(5) })
+        row.addView(iconView, LinearLayout.LayoutParams(dp(14), dp(14)).apply { marginEnd = dp(5) })
         val info = UiKit.vertical(this)
+        info.addView(nameLabel, LinearLayout.LayoutParams(-1, -2))
         val summary = UiKit.horizontal(this).apply { gravity = Gravity.CENTER_VERTICAL }
         val typeLabel = UiKit.label(this, "", 10.5f, UiKit.MUTED).apply {
             maxLines = 1
@@ -1792,7 +1793,7 @@ class RecoveryActivity : Activity() {
             buttonTintList = ColorStateList.valueOf(UiKit.ACCENT)
         }
         footer.addView(checkbox, LinearLayout.LayoutParams(dp(48), dp(48)))
-        tile.addView(footer, LinearLayout.LayoutParams(-1, dp(48)))
+        tile.addView(row, LinearLayout.LayoutParams(-1, -2))
 
         val matchLabel = UiKit.label(this, "", 11f, UiKit.ACCENT, bold = true).apply {
             gravity = Gravity.START
@@ -1857,6 +1858,11 @@ class RecoveryActivity : Activity() {
                     holder.subLabel.visibility = View.GONE
                 }
             }
+            total != null && total.count == 0L -> {
+                holder.sizeLabel.text = "0 files"
+                holder.sizeLabel.setTextColor(UiKit.MUTED)
+                holder.subLabel.visibility = View.GONE
+            }
             total != null -> {
                 holder.sizeLabel.text = bytes(total.bytes)
                 holder.sizeLabel.setTextColor(UiKit.INK)
@@ -1869,7 +1875,7 @@ class RecoveryActivity : Activity() {
                 holder.subLabel.visibility = View.GONE
             }
             else -> {
-                holder.sizeLabel.text = "Not cataloged"
+                holder.sizeLabel.text = "Size unknown"
                 holder.sizeLabel.setTextColor(UiKit.MUTED)
                 holder.subLabel.visibility = View.GONE
             }
@@ -2603,7 +2609,7 @@ class RecoveryActivity : Activity() {
                 val folders = files.folderTotals("")
                 val visibleFolder = if (page == "Files") folder else null
                 val visibleTotals = visibleFolder?.let { p ->
-                    if (p.isEmpty()) folders.associateBy { it.path } else files.folderTotals(p).associateBy { it.path }
+                    files.folderTotals(p, includeCompletedZero = true).associateBy { it.path }
                 }
                 ui {
                     if (generation == censusGeneration && granted()) {

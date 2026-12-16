@@ -1403,8 +1403,10 @@ class RecoveryActivityUiTest {
             waitForText(activity, decor, 720, 1600) { it.contains("Refresh folder sizes") }
 
             collectViews(decor).filterIsInstance<Button>().first { it.text == "Files" }.performClick()
-            val rootTexts = waitForText(activity, decor, 720, 1600) { it.contains("EmptyBox") && it.contains("Documents") }
-            assertTrue("Missing catalog totals must not claim a folder is empty: $rootTexts", rootTexts.contains("No files cataloged"))
+            val rootTexts = waitForText(activity, decor, 720, 1600) {
+                it.contains("EmptyBox") && it.contains("Documents") && it.contains("0 files")
+            }
+            assertTrue("A fully scanned folder with zero files must show the confirmed count: $rootTexts", rootTexts.contains("0 files"))
             assertFalse("Idle empty folder must not show 'Calculating size…': $rootTexts", rootTexts.contains("Calculating size…"))
 
             // Verify ListView adapter recycles folder views (getViewTypeCount == 2) without duplicating views.
