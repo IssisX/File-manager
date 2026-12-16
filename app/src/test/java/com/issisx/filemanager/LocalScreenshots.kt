@@ -207,11 +207,17 @@ class LocalScreenshots {
             s.tap("AgentUiFixture")
             s.waitText("Archives")
             s.shot("files")
+            if (s.texts().any { it.contains("Paused") || it.contains("Finding") || it.contains("searchable") }) {
+                s.tap("Activity")
+                s.waitText("Finding your files")
+                s.shot("files-activity")
+                s.tap("Close")
+            }
             s.tap("Select folder Archives")
             s.tap("Select folder Reports")
             s.shot("files-selected")
-            s.tap("Grid")
-            s.waitText("List")
+            s.tap("List")
+            s.waitText("Grid")
             s.shot("files-grid-selected")
             s.tap("Selected item actions")
             s.item("Delete from device…")
@@ -220,7 +226,7 @@ class LocalScreenshots {
             s.tap("Cancel")
             s.tap("Clear selection")
             s.shot("files-grid")
-            s.tap("List")
+            s.tap("Grid")
 
             s.tap("Storage")
             s.tap("Largest files")

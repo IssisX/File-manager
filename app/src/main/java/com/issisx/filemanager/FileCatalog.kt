@@ -231,6 +231,7 @@ class FileCatalog(context:Context,private val databaseName:String="file_catalog.
             Recovery.SortOrder.NAME_ASC->"name,path COLLATE NOCASE,path"
             Recovery.SortOrder.NAME_DESC->"name DESC,path COLLATE NOCASE,path"
             Recovery.SortOrder.TYPE_ASC->"ext,name,path COLLATE NOCASE,path"
+            Recovery.SortOrder.TYPE_DESC->"ext DESC,name,path COLLATE NOCASE,path"
             else->"path"
         }
         val hits=ArrayList<Recovery.Item>()

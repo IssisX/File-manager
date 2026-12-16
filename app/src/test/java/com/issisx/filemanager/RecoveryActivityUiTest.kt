@@ -214,9 +214,10 @@ class RecoveryActivityUiTest {
 
             // Switch to Files tab -> see Documents & DCIM folders + sort/grid controls.
             collectViews(decor).filterIsInstance<Button>().first { it.text == "Files" }.performClick()
-            val filesTexts = waitForText(activity, decor, 720, 1600) { it.contains("Documents") && it.contains("Sort: Name A–Z ▾") }
-            assertTrue("Sort button names the current order: $filesTexts", filesTexts.contains("Sort: Name A–Z ▾"))
-            assertTrue("Grid toggle visible: $filesTexts", filesTexts.contains("Grid"))
+            val filesTexts = waitForText(activity, decor, 720, 1600) { it.contains("Documents") && it.contains("Name ↑") }
+            assertTrue("Sort chip names the field and direction: $filesTexts", filesTexts.contains("Name ↑"))
+            assertTrue("View chip names the current view: $filesTexts", filesTexts.contains("List"))
+            assertFalse("View chip must name the current view, not the other one: $filesTexts", filesTexts.contains("Grid"))
 
             // Tap into Documents folder to inspect file rows & selection bar.
             val docsLabel = collectViews(decor).filterIsInstance<TextView>().first { it.text == "Documents" }
@@ -230,16 +231,27 @@ class RecoveryActivityUiTest {
             }
             assertTrue("Files inside Documents rendered: $docsTexts", docsTexts.contains("alpha_small.txt"))
 
-            // Open inline sort selector -> choose Largest first -> verify button updates to "Sort: Largest ▾".
-            collectViews(decor).filterIsInstance<TextView>().first { it.text == "Sort: Name A–Z ▾" }.performClick()
-            val sortOptionsTexts = waitForText(activity, decor, 720, 1600) { it.contains("Largest first") }
-            assertTrue("Inline Largest first option visible: $sortOptionsTexts", sortOptionsTexts.contains("Largest first"))
-            collectViews(decor).filterIsInstance<Button>().first { it.text == "Largest first" }.performClick()
-            val sortedTexts = waitForText(activity, decor, 720, 1600) { it.contains("Sort: Largest ▾") }
-            assertTrue("Sort button reflects Largest first: $sortedTexts", sortedTexts.contains("Sort: Largest ▾"))
+            // Open the sort chip -> Size -> chip reads "Size ↓" and the larger file comes first.
+            collectViews(decor).filterIsInstance<TextView>().first { it.text == "Name ↑" }.performClick()
+            val sortOptionsTexts = waitForText(activity, decor, 720, 1600) { it.contains("Name") && it.contains("Size") && it.contains("Date") && it.contains("Type") }
+            assertTrue("Sort fields Name, Size, Date and Type are visible: $sortOptionsTexts", sortOptionsTexts.contains("Size"))
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Size" }.performClick()
+            val sortedTexts = waitForText(activity, decor, 720, 1600) { it.contains("Size ↓") }
+            assertTrue("Sort chip shows Size descending: $sortedTexts", sortedTexts.contains("Size ↓"))
             val idxLarge = sortedTexts.indexOf("zebra_large.bin")
             val idxSmall = sortedTexts.indexOf("alpha_small.txt")
             assertTrue("Largest file should appear before smaller file ($idxLarge < $idxSmall): $sortedTexts", idxLarge in 0 until idxSmall)
+            assertTrue("Rows show the size being sorted by: $sortedTexts", sortedTexts.any { it.contains("B") || it.contains("KB") || it.contains("MB") })
+
+            // Tapping the active field flips direction.
+            collectViews(decor).filterIsInstance<TextView>().first { it.text == "Size ↓" }.performClick()
+            waitForText(activity, decor, 720, 1600) { it.contains("Size") && it.contains("Name") }
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Size" }.performClick()
+            val flippedTexts = waitForText(activity, decor, 720, 1600) { it.contains("Size ↑") }
+            assertTrue(
+                "Smaller file should appear before the larger file after flipping size: $flippedTexts",
+                flippedTexts.indexOf("alpha_small.txt") in 0 until flippedTexts.indexOf("zebra_large.bin")
+            )
 
             // Select a file via its checkbox contentDescription -> verify "1 selected" bar appears with Upload CTA.
             val check = collectViews(decor).filterIsInstance<CheckBox>().first { it.contentDescription == "Select alpha_small.txt" }
@@ -248,13 +260,152 @@ class RecoveryActivityUiTest {
             assertTrue("Selection bar shows '1 selected': $selTexts", selTexts.any { it.startsWith("1 selected") })
             assertTrue("Direct Drive Upload CTA visible in selection bar: $selTexts", selTexts.contains("Upload"))
 
-            // Toggle Grid / List view cleanly without losing selection.
-            collectViews(decor).filterIsInstance<Button>().first { it.text == "Grid" }.performClick()
-            val gridTexts = waitForText(activity, decor, 720, 1600) { it.contains("List") }
-            assertTrue("View button toggled to List: $gridTexts", gridTexts.contains("List"))
-            assertTrue("Selection preserved across Grid toggle: $gridTexts", gridTexts.any { it.startsWith("1 selected") })
+            // View chip shows the current view. Tapping it switches to grid and the chip then reads Grid.
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "List" }.performClick()
+            val gridTexts = waitForText(activity, decor, 720, 1600) { it.contains("Grid") }
+            assertTrue("View chip names grid after the switch: $gridTexts", gridTexts.contains("Grid"))
+            assertTrue("Selection preserved across the view switch: $gridTexts", gridTexts.any { it.startsWith("1 selected") })
         } finally {
             controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun pausingFileDiscoveryStaysPausedUntilResumeFinishesIt() {
+        val gate = CountDownLatch(1)
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also {
+            it.get().automaticIndexDownloadModelForTest = false
+        }.start().resume()
+        try {
+            val activity = controller.get()
+            val decor = activity.window.decorView
+            val finished = waitForText(activity, decor, 720, 1600) { it.contains("Refresh folder sizes") && it.contains("zebra_large.bin").not() && it.contains("Largest files") }
+            assertTrue("First scan should finish: $finished", finished.contains("Refresh folder sizes"))
+            clickRow(decor, "Largest files")
+            val beforeAdd = waitForText(activity, decor, 720, 1600) { it.contains("zebra_large.bin") }
+            assertFalse(beforeAdd.contains("arrived_after_pause.bin"))
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Storage" }.performClick()
+            waitForText(activity, decor, 720, 1600) { it.contains("Refresh folder sizes") }
+
+            File(tempStorageRoot, "Documents/arrived_after_pause.bin").writeBytes(ByteArray(64 * 1024))
+            activity.beforeCensusWorkForTest = { gate.await(8, TimeUnit.SECONDS) }
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Refresh folder sizes" }.performClick()
+            val started = waitForText(activity, decor, 720, 1600) { texts ->
+                texts.any { it.startsWith("Finding your files") }
+            }
+            assertTrue("Refresh should be running: $started", started.any { it.startsWith("Finding your files") })
+            collectViews(decor).first { it.contentDescription?.toString() == "Activity" && it.isClickable }.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            val running = ShadowAlertDialog.getLatestAlertDialog()!!
+            val runningRoot = running.window!!.decorView
+            measureAndLayout(runningRoot, 700, 1200)
+            val runningTexts = visibleTexts(runningRoot)
+            val findingAt = runningTexts.indexOf("Finding your files")
+            assertTrue("Finding row is running: $runningTexts", findingAt >= 0 && runningTexts[findingAt + 1] != "Up to date")
+            collectViews(runningRoot).filterIsInstance<Button>().first { it.text == "Pause" }.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            assertFalse(running.isShowing)
+            assertTrue(activity.isFindingPausedForTest())
+
+            collectViews(decor).first { it.contentDescription?.toString() == "Activity" && it.isClickable }.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            val paused = ShadowAlertDialog.getLatestAlertDialog()!!
+            val pausedRoot = paused.window!!.decorView
+            measureAndLayout(pausedRoot, 700, 1200)
+            val pausedTexts = visibleTexts(pausedRoot)
+            val pausedAt = pausedTexts.indexOf("Finding your files")
+            assertEquals("Paused finding your files", pausedTexts[pausedAt + 1])
+            assertTrue(pausedTexts.contains("Resume"))
+            paused.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+
+            clickRow(decor, "Largest files")
+            val stillOld = waitForText(activity, decor, 720, 1600) { it.contains("zebra_large.bin") }
+            assertFalse("Paused refresh must not see the new file yet: $stillOld", stillOld.contains("arrived_after_pause.bin"))
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Storage" }.performClick()
+            waitForText(activity, decor, 720, 1600) { it.contains("Largest files") }
+
+            activity.beforeCensusWorkForTest = null
+            gate.countDown()
+            collectViews(decor).first { it.contentDescription?.toString() == "Activity" && it.isClickable }.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            val resumeDialog = ShadowAlertDialog.getLatestAlertDialog()!!
+            val resumeRoot = resumeDialog.window!!.decorView
+            measureAndLayout(resumeRoot, 700, 1200)
+            collectViews(resumeRoot).filterIsInstance<Button>().first { it.text == "Resume" }.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            val deadline = System.currentTimeMillis() + 8_000L
+            while (activity.isFindingPausedForTest() || activity.isAnalyzingForTest()) {
+                if (System.currentTimeMillis() > deadline) break
+                Shadows.shadowOf(activity.mainLooper).idle()
+                Thread.sleep(40)
+            }
+            assertFalse(activity.isFindingPausedForTest())
+            assertFalse("Discovery did not finish after Resume", activity.isAnalyzingForTest())
+            clickRow(decor, "Largest files")
+            val found = waitForText(activity, decor, 720, 1600) { it.contains("arrived_after_pause.bin") }
+            assertTrue("Resume must refresh and find the new file: $found", found.contains("arrived_after_pause.bin"))
+        } finally {
+            gate.countDown()
+            controller.get().beforeCensusWorkForTest = null
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w700dp-h780dp-xhdpi")
+    fun wideListRestoresScrollAfterLeavingAndReturning() {
+        val dir = File(tempStorageRoot, "WideScroll")
+        dir.mkdirs()
+        repeat(40) { i -> File(dir, "item_%02d.txt".format(i)).writeText("row") }
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also {
+            it.get().automaticIndexDownloadModelForTest = false
+        }.start().resume()
+        try {
+            val activity = controller.get()
+            val decor = activity.window.decorView
+            waitForText(activity, decor, 1400, 1560) { it.contains("Files") }
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Files" }.performClick()
+            waitForText(activity, decor, 1400, 1560) { it.contains("WideScroll") }
+            val folderLabel = collectViews(decor).filterIsInstance<TextView>().first { it.text == "WideScroll" }
+            var row: View? = folderLabel
+            while (row != null && !row.isClickable) row = row.parent as? View
+            row!!.performClick()
+            waitForText(activity, decor, 1400, 1560) { it.contains("item_39.txt") }
+            measureAndLayout(decor, 1400, 1560)
+            val columns = collectViews(decor).filterIsInstance<GridView>().first { it.visibility == View.VISIBLE }
+            columns.setSelection(24)
+            Shadows.shadowOf(activity.mainLooper).idle()
+            measureAndLayout(decor, 1400, 1560)
+            val saved = columns.firstVisiblePosition
+            assertTrue("Wide list must scroll before the reload (first=$saved)", saved > 0)
+            val bundle = android.os.Bundle()
+            controller.saveInstanceState(bundle)
+            assertEquals(saved, bundle.getInt("listFirst"))
+            controller.pause().stop().destroy()
+
+            val again = Robolectric.buildActivity(RecoveryActivity::class.java).create(bundle).also {
+                it.get().automaticIndexDownloadModelForTest = false
+            }.start().resume()
+            try {
+                val decor2 = again.get().window.decorView
+                waitForText(again.get(), decor2, 1400, 1560) { it.contains("item_39.txt") }
+                Shadows.shadowOf(again.get().mainLooper).idle()
+                measureAndLayout(decor2, 1400, 1560)
+                val after = collectViews(decor2).filterIsInstance<GridView>().first { it.visibility == View.VISIBLE }
+                val shown = visibleTexts(decor2)
+                assertTrue("Recreated Files should still show the scrolled folder: $shown", shown.contains("item_39.txt"))
+                val restored = after.firstVisiblePosition
+                assertTrue(
+                    "Wide list jumped from $saved to $restored",
+                    restored > 0 && kotlin.math.abs(restored - saved) <= 2
+                )
+            } finally {
+                again.pause().stop().destroy()
+            }
+        } finally {
+            runCatching { controller.pause().stop().destroy() }
         }
     }
 
@@ -2248,8 +2399,8 @@ class RecoveryActivityUiTest {
             assertTrue("AlphaPack nested file must exist inside ArchiveTarget", File(tempStorageRoot, "Download/ArchiveTarget/AlphaPack/sub/doc_a.txt").isFile)
             assertTrue("BetaPack nested file must exist inside ArchiveTarget", File(tempStorageRoot, "Download/ArchiveTarget/BetaPack/doc_b.txt").isFile)
 
-            // 2. GRID MODE: switch to Grid, select GammaPack folder + loose_note.txt file (mixed batch), and DELETE.
-            collectViews(decor).filterIsInstance<Button>().first { it.text == "Grid" }.performClick()
+            // 2. GRID MODE: the view chip reads List while the list is showing. Tap it, then select GammaPack + loose_note.txt and DELETE.
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "List" }.performClick()
             waitForText(activity, decor, 720, 1600) { it.contains("GammaPack") && it.contains("loose_note.txt") }
             collectViews(decor).filterIsInstance<CheckBox>().first { it.contentDescription == "Select folder GammaPack" }.isChecked = true
             collectViews(decor).filterIsInstance<CheckBox>().first { it.contentDescription == "Select loose_note.txt" }.isChecked = true
@@ -2277,8 +2428,8 @@ class RecoveryActivityUiTest {
             assertFalse("GammaPack folder must be deleted", File(tempStorageRoot, "Download/GammaPack").exists())
             assertFalse("Standalone loose_note.txt must be deleted", looseFile.exists())
 
-            // 3. Switch back to List, enter ArchiveTarget, RENAME single selected folder AlphaPack -> AlphaRenamed.
-            collectViews(decor).filterIsInstance<Button>().first { it.text == "List" }.performClick()
+            // 3. The view chip now reads Grid. Tap it to return to the list, enter ArchiveTarget, RENAME AlphaPack -> AlphaRenamed.
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Grid" }.performClick()
             waitForText(activity, decor, 720, 1600) { it.contains("ArchiveTarget") }
             tapRow("ArchiveTarget")
             waitForText(activity, decor, 720, 1600) { it.contains("AlphaPack") && it.contains("BetaPack") }
@@ -2425,7 +2576,7 @@ class RecoveryActivityUiTest {
 
             // 1. Open Files: Grid/List button must NOT be in the top header bar alongside Settings; it must sit in the file toolbar.
             collectViews(decor).filterIsInstance<Button>().first { it.text == "Files" }.performClick()
-            waitForText(activity, decor, 720, 1600) { it.contains("BulkMedia") && it.contains("Grid") }
+            waitForText(activity, decor, 720, 1600) { it.contains("BulkMedia") && it.contains("List") }
 
             val settingsBtn = collectViews(decor).filterIsInstance<Button>().first { it.text == "Settings" }
             val topHeaderBar = settingsBtn.parent as ViewGroup
@@ -2433,9 +2584,9 @@ class RecoveryActivityUiTest {
                 "Top header bar must never contain Grid or List toggle",
                 collectViews(topHeaderBar).filterIsInstance<Button>().none { it.text == "Grid" || it.text == "List" }
             )
-            val gridBtn = collectViews(decor).filterIsInstance<Button>().first { it.visibility == View.VISIBLE && it.text == "Grid" }
+            val gridBtn = collectViews(decor).filterIsInstance<Button>().first { it.visibility == View.VISIBLE && it.text == "List" }
             assertTrue(
-                "Grid toggle must sit inside the file organization toolbar below the search bar (${screenTop(gridBtn)} > ${screenTop(settingsBtn) + 80})",
+                "View chip must sit inside the file toolbar below the search bar (${screenTop(gridBtn)} > ${screenTop(settingsBtn) + 80})",
                 screenTop(gridBtn) > screenTop(settingsBtn) + 80
             )
 
@@ -2446,11 +2597,11 @@ class RecoveryActivityUiTest {
             bulkRow!!.performClick()
             waitForText(activity, decor, 720, 1600) { texts -> texts.any { it.startsWith("vacation_4k_") } }
 
-            collectViews(decor).filterIsInstance<Button>().first { it.visibility == View.VISIBLE && it.text == "Grid" }.performClick()
+            collectViews(decor).filterIsInstance<Button>().first { it.visibility == View.VISIBLE && it.text == "List" }.performClick()
             Shadows.shadowOf(activity.mainLooper).idle()
             measureAndLayout(decor, 720, 1600)
 
-            val fileGrid = collectViews(decor).filterIsInstance<GridView>().first()
+            val fileGrid = collectViews(decor).filterIsInstance<GridView>().first { it.visibility == View.VISIBLE }
             assertEquals("GridView must be visible in Grid mode", View.VISIBLE, fileGrid.visibility)
             val sampleTile = fileGrid.adapter.getView(0, null, fileGrid)
             val colWidthPx = UiKit.dp(activity, 152)
