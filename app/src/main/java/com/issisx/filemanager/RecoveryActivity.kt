@@ -2886,7 +2886,16 @@ class RecoveryActivity : Activity() {
             UiKit.badge(this, if (keys.configured()) "Paid · key saved" else "Paid · Not set up"),
             LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = dp(8) }
         )
-        row("Organize with Claude" to { group() }, "Free Goals plan" to { reloadGoalPlans(); switch("Goals") }, primary = true)
+        val actions = UiKit.horizontal(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        actions.addView(
+            UiKit.button(this, "Organize with Claude", primary = true) { group() },
+            LinearLayout.LayoutParams(-2, dp(48))
+        )
+        actions.addView(
+            UiKit.button(this, "Free Goals plan", primary = false) { reloadGoalPlans(); switch("Goals") },
+            LinearLayout.LayoutParams(-2, dp(48)).apply { marginStart = dp(8) }
+        )
+        content.addView(actions, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
         if (aiGroups.isEmpty()) {
             content.addView(
                 UiKit.emptyCard(
