@@ -362,7 +362,7 @@ def suite(device, out, profile, screen="all"):
             if "largest" in selected:
                 device.tap("Storage")
                 device.tap("Largest files", scroll=True)
-                device.wait("Upload listed")
+                device.wait("More ▾")
                 capture("largest")
             if "goals" in selected:
                 device.tap("Storage")

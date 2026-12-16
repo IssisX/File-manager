@@ -413,8 +413,9 @@ class RecoveryActivity : Activity() {
         // 4. Single consolidated status strip (collapses to GONE when idle — clear active spinner when busy)
         statusStrip = UiKit.horizontal(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(4), dp(4), dp(4))
-            background = UiKit.round(this@RecoveryActivity, UiKit.RAISED, 16)
+            setPadding(dp(12), 0, dp(4), 0)
+            minimumHeight = dp(48)
+            background = UiKit.round(this@RecoveryActivity, UiKit.RAISED, 12)
             visibility = View.GONE
             contentDescription = "Activity"
             setOnClickListener { showActivitySheet() }
@@ -429,19 +430,23 @@ class RecoveryActivity : Activity() {
             contentDescription = "Claude is working"
         }
         statusStrip.addView(statusIcon, LinearLayout.LayoutParams(dp(16), dp(16)).apply { marginEnd = dp(6) })
-        status = UiKit.label(this, "", 12.5f, UiKit.MUTED).apply {
-            maxLines = 2
+        status = UiKit.label(this, "", 13f, UiKit.MUTED).apply {
+            maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
         statusStrip.addView(status, LinearLayout.LayoutParams(0, -2, 1f))
-        cancel = UiKit.button(this, "Stop", primary = false, raised = true) {
+        statusStrip.addView(UiKit.label(this, "›", 18f, UiKit.MUTED).apply {
+            setPadding(dp(6), 0, dp(2), 0)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        })
+        cancel = UiKit.button(this, "Stop", primary = false) {
             if (cancel.text == WorkStatus.RESUME) indexBatch() else stopWork()
         }.apply {
             visibility = View.GONE
         }
         statusStrip.addView(cancel, LinearLayout.LayoutParams(-2, dp(48)).apply { marginStart = dp(8) })
         root.addView(statusStrip, LinearLayout.LayoutParams(-1, -2).apply {
-            setMargins(hPad, dp(8), hPad, dp(4))
+            setMargins(hPad, dp(6), hPad, dp(2))
         })
         // Measurable progress (e.g. "1,203 of 24,000 files") gets a thin bar under the status line.
         statusProgress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
@@ -451,7 +456,7 @@ class RecoveryActivity : Activity() {
             progressBackgroundTintList = ColorStateList.valueOf(UiKit.LINE)
             visibility = View.GONE
         }
-        root.addView(statusProgress, LinearLayout.LayoutParams(-1, dp(3)))
+        root.addView(statusProgress, LinearLayout.LayoutParams(-1, dp(3)).apply { setMargins(hPad + dp(12), 0, hPad + dp(12), dp(2)) })
         statusDivider = UiKit.divider(this).apply { visibility = View.GONE }
         root.addView(statusDivider, LinearLayout.LayoutParams(-1, dp(1)))
 
@@ -696,9 +701,9 @@ class RecoveryActivity : Activity() {
             setMargins(hPad, dp(8), hPad, dp(2))
             liveDriveBanner.root.layoutParams = this
         }
-        statusStrip.setPadding(dp(12), dp(4), dp(4), dp(4))
+        statusStrip.setPadding(dp(12), 0, dp(4), 0)
         (statusStrip.layoutParams as? LinearLayout.LayoutParams)?.apply {
-            setMargins(hPad, dp(8), hPad, dp(4))
+            setMargins(hPad, dp(6), hPad, dp(2))
             statusStrip.layoutParams = this
         }
         normalContent.setPadding(hPad, dp(6), hPad, dp(12))
@@ -1101,8 +1106,9 @@ class RecoveryActivity : Activity() {
             searching || contentSearching -> "Stop"
             else -> "Pause"
         }
-        status.text = line
-        status.maxLines = if (hasStoppable) 2 else 1
+        val percentSuffix = if (hasStoppable && work.percent != null) " · ${work.percent}%" else ""
+        status.text = if (hasStoppable) work.headline + percentSuffix else work.headline
+        status.maxLines = 1
         status.ellipsize = TextUtils.TruncateAt.END
         status.setTextColor(if (hasStoppable) UiKit.INK else UiKit.MUTED)
         status.setTypeface(null, if (hasStoppable) Typeface.BOLD else Typeface.NORMAL)
@@ -2497,17 +2503,18 @@ class RecoveryActivity : Activity() {
             LinearLayout.LayoutParams(-2, dp(48)).apply { marginEnd = dp(8) }
         )
         toolRow.addView(
-            UiKit.chip(this, "Upload listed", selected = false) {
-                val picks = if (selected.isNotEmpty()) selected.values.toList() else filtered
-                if (picks.isEmpty()) setStatus("No files in this filter") else startOffload(picks)
-            },
-            LinearLayout.LayoutParams(-2, dp(48)).apply { marginEnd = dp(8) }
-        )
-        toolRow.addView(
-            UiKit.chip(this, "More", selected = false) {
+            UiKit.chip(this, "More ▾", selected = false) {
+                // Uploading everything shown is a bulk action, so it lives here, named with its count,
+                // instead of as a one-tap chip next to Sort.
+                val uploadAll = "Upload all ${UiKit.plural(filtered.size, "file")} shown to Google Drive…"
                 val d = UiKit.dialogBuilder(this)
-                    .setTitle("Largest files actions")
-                    .setItems(arrayOf("Organize with Claude (paid)…")) { _, _ -> group() }
+                    .setTitle("Largest files")
+                    .setItems(arrayOf(uploadAll, "Organize with Claude (paid)…")) { _, which ->
+                        when (which) {
+                            0 -> if (filtered.isEmpty()) setStatus("No files in this filter") else startOffload(filtered)
+                            else -> group()
+                        }
+                    }
                     .create()
                 d.show()
                 UiKit.styleDialog(this, d)
@@ -2526,7 +2533,7 @@ class RecoveryActivity : Activity() {
 
         val s = catalogSummary
         val subtitle = when {
-            s != null -> "${UiKit.plural(filtered.size, "file")} · ${bytes(filtered.sumOf { it.bytes })} · ${WorkStatus.count(s.count.toLong())} scanned"
+            s != null -> "Biggest ${UiKit.plural(filtered.size, "file")} · ${bytes(filtered.sumOf { it.bytes })} · of ${WorkStatus.count(s.count.toLong())} on this phone"
             analyzing -> "Loading files…"
             else -> "No files scanned yet"
         }
@@ -2541,7 +2548,7 @@ class RecoveryActivity : Activity() {
         if ((s?.count ?: 0L) > largestItems.size) {
             val moreBtn = UiKit.button(
                 this,
-                if (loadingMoreCatalog) "Loading more files…" else "Load more (${largestItems.size} of ${s!!.count} loaded)",
+                if (loadingMoreCatalog) "Loading more files…" else "Show more · ${WorkStatus.count(largestItems.size.toLong())} of ${WorkStatus.count(s!!.count.toLong())} shown",
                 primary = false,
                 enabled = !loadingMoreCatalog
             ) {

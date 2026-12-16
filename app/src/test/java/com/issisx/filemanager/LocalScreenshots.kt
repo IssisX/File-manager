@@ -230,7 +230,7 @@ class LocalScreenshots {
 
             s.tap("Storage")
             s.tap("Largest files")
-            s.waitText("Upload listed")
+            s.waitText("More ▾")
             s.shot("largest")
 
             s.tap("Storage")

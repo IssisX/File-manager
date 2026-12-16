@@ -223,9 +223,12 @@ object DriveFlowUi {
      * keeping source subfolders, and confirming account/quota before uploading.
      */
     internal const val PICKER_HINT =
-        "In Google's window, tap a folder once so it is highlighted, then tap Select. Opening a folder does not choose it."
+        "In Google's window, tap the folder once so it is highlighted, then tap Select. " +
+        "Do not open it: an opened folder, especially an empty one, cannot be chosen. " +
+        "Tip: type the folder's name in Google's search to find it fast."
     internal const val PICKER_NOTHING_CHOSEN =
-        "No folder was chosen in Google's window, so nothing changed. Tap a folder once so it is highlighted, then tap Select."
+        "No folder came back from Google's window, so nothing is chosen. Go back to the list the folder " +
+        "sits in, tap it once so it is highlighted, then tap Select."
 
     internal fun uploadButtonLabel(destination: String): String {
         val name = destination.substringAfterLast(" / ").trim().ifEmpty { "My Drive" }

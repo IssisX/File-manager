@@ -1439,8 +1439,8 @@ class RecoveryActivityUiTest {
                 Thread.sleep(25)
             }
             assertNotNull("Drive folder browser should open on retry", driveDlg2)
-            // The recent folder is offered as a chip; the person taps it to choose it.
             // Nothing is pre-chosen; the person taps My Drive (the old default).
+            assertFalse(driveDlg2!!.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled)
             collectViews(driveDlg2.window!!.decorView).filterIsInstance<Button>().first { it.text == "My Drive" }.performClick()
             Shadows.shadowOf(activity.mainLooper).idle()
             assertEquals("Upload to My Drive", driveDlg2.getButton(AlertDialog.BUTTON_POSITIVE).text.toString())
@@ -1778,7 +1778,7 @@ class RecoveryActivityUiTest {
             var lr: View? = largestRowLabel
             while (lr != null && !lr.isClickable) lr = lr.parent as? View
             lr!!.performClick()
-            waitForText(activity, decor, 720, 1600) { it.contains("Upload listed") }
+            waitForText(activity, decor, 720, 1600) { it.contains("More ▾") }
             val largestButtons = collectViews(decor).filterIsInstance<Button>().filter { it.visibility == View.VISIBLE && it.width > 0 }
             for (b in largestButtons) {
                 assertTrue("Button '${b.text}' height ${b.height}px < 96px (48dp)", b.height >= 96)
@@ -2697,11 +2697,11 @@ class RecoveryActivityUiTest {
             while (lr != null && !lr.isClickable) lr = lr.parent as? View
             lr!!.performClick()
 
-            waitForText(activity, decor, 720, 1600) { texts -> texts.any { it.startsWith("Load more") } }
+            waitForText(activity, decor, 720, 1600) { texts -> texts.any { it.startsWith("Show more") } }
             val largestHeadingCount = visibleTexts(decor).count { it == "Largest files" }
             assertEquals("Only the single top app bar title should say 'Largest files' (no duplicate sub-heading)", 1, largestHeadingCount)
 
-            val loadMoreBtn = collectViews(decor).filterIsInstance<Button>().first { it.visibility == View.VISIBLE && it.text.toString().startsWith("Load more") }
+            val loadMoreBtn = collectViews(decor).filterIsInstance<Button>().first { it.visibility == View.VISIBLE && it.text.toString().startsWith("Show more") }
             val activeFileContainer = if (fileGrid.visibility == View.VISIBLE) fileGrid else collectViews(decor).filterIsInstance<ListView>().first()
             assertTrue(
                 "Load more footer (${screenTop(loadMoreBtn)}) must sit BELOW the visible file container (${screenTop(activeFileContainer)})",
@@ -2990,7 +2990,7 @@ class RecoveryActivityUiTest {
             rowView!!.performClick()
 
             waitForText(activity, decor, 720, 1600) { texts ->
-                texts.any { it.startsWith("Load more (160 of ") }
+                texts.any { it.startsWith("Show more · 160 of ") }
             }
 
             // Switch to sparse Audio filter (1 matching item on screen) WITHOUT scrolling in List mode.
@@ -3008,7 +3008,7 @@ class RecoveryActivityUiTest {
             val listTexts = visibleTexts(decor)
             assertTrue(
                 "Sparse Audio filter in List mode must NOT auto-fetch more pages on layout: $listTexts",
-                listTexts.any { it.startsWith("Load more (160 of ") }
+                listTexts.any { it.startsWith("Show more · 160 of ") }
             )
 
             // Switch to Grid mode (still 1 matching tile, NO scrolling) -> must STILL stay at 160 loaded.
@@ -3023,19 +3023,19 @@ class RecoveryActivityUiTest {
             val gridTexts = visibleTexts(decor)
             assertTrue(
                 "Sparse Audio filter in Grid mode must NOT auto-fetch more pages on layout: $gridTexts",
-                gridTexts.any { it.startsWith("Load more (160 of ") }
+                gridTexts.any { it.startsWith("Show more · 160 of ") }
             )
 
             // Explicit tap on Load more button still fetches the next page.
             collectViews(decor).filterIsInstance<Button>()
-                .first { it.visibility == View.VISIBLE && it.text.toString().startsWith("Load more (160 of ") }
+                .first { it.visibility == View.VISIBLE && it.text.toString().startsWith("Show more · 160 of ") }
                 .performClick()
             val afterLoadMore = waitForText(activity, decor, 720, 1600) { texts ->
-                texts.none { it.startsWith("Load more (") }
+                texts.none { it.startsWith("Show more · ") }
             }
             assertTrue(
                 "Explicit Load more tap must load the remaining files: $afterLoadMore",
-                afterLoadMore.none { it.startsWith("Load more (") }
+                afterLoadMore.none { it.startsWith("Show more · ") }
             )
         } finally {
             controller.pause().stop().destroy()
