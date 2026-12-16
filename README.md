@@ -107,14 +107,26 @@ The suite seeds synthetic files, exercises real navigation, records the APK
 hash and commit, and captures evidence on failure. It restores display size
 and density to emulator defaults afterward.
 
-For agents without a local emulator, the **Agent UI screenshots** Actions
-workflow builds the selected branch and runs the suite on a hosted Android
-emulator. After it is merged, dispatch it on the branch being worked on using
-GitHub's UI or, if available and authenticated,
-`gh workflow run agent-ui.yml --ref YOUR_BRANCH`. Download the
-`agent-ui-evidence` artifact from that run (or use authenticated
-`gh run download RUN_ID -n agent-ui-evidence`). Read the PNGs directly, not just
-the status or XML. Verify the provenance against the intended build. A
-successful build alone is not a successful UI inspection. This is an on-demand
-test workflow, not the signed release workflow; no production signing, paid
-AI or live cloud requests are needed.
+### Iterate on UI changes
+
+Prefer a local emulator: keep it running, rebuild after edits, and compare
+actual PNGs for the affected screen in both Fold viewport sizes. Use
+`python3 tools/agent_ui.py suite --profile both --screen index` for a focused
+capture, or the interactive commands above to reach other UI states.
+
+Without a local emulator, prefix the latest commit title on your
+same-repository PR branch with a target, for example
+`[ui-preview:index] Refine index status layout`. Push normally. No manual
+workflow dispatch is needed. Only mark pushes that need a preview.
+Targets: `storage`, `files`, `files-grid`, `largest`, `goals`, `settings`,
+`index`, or `all` when the change spans the app.
+
+Open the PR's **Checks** or **Agent UI screenshots** in Actions and download
+`agent-ui-evidence` for that exact update. Verify the revision, target, and
+layouts in `provenance.json`. Open the PNGs, compare with the baseline from
+before the edit, then refine and capture again as needed.
+
+Manual dispatch still accepts a branch, screen, and profile. If the agent
+can't render locally or push to this repository, report the limitation rather
+than substituting older screenshots. Previews use synthetic data and a debug
+build, not production signing or the full test suite.
