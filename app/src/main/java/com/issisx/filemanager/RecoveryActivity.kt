@@ -211,6 +211,8 @@ class RecoveryActivity : Activity() {
     // Catalog, search, index & cleanup state
     private var largestCategory = StorageToolkit.MediaCategory.ALL
     private var indexOverview: StorageToolkit.IndexOverview? = null
+    /** Why "Making files searchable" stopped, in plain words; shown in Activity, never raw errors. */
+    private var indexPauseReason: String? = null
     private var showIndexIssues = false
     private var safTreeUri: Uri? = null
     private var safIndexReport = ""
@@ -355,8 +357,12 @@ class RecoveryActivity : Activity() {
         }
         header.addView(overflowButton, LinearLayout.LayoutParams(dp(48), dp(48)))
         header.addView(
-            UiKit.button(this, "Settings", primary = false) { preferences() },
-            LinearLayout.LayoutParams(-2, dp(48))
+            UiKit.button(this, "⚙", primary = false) { preferences() }.apply {
+                contentDescription = "Settings"
+                textSize = 20f
+                setPadding(0, 0, 0, 0)
+            },
+            LinearLayout.LayoutParams(dp(48), dp(48))
         )
         root.addView(header)
 
@@ -367,7 +373,7 @@ class RecoveryActivity : Activity() {
             setBackgroundColor(UiKit.SURFACE)
         }
         query = EditText(this).apply {
-            hint = "Search files  ·  *.zip"
+            hint = "Search all files"
             setHintTextColor(UiKit.MUTED)
             setTextColor(UiKit.INK)
             textSize = 14f
@@ -411,8 +417,9 @@ class RecoveryActivity : Activity() {
         // 4. Single consolidated status strip (collapses to GONE when idle — clear active spinner when busy)
         statusStrip = UiKit.horizontal(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(4), dp(4), dp(4))
-            background = UiKit.round(this@RecoveryActivity, UiKit.RAISED, 16)
+            setPadding(dp(12), 0, dp(4), 0)
+            minimumHeight = dp(48)
+            background = UiKit.round(this@RecoveryActivity, UiKit.RAISED, 12)
             visibility = View.GONE
             contentDescription = "Activity"
             setOnClickListener { showActivitySheet() }
@@ -427,19 +434,23 @@ class RecoveryActivity : Activity() {
             contentDescription = "Claude is working"
         }
         statusStrip.addView(statusIcon, LinearLayout.LayoutParams(dp(16), dp(16)).apply { marginEnd = dp(6) })
-        status = UiKit.label(this, "", 12.5f, UiKit.MUTED).apply {
-            maxLines = 2
+        status = UiKit.label(this, "", 13f, UiKit.MUTED).apply {
+            maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
         statusStrip.addView(status, LinearLayout.LayoutParams(0, -2, 1f))
-        cancel = UiKit.button(this, "Stop", primary = false, raised = true) {
+        statusStrip.addView(UiKit.label(this, "›", 18f, UiKit.MUTED).apply {
+            setPadding(dp(6), 0, dp(2), 0)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        })
+        cancel = UiKit.button(this, "Stop", primary = false) {
             if (cancel.text == WorkStatus.RESUME) indexBatch() else stopWork()
         }.apply {
             visibility = View.GONE
         }
         statusStrip.addView(cancel, LinearLayout.LayoutParams(-2, dp(48)).apply { marginStart = dp(8) })
         root.addView(statusStrip, LinearLayout.LayoutParams(-1, -2).apply {
-            setMargins(hPad, dp(8), hPad, dp(4))
+            setMargins(hPad, dp(6), hPad, dp(2))
         })
         // Measurable progress (e.g. "1,203 of 24,000 files") gets a thin bar under the status line.
         statusProgress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
@@ -449,7 +460,7 @@ class RecoveryActivity : Activity() {
             progressBackgroundTintList = ColorStateList.valueOf(UiKit.LINE)
             visibility = View.GONE
         }
-        root.addView(statusProgress, LinearLayout.LayoutParams(-1, dp(3)))
+        root.addView(statusProgress, LinearLayout.LayoutParams(-1, dp(3)).apply { setMargins(hPad + dp(12), 0, hPad + dp(12), dp(2)) })
         statusDivider = UiKit.divider(this).apply { visibility = View.GONE }
         root.addView(statusDivider, LinearLayout.LayoutParams(-1, dp(1)))
 
@@ -694,9 +705,9 @@ class RecoveryActivity : Activity() {
             setMargins(hPad, dp(8), hPad, dp(2))
             liveDriveBanner.root.layoutParams = this
         }
-        statusStrip.setPadding(dp(12), dp(4), dp(4), dp(4))
+        statusStrip.setPadding(dp(12), 0, dp(4), 0)
         (statusStrip.layoutParams as? LinearLayout.LayoutParams)?.apply {
-            setMargins(hPad, dp(8), hPad, dp(4))
+            setMargins(hPad, dp(6), hPad, dp(2))
             statusStrip.layoutParams = this
         }
         normalContent.setPadding(hPad, dp(6), hPad, dp(12))
@@ -1099,8 +1110,9 @@ class RecoveryActivity : Activity() {
             searching || contentSearching -> "Stop"
             else -> "Pause"
         }
-        status.text = line
-        status.maxLines = if (hasStoppable) 2 else 1
+        val percentSuffix = if (hasStoppable && work.percent != null) " · ${work.percent}%" else ""
+        status.text = if (hasStoppable) work.headline + percentSuffix else work.headline
+        status.maxLines = 1
         status.ellipsize = TextUtils.TruncateAt.END
         status.setTextColor(if (hasStoppable) UiKit.INK else UiKit.MUTED)
         status.setTypeface(null, if (hasStoppable) Typeface.BOLD else Typeface.NORMAL)
@@ -1166,20 +1178,15 @@ class RecoveryActivity : Activity() {
         }
         val indexing = laneBusy(TaskLane.INDEX) || automaticIndexJob != null
         val indexPaused = !indexing && (automaticIndexPaused || statusMessage.startsWith(WorkStatus.PAUSED))
+        val searchable = indexOverview?.indexedFiles
         val indexDetail = when {
             indexing -> {
                 val raw = automaticIndexProgress.ifBlank { laneState(TaskLane.INDEX).message }
-                val line = WorkStatus.searchableOr(raw)
-                val percent = line.percent?.let { " · $it%" }.orEmpty()
-                line.headline + percent
+                WorkStatus.activityDetail(raw)
             }
-            indexPaused -> statusMessage.lineSequence().firstOrNull { it.isNotBlank() } ?: "Paused"
+            indexPaused -> "Paused" + (indexPauseReason?.let { " · $it" } ?: " · tap Resume to continue")
+            searchable != null && searchable > 0 -> "Up to date · ${WorkStatus.count(searchable.toLong())} files searchable"
             else -> "Up to date"
-        }
-        val smartDetail = when {
-            indexing -> "Running · on this phone, free"
-            indexPaused -> "Paused · on this phone, free"
-            else -> "Up to date · on this phone, free"
         }
         val indexLabel = when {
             indexing -> "Pause"
@@ -1188,13 +1195,12 @@ class RecoveryActivity : Activity() {
         }
         val indexAction: (() -> Unit)? = when {
             indexing -> { { pauseDeviceIndexing() } }
-            indexPaused -> { { indexBatch() } }
+            indexPaused -> { { indexPauseReason = null; indexBatch() } }
             else -> null
         }
         return listOf(
             ActivityJob("Finding your files", findingDetail, findingLabel, findingAction),
-            ActivityJob("Making files searchable", indexDetail, indexLabel, indexAction),
-            ActivityJob("Smart search, on this phone, free", smartDetail, indexLabel, indexAction)
+            ActivityJob("Making files searchable", indexDetail, indexLabel, indexAction)
         )
     }
 
@@ -1203,10 +1209,14 @@ class RecoveryActivity : Activity() {
         sheet.addView(UiKit.label(this, "This runs on its own. Nothing is needed from you.", UiKit.TEXT_BODY, UiKit.MUTED).apply {
             setPadding(0, 0, 0, dp(8))
         })
+        val footnote = UiKit.label(this, WorkStatus.ACTIVITY_FOOTNOTE, UiKit.TEXT_META, UiKit.MUTED).apply {
+            setPadding(0, dp(8), 0, 0)
+        }
         var dialog: AlertDialog? = null
         activityJobs().forEach { job ->
             sheet.addView(activityJobRow(job) { dialog?.dismiss() })
         }
+        sheet.addView(footnote)
         dialog = UiKit.dialogBuilder(this)
             .setTitle("Activity")
             .setView(ScrollView(this).apply { addView(sheet) })
@@ -1224,7 +1234,7 @@ class RecoveryActivity : Activity() {
         }
         val text = UiKit.vertical(this)
         text.addView(UiKit.label(this, job.title, UiKit.TEXT_BODY, UiKit.INK, bold = true))
-        text.addView(UiKit.label(this, job.detail, UiKit.TEXT_META, UiKit.MUTED).apply { maxLines = 2 })
+        text.addView(UiKit.label(this, job.detail, UiKit.TEXT_META, UiKit.MUTED).apply { maxLines = 3 })
         row.addView(text, LinearLayout.LayoutParams(0, -2, 1f))
         if (job.actionLabel != null && job.action != null) {
             row.addView(
@@ -1288,8 +1298,13 @@ class RecoveryActivity : Activity() {
     private fun knownFolderBytes(relPath: String): Long? =
         browseFolders[relPath]?.bytes ?: homeFolders.firstOrNull { it.path == relPath }?.bytes
 
+    /** Pages that list files you can select; elsewhere the bar would cover the page's own buttons. */
+    private fun selectionPage(): Boolean =
+        openedGroup != null || page in setOf("Files", "Search", "Largest", "Copies", "Cleanup", "Groups")
+
     private fun updateSelectionBar() {
-        val vis = if (!hasSelection()) View.GONE else View.VISIBLE
+        // The selection is kept when you leave; the bar comes back on the next file list.
+        val vis = if (!hasSelection() || !selectionPage()) View.GONE else View.VISIBLE
         selectionBar.visibility = vis
         selectionDivider.visibility = vis
         if (!hasSelection()) return
@@ -1336,7 +1351,7 @@ class RecoveryActivity : Activity() {
         query.hint = when {
             page == "Files" && folder.isNotEmpty() -> "Search ${folder.substringAfterLast('/')}"
             page == "Groups" -> "Describe files to organize"
-            else -> "Search files  ·  *.zip"
+            else -> "Search all files"
         }
         tabs.forEach { (name, b) ->
             val active = when (name) {
@@ -1621,18 +1636,24 @@ class RecoveryActivity : Activity() {
             }
         }
 
-        val refreshBtn = UiKit.button(
-            this,
-            if (analyzing) "${WorkStatus.FINDING}…" else "Refresh folder sizes",
-            primary = false,
-            enabled = !analyzing
-        ) { scan() }
-        rightCol.addView(refreshBtn, LinearLayout.LayoutParams(-1, dp(48)).apply { bottomMargin = dp(8) })
-
-        if (s != null) {
-            val techSummary = "Indexed files: ${s.count}\nTotal size: ${bytes(s.bytes)}\nPending folders: ${s.pending}\nSkipped: ${s.skipped}\nPending metadata updates: ${s.provisional}"
-            content.addView(UiKit.expandableDetails(this, techSummary, labelClosed = "Scan details ▾", labelOpen = "Scan details ▴"))
+        // Sizes refresh by themselves; a quiet Rescan stays for after big copies from a computer.
+        val rescanRow = UiKit.horizontal(this).apply { gravity = Gravity.END or Gravity.CENTER_VERTICAL }
+        if (s != null && !analyzing) {
+            rescanRow.addView(
+                UiKit.label(this, "${UiKit.plural(s.count, "file")} found", UiKit.TEXT_META, UiKit.MUTED),
+                LinearLayout.LayoutParams(0, -2, 1f)
+            )
         }
+        rescanRow.addView(
+            UiKit.button(
+                this,
+                if (analyzing) "${WorkStatus.FINDING}…" else RESCAN_LABEL,
+                primary = false,
+                enabled = !analyzing
+            ) { scan() },
+            LinearLayout.LayoutParams(-2, dp(48))
+        )
+        rightCol.addView(rescanRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
     }
 
     /** Live, plain status for the Search inside files row on Storage. */
@@ -2115,26 +2136,26 @@ class RecoveryActivity : Activity() {
                     }
                 }
             }
+            // Folder tiles: name first, then size and count underneath (not above the name).
             total != null && total.count == 0L -> {
-                holder.sizeLabel.text = "0 files"
-                holder.sizeLabel.setTextColor(UiKit.MUTED)
-                holder.subLabel.visibility = View.GONE
+                holder.sizeLabel.text = ""
+                holder.subLabel.text = "Empty"
+                holder.subLabel.visibility = View.VISIBLE
             }
             total != null -> {
-                holder.sizeLabel.text = bytes(total.bytes)
-                holder.sizeLabel.setTextColor(UiKit.INK)
-                holder.subLabel.text = UiKit.plural(total.count, "file")
+                holder.sizeLabel.text = ""
+                holder.subLabel.text = bytes(total.bytes) + " · " + UiKit.plural(total.count, "file")
                 holder.subLabel.visibility = View.VISIBLE
             }
             analyzing -> {
-                holder.sizeLabel.text = "Calculating…"
-                holder.sizeLabel.setTextColor(UiKit.MUTED)
-                holder.subLabel.visibility = View.GONE
+                holder.sizeLabel.text = ""
+                holder.subLabel.text = "Calculating…"
+                holder.subLabel.visibility = View.VISIBLE
             }
             else -> {
-                holder.sizeLabel.text = "Size unknown"
-                holder.sizeLabel.setTextColor(UiKit.MUTED)
-                holder.subLabel.visibility = View.GONE
+                holder.sizeLabel.text = ""
+                holder.subLabel.text = "Folder"
+                holder.subLabel.visibility = View.VISIBLE
             }
         }
         if (match != null && match.evidence.isNotBlank()) {
@@ -2273,7 +2294,7 @@ class RecoveryActivity : Activity() {
         panel.addView(UiKit.label(this, "Sort by", UiKit.TEXT_META, UiKit.MUTED, bold = true).apply {
             setPadding(dp(4), 0, 0, dp(8))
         })
-        val scroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+        val scroll = HorizontalScrollView(this).apply { isHorizontalFadingEdgeEnabled = true; setFadingEdgeLength(dp(32)); isHorizontalScrollBarEnabled = false }
         val row = UiKit.horizontal(this)
         val active = listSortField(current)
         fields.forEachIndexed { index, field ->
@@ -2378,7 +2399,7 @@ class RecoveryActivity : Activity() {
         }
         content.addView(bar)
 
-        val chipScroll = HorizontalScrollView(this).apply {
+        val chipScroll = HorizontalScrollView(this).apply { isHorizontalFadingEdgeEnabled = true; setFadingEdgeLength(dp(32));
             isHorizontalScrollBarEnabled = false
             clipToPadding = false
         }
@@ -2460,7 +2481,7 @@ class RecoveryActivity : Activity() {
 
     private fun largestPage() {
         val filtered = largestSort.sorted(largestItems.filter { largestCategory.matches(it) }) { it }
-        val chipScroll = HorizontalScrollView(this).apply {
+        val chipScroll = HorizontalScrollView(this).apply { isHorizontalFadingEdgeEnabled = true; setFadingEdgeLength(dp(32));
             isHorizontalScrollBarEnabled = false
             clipToPadding = false
         }
@@ -2475,7 +2496,7 @@ class RecoveryActivity : Activity() {
         chipScroll.addView(chipRow)
         content.addView(chipScroll, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
 
-        val tools = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+        val tools = HorizontalScrollView(this).apply { isHorizontalFadingEdgeEnabled = true; setFadingEdgeLength(dp(32)); isHorizontalScrollBarEnabled = false }
         val toolRow = UiKit.horizontal(this).apply { gravity = Gravity.CENTER_VERTICAL }
         toolRow.addView(
             UiKit.chip(this, listSortChipText(largestSort), selected = true) {
@@ -2492,17 +2513,18 @@ class RecoveryActivity : Activity() {
             LinearLayout.LayoutParams(-2, dp(48)).apply { marginEnd = dp(8) }
         )
         toolRow.addView(
-            UiKit.chip(this, "Upload listed", selected = false) {
-                val picks = if (selected.isNotEmpty()) selected.values.toList() else filtered
-                if (picks.isEmpty()) setStatus("No files in this filter") else startOffload(picks)
-            },
-            LinearLayout.LayoutParams(-2, dp(48)).apply { marginEnd = dp(8) }
-        )
-        toolRow.addView(
-            UiKit.chip(this, "More", selected = false) {
+            UiKit.chip(this, "More ▾", selected = false) {
+                // Uploading everything shown is a bulk action, so it lives here, named with its count,
+                // instead of as a one-tap chip next to Sort.
+                val uploadAll = "Upload all ${UiKit.plural(filtered.size, "file")} shown to Google Drive…"
                 val d = UiKit.dialogBuilder(this)
-                    .setTitle("Largest files actions")
-                    .setItems(arrayOf("Organize with Claude (paid)…")) { _, _ -> group() }
+                    .setTitle("Largest files")
+                    .setItems(arrayOf(uploadAll, "Organize with Claude (paid)…")) { _, which ->
+                        when (which) {
+                            0 -> if (filtered.isEmpty()) setStatus("No files in this filter") else startOffload(filtered)
+                            else -> group()
+                        }
+                    }
                     .create()
                 d.show()
                 UiKit.styleDialog(this, d)
@@ -2521,7 +2543,7 @@ class RecoveryActivity : Activity() {
 
         val s = catalogSummary
         val subtitle = when {
-            s != null -> "${UiKit.plural(filtered.size, "file")} · ${bytes(filtered.sumOf { it.bytes })} · ${WorkStatus.count(s.count.toLong())} scanned"
+            s != null -> "Biggest ${UiKit.plural(filtered.size, "file")} · ${bytes(filtered.sumOf { it.bytes })} · of ${WorkStatus.count(s.count.toLong())} on this phone"
             analyzing -> "Loading files…"
             else -> "No files scanned yet"
         }
@@ -2536,7 +2558,7 @@ class RecoveryActivity : Activity() {
         if ((s?.count ?: 0L) > largestItems.size) {
             val moreBtn = UiKit.button(
                 this,
-                if (loadingMoreCatalog) "Loading more files…" else "Load more (${largestItems.size} of ${s!!.count} loaded)",
+                if (loadingMoreCatalog) "Loading more files…" else "Show more · ${WorkStatus.count(largestItems.size.toLong())} of ${WorkStatus.count(s!!.count.toLong())} shown",
                 primary = false,
                 enabled = !loadingMoreCatalog
             ) {
@@ -2555,7 +2577,7 @@ class RecoveryActivity : Activity() {
                         this,
                         R.drawable.ic_file_outline,
                         "No files found yet",
-                        "Refresh folder sizes from Storage to scan your device."
+                        "Tap Rescan storage on the Storage page to look again."
                     )
                 )
             }
@@ -3110,8 +3132,7 @@ class RecoveryActivity : Activity() {
     /** Run only while the app is usable and idle; interactive index work preempts the index worker without blocking file actions or goal planning. */
     private fun scheduleAutomaticIndex() {
         if (!automaticIndexNeeded || automaticIndexPaused || automaticIndexJob != null ||
-            analyzing || anyLaneBusy() || !inForeground || !granted() || isFinishing || isDestroyed ||
-            DriveTransferService.isRunning()) return
+            analyzing || anyLaneBusy() || !inForeground || !granted() || isFinishing || isDestroyed) return
         val generation = ++automaticIndexGeneration
         val requestSeqAtStart = automaticIndexRequestSeq
         val prepareModel = !automaticIndexModelAttempted && automaticIndexDownloadModelForTest
@@ -3183,10 +3204,8 @@ class RecoveryActivity : Activity() {
                         automaticIndexNeeded = false
                         automaticIndexProgress = ""
                         // An Error's message is a stack-level detail (e.g. a missing native method); keep it out of the UI.
-                        setStatus(
-                            if (e is Exception) "${WorkStatus.PAUSED}: ${e.message ?: e.javaClass.simpleName}"
-                            else "${WorkStatus.PAUSED} · something went wrong"
-                        )
+                        indexPauseReason = WorkStatus.pauseReason(e)
+                        setStatus(WorkStatus.PAUSED)
                         if (page == "Index" || page == "Home") render(false)
                     }
                 }
@@ -3224,6 +3243,7 @@ class RecoveryActivity : Activity() {
     private fun indexBatch(scopeFolder: String? = null) {
         if (laneBusy(TaskLane.INDEX) || !allowed()) return
         setAutomaticIndexPaused(false)
+        indexPauseReason = null
         cancelAutomaticIndex()
         val requestSeqAtStart = automaticIndexRequestSeq
         val suffix = if (scopeFolder.isNullOrEmpty()) "" else " (/$scopeFolder)"
@@ -3342,7 +3362,7 @@ class RecoveryActivity : Activity() {
             onOpenExternalHit = { tree, hit ->
                 IndexUi.openExternalDocument(this, tree, hit) { err -> setStatus(err) }
             },
-            paused = automaticIndexPaused,
+            paused = automaticIndexPaused || indexPauseReason != null,
             activeProgress = activeMsg,
             onPauseIndexing = { pauseDeviceIndexing() }
         )
@@ -3880,7 +3900,18 @@ class RecoveryActivity : Activity() {
             isBusy = { isIndexingActive() },
             onStatus = { setStatus(it) },
             onOpenIndex = { switch("Index") },
-            onKeyChanged = { render(false) }
+            onKeyChanged = { render(false) },
+            searchSummary = when {
+                isIndexingActive() -> "Reading files now. " + (indexOverview?.let { UiKit.plural(it.indexedFiles, "file") + " searchable so far." } ?: "")
+                automaticIndexPaused -> "Paused. " + (indexOverview?.let { UiKit.plural(it.indexedFiles, "file") + " searchable." } ?: "")
+                else -> indexOverview?.let { UiKit.plural(it.indexedFiles, "file") + " searchable. New files are read by themselves." }
+                    ?: "Reads text from your documents, notes and pictures on this phone, for free."
+            },
+            autoReadOn = !automaticIndexPaused,
+            onAutoReadChanged = { on ->
+                if (on) indexBatch() else pauseDeviceIndexing()
+                render(false)
+            }
         )
     }
 
@@ -4576,7 +4607,12 @@ class RecoveryActivity : Activity() {
                             pickDriveFolder(
                                 accountEmail = account.email,
                                 onPicked = { pickedToken, folderIds ->
-                                    val chosenId = folderIds.first()
+                                    // Never guess between several returned folders.
+                                    if (folderIds.size != 1) {
+                                        onFailed("Choose exactly one folder in Google's window.", "Picker returned ${folderIds.size} items")
+                                        return@pickDriveFolder
+                                    }
+                                    val chosenId = folderIds.single()
                                     browseWorker.submit {
                                         try {
                                             val verifyClient = driveClientFactoryForTest?.invoke(pickedToken)
@@ -4697,7 +4733,7 @@ class RecoveryActivity : Activity() {
         refreshLiveDriveBanner()
 
         if (next.running) {
-            if (automaticIndexJob != null) cancelAutomaticIndex()
+            // Uploads wait on the network and indexing reads on the CPU, so both keep going.
             if (page == "Drive") {
                 val cardHolder = liveDriveCard
                 if (cardHolder != null && prevRunning) {
@@ -6064,6 +6100,7 @@ class RecoveryActivity : Activity() {
     }
 
     companion object {
+        const val RESCAN_LABEL = "Rescan storage"
         internal fun duplicateOffloadTargets(members: List<Recovery.Item>, selectedPaths: Set<String>): List<Recovery.Item> {
             val picked = members.filter { it.path in selectedPaths }
             return if (picked.isNotEmpty()) picked else members.drop(1)

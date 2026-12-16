@@ -118,10 +118,10 @@ object UiKit {
         Formatter.formatFileSize(context, n.coerceAtLeast(0L))
 
     fun plural(count: Int, singular: String, plural: String = "${singular}s"): String =
-        "$count ${if (count == 1) singular else plural}"
+        "${WorkStatus.count(count.toLong())} ${if (count == 1) singular else plural}"
 
     fun plural(count: Long, singular: String, plural: String = "${singular}s"): String =
-        "$count ${if (count == 1L) singular else plural}"
+        "${WorkStatus.count(count)} ${if (count == 1L) singular else plural}"
 
     fun vertical(context: Context): LinearLayout =
         LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }

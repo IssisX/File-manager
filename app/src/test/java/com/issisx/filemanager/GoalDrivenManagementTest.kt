@@ -102,9 +102,9 @@ class GoalDrivenManagementTest {
         val highest = Haiku.estimateCost(Haiku.ClaudeModel.OPUS, 12_000, 1_000)
         assertTrue("The default tier must cost less than the middle tier", lowest.estimatedUsd < middle.estimatedUsd)
         assertTrue("The middle tier must cost less than the highest tier", middle.estimatedUsd < highest.estimatedUsd)
-        assertPaidCostLine(lowest, "1×", "$0.10/M in · $0.50/M out")
-        assertPaidCostLine(middle, "20×", "$2.00/M in · $10.00/M out")
-        assertPaidCostLine(highest, "40×", "$4.00/M in · $20.00/M out")
+        assertPaidCostLine(lowest, "lowest price", "$0.10/M in · $0.50/M out")
+        assertPaidCostLine(middle, "20× the price", "$2.00/M in · $10.00/M out")
+        assertPaidCostLine(highest, "40× the price", "$4.00/M in · $20.00/M out")
 
         val persisted = ApiKeyStore(context).selectedModel()
         val req = Haiku.prepareGoalPlan(
@@ -1466,5 +1466,18 @@ class GoalDrivenManagementTest {
             index.close()
             context.deleteDatabase("index.db")
         }
+    }
+
+    @Test
+    fun capitalizedProjectNameIsTheSubjectNotTheWordsAroundIt() {
+        // Cory's real goal found nothing: "many" and friends were glued into the project name.
+        val intent = GoalPlanner.parseIntent("Find ONLY my many old Financial Watchdog project folders and get rid of them")
+        assertEquals(listOf("Financial Watchdog"), intent.namedSubjects)
+        fun item(path: String) = Recovery.Item(java.io.File("/tmp/$path"), path, 10, 1)
+        assertTrue(GoalPlanner.permitsScope(intent, item("Documents/Financial Watchdog v2/report.pdf")))
+        assertTrue(GoalPlanner.permitsScope(intent, item("Projects/FinancialWatchdog/notes.txt")))
+        assertTrue(GoalPlanner.permitsScope(intent, item("Code/financial_watchdog_old/main.kt")))
+        assertFalse(GoalPlanner.permitsScope(intent, item("Documents/Taxes/2024.pdf")))
+        assertEquals(listOf("Falcon"), GoalPlanner.parseIntent("Gather Falcon Project files into Work").namedSubjects)
     }
 }

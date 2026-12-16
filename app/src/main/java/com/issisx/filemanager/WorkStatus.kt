@@ -50,6 +50,30 @@ object WorkStatus {
     fun searchableOr(raw: String): Line =
         if (progressPattern.containsMatchIn(raw.trim())) searchable(raw) else Line(raw)
 
+    /** One plain line for the Activity sheet while files are being read. */
+    fun activityDetail(raw: String): String {
+        val line = searchable(raw)
+        val match = progressPattern.find(raw.trim()) ?: return "Starting…"
+        val total = match.groupValues[2].toLongOrNull() ?: return "Starting…"
+        val done = (match.groupValues[1].toLongOrNull() ?: 0L).coerceIn(0L, total)
+        return "${count(done)} of ${count(total)} files with text" + (line.percent?.let { " · $it%" } ?: "")
+    }
+
+    const val ACTIVITY_FOOTNOTE = "Notes and documents are read first, then screenshots, then photos. " +
+        "Videos, music and apps have no text to read, so they are skipped. Smart search, which finds " +
+        "files by meaning, is part of this and also runs on this phone for free."
+
+    /** Why reading stopped, in plain words. Never shows exception text. */
+    fun pauseReason(error: Throwable): String {
+        val message = error.message.orEmpty()
+        return when {
+            error is SecurityException || message.contains("permission", ignoreCase = true) ->
+                "storage access is off"
+            error is OutOfMemoryError -> "the phone ran low on memory"
+            else -> "a file could not be read"
+        }
+    }
+
     /** Status-strip and index-page wording once a pass ends. */
     fun finished(moreToDo: Boolean, searchableFiles: Int? = null): String = when {
         moreToDo -> "$SEARCHABLE · continuing shortly"

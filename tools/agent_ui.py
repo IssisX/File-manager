@@ -146,7 +146,163 @@ class Device:
         print(str(output.with_suffix(".png")), flush=True)
 
 
+def multipage_pdf(pages, seed):
+    """A real text PDF with many lines per page, like a statement or manual."""
+    words = ("invoice tax budget falcon launch quarter summary contract payment receipt "
+             "schedule review project account balance report meeting travel insurance").split()
+    objs = [b"<< /Type /Catalog /Pages 2 0 R >>", None]
+    kids = []
+    for n in range(pages):
+        lines = []
+        for k in range(40):
+            line = " ".join(words[(seed * 7 + n * 13 + k * 3 + j) % len(words)] for j in range(11))
+            lines.append(f"({line} {n}-{k}) Tj 0 -16 Td")
+        stream = ("BT /F1 11 Tf 54 750 Td " + " ".join(lines) + " ET").encode()
+        page_id = len(objs) + 1
+        objs.append(f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents {page_id + 1} 0 R "
+                    f"/Resources << /Font << /F1 FONT 0 R >> >> >>".encode())
+        objs.append(b"<< /Length " + str(len(stream)).encode() + b" >>\nstream\n" + stream + b"\nendstream")
+        kids.append(page_id)
+    font_id = len(objs) + 1
+    objs.append(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+    objs[1] = (f"<< /Type /Pages /Kids [{' '.join(f'{k} 0 R' for k in kids)}] /Count {pages} >>").encode()
+    objs = [o.replace(b"FONT", str(font_id).encode()) for o in objs]
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for n, body in enumerate(objs, 1):
+        offsets.append(len(out))
+        out += f"{n} 0 obj\n".encode() + body + b"\nendobj\n"
+    xref = len(out)
+    out += f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode()
+    for o in offsets:
+        out += f"{o:010d} 00000 n \n".encode()
+    out += f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+    return bytes(out)
+
+
+def index_rate(device, out):
+    """Times content indexing on a phone-like mix: camera photos, screenshots with text,
+    multi-page PDFs, notes and code, chat images, and tens of thousands of other files.
+    Reads the app's own index database at fixed times and reports files finished per minute."""
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    report = {"commit": run("git", "rev-parse", "HEAD").decode().strip()}
+    t0 = time.monotonic()
+    plan = []  # (local file, device folder, name pattern, copies)
+    with tempfile.TemporaryDirectory() as folder:
+        folder = Path(folder)
+        for i in range(4):
+            p = folder / f"photo{i}.jpg"
+            subprocess.check_call(["convert", "-size", "1000x750", "plasma:fractal", "-seed", str(i),
+                                   "-resize", "4000x3000!", "-attenuate", "0.4", "+noise", "Gaussian",
+                                   "-quality", "90", str(p)])
+            plan.append((p, "DCIM/Camera", "IMG_2025%04d_" + str(i) + ".jpg", 40))
+        for i in range(3):
+            p = folder / f"shot{i}.png"
+            lines = "\n".join(["Order #%d confirmed" % (4400 + i), "Delivery Tuesday", "Total $%d.42" % (80 + i),
+                               "Contact support about the Falcon", "invoice and the tax summary", "for quarter %d." % (i + 1)] * 5)
+            subprocess.check_call(["convert", "-size", "1080x2400", "xc:white", "-fill", "black",
+                                   "-pointsize", "44", "-annotate", "+60+120", lines, str(p)])
+            plan.append((p, "Pictures/Screenshots", "Screenshot_2025%04d_" + str(i) + ".png", 40))
+        for i in range(3):
+            p = folder / f"chat{i}.jpg"
+            subprocess.check_call(["convert", "-size", "640x480", "plasma:", "-seed", str(50 + i),
+                                   "-resize", "1280x960!", "-quality", "80", str(p)])
+            plan.append((p, "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Images",
+                         "IMG-2025-WA%04d_" + str(i) + ".jpg", 100))
+        for i, pages in enumerate((4, 18, 60)):
+            p = folder / f"doc{i}.pdf"
+            p.write_bytes(multipage_pdf(pages, i))
+            plan.append((p, "Documents/Statements", "Statement_%04d_" + str(i) + ".pdf", 14))
+        for i in range(2):
+            p = folder / f"notes{i}.txt"
+            p.write_text((f"Meeting notes {i}: budget review, tax filing, Falcon launch plan, travel. " * 60))
+            plan.append((p, "Documents/Notes", "note_%04d_" + str(i) + ".txt", 120))
+        p = folder / "module.js"
+        p.write_text("export function falcon(a, b) { return a + b; } // budget helper\n" * 80)
+        plan.append((p, "Documents/Code/app/src", "module_%04d.js", 150))
+        script = ["set -e"]
+        for local, dev_dir, pattern, copies in plan:
+            staged = "/data/local/tmp/fm-" + local.name
+            device.adb("push", str(local), staged, timeout=300)
+            script.append("mkdir -p " + shlex.quote("/sdcard/" + dev_dir))
+            for c in range(copies):
+                script.append(f"cp {staged} " + shlex.quote(f"/sdcard/{dev_dir}/" + (pattern % c)))
+        # Everything else on a phone that has no text to read: music, video, app data, project assets.
+        filler = [("Music/Library", "track_{:05d}.mp3", 12000), ("Movies/Clips", "clip_{:05d}.mp4", 3000),
+                  ("Download/MU3D-Package/Assets", "asset_{:05d}.meta", 25000), ("Download/Apps", "app_{:05d}.apk", 2000)]
+        for base, pattern, count in filler:
+            for d in range((count + 399) // 400):
+                sub = f"/sdcard/{base}/group_{d:04d}"
+                names = [pattern.format(d * 400 + k) for k in range(min(400, count - d * 400))]
+                script.append(f"mkdir -p {shlex.quote(sub)} && cd {shlex.quote(sub)} && touch "
+                              + " ".join(shlex.quote(n) for n in names))
+        (folder / "seed.sh").write_text("\n".join(script) + "\n")
+        device.adb("push", str(folder / "seed.sh"), "/data/local/tmp/fm-seed.sh")
+        device.shell("sh", "/data/local/tmp/fm-seed.sh", timeout=1800)
+    report["readable_files_seeded"] = sum(c for _, _, _, c in plan)
+    report["other_files_seeded"] = 42000
+    report["seed_seconds"] = round(time.monotonic() - t0)
+    device.adb("install", "-r", str(APK), timeout=120)
+    device.profile("cover")
+    device.adb("logcat", "-c")
+
+    def db_counts():
+        db = out / "index.db"
+        for suffix in ("", "-wal"):
+            try:
+                data = device.adb("exec-out", "run-as", PKG, "cat", "databases/intelligence.db" + suffix, timeout=120)
+            except subprocess.SubprocessError:
+                data = b""
+            Path(str(db) + suffix).write_bytes(data)
+        Path(str(db) + "-shm").unlink(missing_ok=True)
+        import sqlite3
+        try:
+            con = sqlite3.connect(str(db))
+            states = dict(con.execute("SELECT state, count(*) FROM files GROUP BY state").fetchall())
+            kinds = dict(con.execute(
+                "SELECT CASE WHEN path LIKE 'DCIM/Camera/%' THEN 'camera' WHEN path LIKE 'Pictures/Screenshots/%' THEN 'screenshots' "
+                "WHEN path LIKE '%WhatsApp Images%' THEN 'chat_images' WHEN path LIKE '%.pdf' THEN 'pdf' "
+                "WHEN path LIKE '%.txt' OR path LIKE '%.js' THEN 'text' ELSE 'other' END k, count(*) "
+                "FROM files WHERE state IN ('indexed','partial','embedding_error','empty') GROUP BY k").fetchall())
+            chunks = con.execute("SELECT count(*), count(vector) FROM chunks").fetchone()
+            con.close()
+            return {"states": states, "readable_done_by_kind": kinds, "chunks": chunks[0], "vectors": chunks[1]}
+        except Exception as e:
+            return {"error": repr(e)}
+
+    def texts():
+        try:
+            root = ET.fromstring(device.dump())
+            return [n.get("text") for n in root.iter("node") if n.get("text")]
+        except Exception as e:
+            return [repr(e)]
+
+    samples = report["samples"] = []
+    try:
+        device.launch()
+        start = time.monotonic()
+        for at in (60, 120, 240, 420, 600, 900):
+            time.sleep(max(0, at - (time.monotonic() - start)))
+            status = [x for x in texts() if "searchable" in x or "files" in x.lower()][:4]
+            sample = {"t": at, "status": status, **db_counts()}
+            samples.append(sample)
+            print("INDEX_RATE_SAMPLE", json.dumps(sample), flush=True)
+            if at in (120, 600):
+                device.capture(out / f"indexrate-{at}s")
+    finally:
+        log = device.adb("logcat", "-d", timeout=120).decode(errors="replace")
+        report["crash_lines"] = [l for l in log.splitlines()
+                                 if any(k in l for k in ("OutOfMemory", "FATAL", "ANR in"))][:40]
+        report["index_log"] = [l for l in log.splitlines() if "FmIndex" in l][-40:]
+        (out / "logcat.txt").write_text(log[-400_000:])
+        (out / "indexrate-report.json").write_text(json.dumps(report, indent=2))
+        print("INDEX_RATE_REPORT_BEGIN\n" + json.dumps(report, indent=1) + "\nINDEX_RATE_REPORT_END", flush=True)
+
+
 def suite(device, out, profile, screen="all"):
+    if screen == "indexrate":
+        return index_rate(device, out)
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     device.adb("install", "-r", str(APK), timeout=120)
@@ -206,7 +362,7 @@ def suite(device, out, profile, screen="all"):
             if "largest" in selected:
                 device.tap("Storage")
                 device.tap("Largest files", scroll=True)
-                device.wait("Upload listed")
+                device.wait("More ▾")
                 capture("largest")
             if "goals" in selected:
                 device.tap("Storage")
@@ -236,7 +392,7 @@ def suite(device, out, profile, screen="all"):
                 capture("settings")
                 if "index" in selected:
                     device.tap("Open search index", scroll=True)
-                    device.wait("Index device files")
+                    device.wait("Check for new files")
                     capture("index")
         print("AGENT_UI_CAPTURE_PASS", flush=True)
     except Exception:
@@ -279,7 +435,7 @@ def main():
     screens = commands.add_parser("suite", help="capture standard screens on fixture data")
     screens.add_argument("--output", type=Path, default=Path("ui-evidence"))
     screens.add_argument("--profile", choices=["both", *PROFILES], default="both")
-    screens.add_argument("--screen", choices=["all", *SCREENS], default="all")
+    screens.add_argument("--screen", choices=["all", "indexrate", *SCREENS], default="all")
     args = parser.parse_args()
     device = Device(args.serial)
     if args.command == "prepare":

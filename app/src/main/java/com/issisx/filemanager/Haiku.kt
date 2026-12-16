@@ -21,22 +21,30 @@ object Haiku {
         val inputUsdPerMTok: Double,
         val outputUsdPerMTok: Double,
         val relativeCostLabel: String,
-        val costGuidance: String
+        val costGuidance: String,
+        /** Prompts longer than this many input tokens are billed at the long-prompt rates (0 = no long tier). */
+        val longPromptTokens: Int = 0,
+        val longInputUsdPerMTok: Double = inputUsdPerMTok,
+        val longOutputUsdPerMTok: Double = outputUsdPerMTok
     ) {
         HAIKU(
             id = "claude-haiku-5-5",
             shortName = "Haiku",
             inputUsdPerMTok = 0.10,
             outputUsdPerMTok = 0.50,
-            relativeCostLabel = "1×",
-            costGuidance = "Paid Anthropic API (billed per token, not $0). Lowest Claude rate. $0.10/M in · $0.50/M out."
+            relativeCostLabel = "lowest price",
+            costGuidance = "Paid Anthropic API (billed per token, not $0). Lowest Claude rate. $0.10/M in · $0.50/M out " +
+                "for prompts up to 100,000 tokens; $0.50/M in · $2.50/M out above that.",
+            longPromptTokens = 100_000,
+            longInputUsdPerMTok = 0.50,
+            longOutputUsdPerMTok = 2.50
         ),
         SONNET(
             id = "claude-sonnet-5-5",
             shortName = "Sonnet",
             inputUsdPerMTok = 2.00,
             outputUsdPerMTok = 10.00,
-            relativeCostLabel = "20×",
+            relativeCostLabel = "20× the price",
             costGuidance = "Paid Anthropic API, about 20× the lowest Claude rate. $2.00/M in · $10.00/M out."
         ),
         OPUS(
@@ -44,7 +52,7 @@ object Haiku {
             shortName = "Opus",
             inputUsdPerMTok = 4.00,
             outputUsdPerMTok = 20.00,
-            relativeCostLabel = "40×",
+            relativeCostLabel = "40× the price",
             costGuidance = "Paid Anthropic API, about 40× the lowest Claude rate. $4.00/M in · $20.00/M out."
         );
 
@@ -58,6 +66,14 @@ object Haiku {
         )
 
         fun pickerLabel(): String = "$shortName · ${inputPriceLabel()}"
+
+        /** Dollar cost of one request, using the long-prompt rates when the prompt is over the threshold. */
+        fun usdFor(inputTokens: Int, outputTokens: Int): Double {
+            val long = longPromptTokens > 0 && inputTokens > longPromptTokens
+            val inRate = if (long) longInputUsdPerMTok else inputUsdPerMTok
+            val outRate = if (long) longOutputUsdPerMTok else outputUsdPerMTok
+            return (inputTokens / 1_000_000.0) * inRate + (outputTokens / 1_000_000.0) * outRate
+        }
 
         companion object {
             fun fromId(raw: String?): ClaudeModel =
@@ -120,15 +136,12 @@ object Haiku {
     ): CostEstimate {
         val inTokens = (payloadChars / 4).coerceAtLeast(150)
         val outTokens = estimatedOutputTokens.coerceAtLeast(200)
-        val usd = (inTokens / 1_000_000.0) * model.inputUsdPerMTok +
-            (outTokens / 1_000_000.0) * model.outputUsdPerMTok
-        return CostEstimate(model, inTokens, outTokens, usd)
+        return CostEstimate(model, inTokens, outTokens, model.usdFor(inTokens, outTokens))
     }
 
     fun actualUsd(model: ClaudeModel, inputTokens: Int, outputTokens: Int): Double {
         if (inputTokens < 0 || outputTokens < 0) return 0.0
-        return (inputTokens / 1_000_000.0) * model.inputUsdPerMTok +
-            (outputTokens / 1_000_000.0) * model.outputUsdPerMTok
+        return model.usdFor(inputTokens, outputTokens)
     }
 
     // -------------------------------------------------------------------------
@@ -516,7 +529,7 @@ Rules:
     }
 
     private fun formatUsage(model: ClaudeModel, inTok: Int, outTok: Int): String {
-        val base = "Claude (${model.relativeCostLabel}) · in ${if (inTok >= 0) inTok else "?"} · out ${if (outTok >= 0) outTok else "?"} tokens"
+        val base = "${model.shortName} · in ${if (inTok >= 0) inTok else "?"} · out ${if (outTok >= 0) outTok else "?"} tokens"
         return if (inTok >= 0 && outTok >= 0) {
             val usd = actualUsd(model, inTok, outTok)
             val costStr = if (usd < 0.0001) "<$0.0001" else String.format(Locale.US, "~$%.4f", usd)

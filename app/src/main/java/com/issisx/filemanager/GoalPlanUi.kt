@@ -171,7 +171,7 @@ object GoalPlanUi {
         val localBox = UiKit.vertical(activity).apply { setPadding(0, UiKit.dp(activity, 7), 0, 0) }
         val localHead = UiKit.horizontal(activity).apply { gravity = Gravity.CENTER_VERTICAL }
         localHead.addView(
-            UiKit.label(activity, "On-device discovery (No AI)", 13f, UiKit.INK, bold = true),
+            UiKit.label(activity, "Free plan, made on this phone", 13f, UiKit.INK, bold = true),
             LinearLayout.LayoutParams(0, -2, 1f)
         )
         localHead.addView(UiKit.badge(activity, "$0 · Local", UiKit.SUCCESS, UiKit.SUCCESS_BG))
@@ -179,7 +179,7 @@ object GoalPlanUi {
         localBox.addView(
             UiKit.label(
                 activity,
-                "Uses filenames, exact duplicates and indexed text. Stays on-device.",
+                "Uses file names, exact copies and text read from your files. Nothing leaves the phone.",
                 11.5f,
                 UiKit.MUTED
             ).apply { setPadding(0, UiKit.dp(activity, 3), 0, UiKit.dp(activity, 8)) }
@@ -201,7 +201,7 @@ object GoalPlanUi {
         val paidBox = UiKit.card(activity)
         val paidHead = UiKit.horizontal(activity).apply { gravity = Gravity.CENTER_VERTICAL }
         paidHead.addView(
-            UiKit.label(activity, "Optional Claude AI refinement", 13f, UiKit.INK, bold = true),
+            UiKit.label(activity, "Optional: Claude refines it", 13f, UiKit.INK, bold = true),
             LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = UiKit.dp(activity, 8) }
         )
         paidHead.addView(UiKit.badge(activity, "Paid API", UiKit.ACCENT, UiKit.ACCENT_BG))
@@ -209,8 +209,8 @@ object GoalPlanUi {
 
         var activePaidModel = selectedModel
         fun paidCtaLabel(m: Haiku.ClaudeModel): String =
-            if (apiKeyConfigured) "Build and refine with Claude (${m.relativeCostLabel})"
-            else "Add a Claude key (${m.relativeCostLabel})…"
+            if (apiKeyConfigured) "Refine with ${m.shortName} (paid)"
+            else "Set up ${m.shortName} (paid)…"
 
         lateinit var paidButton: android.widget.Button
         addModelSelector(
@@ -218,7 +218,7 @@ object GoalPlanUi {
             parent = paidBox,
             selectedModel = selectedModel,
             disabled = busy,
-            subtitle = "Uses your API key. Review the token cost estimate before sending.",
+            subtitle = "You see the exact price before anything is sent.",
             onSelect = { chosen ->
                 activePaidModel = chosen
                 paidButton.text = paidCtaLabel(chosen)
@@ -390,7 +390,7 @@ object GoalPlanUi {
         savingsBox.addView(
             UiKit.label(
                 activity,
-                if (plan.estimatedRecoverableBytes > 0L) UiKit.formatBytes(activity, plan.estimatedRecoverableBytes) else "Organize only",
+                if (plan.estimatedRecoverableBytes > 0L) UiKit.formatBytes(activity, plan.estimatedRecoverableBytes) else "No space freed",
                 15f,
                 if (plan.estimatedRecoverableBytes > 0L) UiKit.ACCENT else UiKit.INK,
                 bold = true
@@ -401,7 +401,7 @@ object GoalPlanUi {
             if (plan.estimatedDirectDeleteBytes > 0L) parts.add("${UiKit.formatBytes(activity, plan.estimatedDirectDeleteBytes)} delete")
             if (plan.estimatedOffloadBytes > 0L) parts.add("${UiKit.formatBytes(activity, plan.estimatedOffloadBytes)} Drive")
             if (plan.estimatedMoveBytes > 0L) parts.add("${UiKit.formatBytes(activity, plan.estimatedMoveBytes)} to organize")
-            append(if (parts.isEmpty()) "No space change selected" else parts.joinToString(" · "))
+            append(if (parts.isEmpty()) "This plan only finds files; nothing is deleted or uploaded" else parts.joinToString(" · "))
         }
         savingsBox.addView(UiKit.label(activity, savingsDetail, 11f, UiKit.MUTED))
 
@@ -409,11 +409,11 @@ object GoalPlanUi {
             background = UiKit.round(activity, UiKit.RAISED, 10, UiKit.LINE)
             setPadding(UiKit.dp(activity, 10), UiKit.dp(activity, 8), UiKit.dp(activity, 10), UiKit.dp(activity, 8))
         }
-        covBox.addView(UiKit.label(activity, "Coverage", 11.5f, UiKit.MUTED))
+        covBox.addView(UiKit.label(activity, "Files checked", 11.5f, UiKit.MUTED))
         covBox.addView(
             UiKit.label(
                 activity,
-                "${plan.analyzedFiles} of ${plan.totalCatalogFiles} files",
+                "${WorkStatus.count(plan.analyzedFiles.toLong())} of ${WorkStatus.count(plan.totalCatalogFiles.toLong())}",
                 15f,
                 UiKit.INK,
                 bold = true
@@ -422,7 +422,7 @@ object GoalPlanUi {
         covBox.addView(
             UiKit.label(
                 activity,
-                "${UiKit.plural(plan.distinctDirectories, "folder")} · ${plan.reusedIntelFiles} cached",
+                "${UiKit.plural(plan.distinctDirectories, "folder")} · ${WorkStatus.count(plan.reusedIntelFiles.toLong())} read inside",
                 11f,
                 UiKit.MUTED
             )
@@ -434,7 +434,7 @@ object GoalPlanUi {
         val detailsText = buildString {
             append(plan.coverageSummary).append("\n")
             append("Text content available: ").append(UiKit.plural(plan.indexedFiles, "file")).append('\n')
-            append("Reused cached intelligence: ").append(UiKit.plural(plan.reusedIntelFiles, "file")).append('\n')
+            append("Read inside earlier: ").append(UiKit.plural(plan.reusedIntelFiles, "file")).append('\n')
             append("Batches completed: ").append(plan.batchesCompleted).append(" of ").append(plan.batchCount).append("\n")
             append("Cost / usage: ").append(plan.aiUsageSummary)
         }

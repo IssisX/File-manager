@@ -19,7 +19,10 @@ object SettingsUi {
         onStatus: (String) -> Unit,
         onOpenIndex: () -> Unit,
         onIndexBatch: () -> Unit = {},
-        onKeyChanged: () -> Unit
+        onKeyChanged: () -> Unit,
+        searchSummary: String = "",
+        autoReadOn: Boolean = true,
+        onAutoReadChanged: (Boolean) -> Unit = {}
     ) {
         val outer = UiKit.vertical(activity).apply {
             setPadding(UiKit.dp(activity, 14), 0, UiKit.dp(activity, 14), UiKit.dp(activity, 6))
@@ -82,11 +85,20 @@ object SettingsUi {
         idxCard.addView(
             UiKit.label(
                 activity,
-                "Manage local document, image and text search.",
+                searchSummary.ifBlank { "Reads text from your documents, notes and pictures on this phone, for free." },
                 12f,
                 UiKit.MUTED
-            ).apply { setPadding(0, UiKit.dp(activity, 3), 0, UiKit.dp(activity, 10)) }
+            ).apply { setPadding(0, UiKit.dp(activity, 3), 0, UiKit.dp(activity, 4)) }
         )
+        idxCard.addView(CheckBox(activity).apply {
+            text = "Read new files automatically"
+            isChecked = autoReadOn
+            setTextColor(UiKit.INK)
+            textSize = 13f
+            minHeight = UiKit.dp(activity, 48)
+            buttonTintList = ColorStateList.valueOf(UiKit.ACCENT)
+            setOnCheckedChangeListener { _, checked -> onAutoReadChanged(checked) }
+        })
         idxCard.addView(
             UiKit.button(activity, "Open search index", primary = true) {
                 dialogRef[0]?.dismiss()

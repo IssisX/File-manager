@@ -17,6 +17,27 @@ import android.widget.LinearLayout
 object IndexUi {
     /** Tag on the header line that the activity updates live while indexing runs. */
     const val PROGRESS_TAG = "index-progress"
+    const val CHECK_NEW = "Check for new files"
+    const val LAST_CHECK = "Last check"
+
+    /** First line of an index report in plain words, e.g. "4 files read · 120 already up to date". */
+    fun plainReport(report: String): String {
+        val first = report.lineSequence().firstOrNull().orEmpty()
+        val read = Regex("Processed (\\d+)").find(first)?.groupValues?.get(1)?.toLongOrNull()
+            ?: return first
+        val reused = Regex("reused (\\d+)").find(first)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
+        return UiKit.plural(read, "file") + " read" +
+            if (reused > 0) " · " + WorkStatus.count(reused) + " already up to date" else ""
+    }
+
+    /** A stored index state in words a person understands. */
+    fun plainIssue(state: String, detail: String): String = when (state) {
+        "error" -> "could not be opened"
+        "embedding_error" -> "text read, smart search skipped"
+        "empty" -> "no text found"
+        "partial" -> "only part of it could be read"
+        else -> state.replace('_', ' ')
+    } + if (detail.isNotBlank() && state != "empty") " ($detail)" else ""
 
 
     fun renderIndexPage(
@@ -58,187 +79,132 @@ object IndexUi {
             deviceColumn = parent
             healthColumn = parent
         }
+        // One status card: how many files are searchable, what is happening now, one control,
+        // and the files that could not be read. Engine numbers live under Details.
+        val issueCount = overview?.issues?.size ?: 0
         val hero = UiKit.card(activity)
         val head = UiKit.horizontal(activity).apply { gravity = Gravity.CENTER_VERTICAL }
         val headText = UiKit.vertical(activity)
-        headText.addView(UiKit.label(activity, "On-device search", 15.5f, UiKit.INK, bold = true))
-        val modeLabel = when {
-            busy -> if (activeProgress.isBlank()) "${WorkStatus.SEARCHABLE}…" else WorkStatus.searchableOr(activeProgress).headline
-            paused -> "Paused. Stays paused until you tap Resume indexing."
-            overview == null && overviewError != null -> "Could not read search index"
-            overview == null -> "Checking on-device search…"
-            overview.indexedFiles == 0 -> "No searchable files indexed yet"
-            overview.neuralReady -> "Smart meaning + text search available"
-            else -> "Text & image OCR search available"
-        }
+        headText.addView(UiKit.label(activity, "Searchable on this phone", UiKit.TEXT_META, UiKit.MUTED, bold = true))
         headText.addView(
             UiKit.label(
                 activity,
-                modeLabel,
-                12f,
                 when {
-                    overview == null && overviewError != null -> UiKit.DANGER
-                    busy || overview?.neuralReady == true -> UiKit.ACCENT
-                    else -> UiKit.MUTED
-                }
-            ).apply { if (busy) tag = PROGRESS_TAG }
+                    overview == null && overviewError != null -> "Not available"
+                    overview == null -> "Checking…"
+                    overview.indexedFiles == 0 -> "No files yet"
+                    else -> UiKit.plural(overview.indexedFiles, "file")
+                },
+                22f,
+                UiKit.INK,
+                bold = true
+            ).apply { setPadding(0, UiKit.dp(activity, 2), 0, 0) }
         )
         head.addView(headText, LinearLayout.LayoutParams(0, -2, 1f))
-        if (paused && !busy) {
-            head.addView(UiKit.badge(activity, "Paused", UiKit.INK, UiKit.RAISED))
-        } else if (busy) {
-            head.addView(UiKit.badge(activity, "Running", UiKit.ACCENT, UiKit.ACCENT_BG))
+        when {
+            busy -> head.addView(UiKit.badge(activity, "Reading", UiKit.ACCENT, UiKit.ACCENT_BG))
+            paused -> head.addView(UiKit.badge(activity, "Paused", UiKit.INK, UiKit.RAISED))
+            overview != null && overview.indexedFiles > 0 -> head.addView(UiKit.badge(activity, "Up to date", UiKit.ACCENT, UiKit.ACCENT_BG))
         }
         hero.addView(head)
 
-        when {
-            overview != null && overview.indexedFiles == 0 -> {
-                // The status line above already says nothing is indexed; avoid repeating "0 files".
-            }
-            overview != null -> {
-                hero.addView(
-                    UiKit.label(
-                        activity,
-                        "${UiKit.plural(overview.indexedFiles, "searchable file")} indexed on this device",
-                        13.5f,
-                        UiKit.INK,
-                        bold = true
-                    ).apply { setPadding(0, UiKit.dp(activity, 10), 0, UiKit.dp(activity, 4)) }
-                )
-            }
-            overviewError != null -> {
-                hero.addView(
-                    UiKit.label(activity, overviewError, 12.5f, UiKit.DANGER).apply {
-                        setPadding(0, UiKit.dp(activity, 10), 0, UiKit.dp(activity, 6))
-                    }
-                )
-                hero.addView(
-                    UiKit.button(activity, "Retry", primary = false, action = onRefreshOverview),
-                    LinearLayout.LayoutParams(-2, UiKit.dp(activity, 48))
-                )
-            }
-            else -> {
-                hero.addView(UiKit.loadingRow(activity, "Loading index stats…"))
-                if (!overviewLoading) onRefreshOverview()
-            }
+        val stateLine = when {
+            busy -> if (activeProgress.isBlank()) "${WorkStatus.SEARCHABLE}…" else WorkStatus.searchableOr(activeProgress).headline
+            paused -> "Paused. Nothing new is read until you tap Resume."
+            overview == null && overviewError != null -> overviewError
+            overview == null -> "Checking what has been read…"
+            overview.indexedFiles == 0 -> "Starts by itself after the file scan. Nothing to set up."
+            else -> "New and changed files are read by themselves."
         }
         hero.addView(
             UiKit.label(
                 activity,
-                "Runs by itself on this phone, free, with no AI account needed. Search and Goals use it to look inside documents, text, code and images.",
-                12.5f,
-                UiKit.MUTED
-            ).apply { setPadding(0, UiKit.dp(activity, 4), 0, UiKit.dp(activity, 10)) }
+                stateLine,
+                13f,
+                when {
+                    overview == null && overviewError != null -> UiKit.DANGER
+                    busy -> UiKit.ACCENT
+                    else -> UiKit.INK
+                }
+            ).apply {
+                setPadding(0, UiKit.dp(activity, 8), 0, 0)
+                if (busy) tag = PROGRESS_TAG
+            }
+        )
+        if (overview == null && overviewError == null && !overviewLoading) onRefreshOverview()
+        hero.addView(
+            UiKit.label(activity, WorkStatus.ACTIVITY_FOOTNOTE, 12f, UiKit.MUTED).apply {
+                setPadding(0, UiKit.dp(activity, 6), 0, UiKit.dp(activity, 10))
+            }
         )
 
-        // Single unified primary control for internal-storage indexing
-        val primaryButton = if (busy) {
-            UiKit.button(activity, "Pause indexing", primary = false, raised = true, enabled = true, action = onPauseIndexing)
-        } else {
-            val label = if (paused) "Resume indexing" else "Index device files"
-            UiKit.button(activity, label, primary = true, enabled = true, action = onIndexDeviceFiles)
+        val controls = UiKit.horizontal(activity).apply { gravity = Gravity.CENTER_VERTICAL }
+        val primaryButton = when {
+            busy -> UiKit.button(activity, "Pause indexing", primary = false, raised = true, enabled = true, action = onPauseIndexing)
+            paused -> UiKit.button(activity, "Resume indexing", primary = true, enabled = true, action = onIndexDeviceFiles)
+            overview == null && overviewError != null -> UiKit.button(activity, "Retry", primary = false, action = onRefreshOverview)
+            else -> UiKit.button(activity, CHECK_NEW, primary = false, raised = true, enabled = true, action = onIndexDeviceFiles)
         }
-        hero.addView(primaryButton, LinearLayout.LayoutParams(-2, UiKit.dp(activity, 48)))
-
-        if (overview != null) {
-            val tech = buildString {
-                append("Engine: ").append(overview.modelStatus).append('\n')
-                append("Indexed files: ").append(overview.indexedFiles).append(" of ").append(overview.totalEntries).append('\n')
-                append("Text chunks: ").append(overview.chunks).append(" (").append(overview.embeddedChunks).append(" embedded)\n")
-                append("Breakdown: ").append(overview.stateSummary)
-            }
-            hero.addView(
-                UiKit.expandableDetails(
+        controls.addView(primaryButton, LinearLayout.LayoutParams(-2, UiKit.dp(activity, 48)))
+        if (issueCount > 0) {
+            controls.addView(
+                UiKit.button(
                     activity,
-                    tech,
-                    labelClosed = "Engine details ▾",
-                    labelOpen = "Engine details ▴",
-                    copyLabel = "Search index details"
+                    if (showIssues) "Hide unreadable files" else "Couldn't read (" + (if (issueCount >= 80) "80+" else issueCount.toString()) + ")",
+                    primary = false,
+                    action = onToggleIssues
                 ),
-                LinearLayout.LayoutParams(-1, -2).apply { topMargin = UiKit.dp(activity, 6) }
+                LinearLayout.LayoutParams(-2, UiKit.dp(activity, 48)).apply { marginStart = UiKit.dp(activity, 8) }
             )
         }
-        deviceColumn.addView(hero, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 10) })
-
-        if (latestReport.isNotBlank()) {
-            val repCard = UiKit.card(activity)
-            repCard.addView(UiKit.label(activity, "Latest index run", 13.5f, UiKit.ACCENT, bold = true))
-            val firstLine = latestReport.lineSequence().firstOrNull().orEmpty()
-            repCard.addView(UiKit.label(activity, firstLine, 12.5f, UiKit.INK).apply {
-                setPadding(0, UiKit.dp(activity, 4), 0, 0)
-            })
-            if (latestReport.contains('\n')) {
-                repCard.addView(
-                    UiKit.expandableDetails(
-                        activity,
-                        latestReport,
-                        labelClosed = "Run details ▾",
-                        labelOpen = "Run details ▴",
-                        copyLabel = "Index report"
-                    ),
-                    LinearLayout.LayoutParams(-1, -2).apply { topMargin = UiKit.dp(activity, 6) }
-                )
-            }
-            deviceColumn.addView(repCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 10) })
-        }
-
-        // Issues & refresh card
-        val issueCount = overview?.issues?.size ?: 0
-        val covCard = UiKit.card(activity)
-        covCard.addView(UiKit.label(activity, "Index health", 14.5f, UiKit.INK, bold = true))
-        covCard.addView(
-            UiKit.label(
-                activity,
-                when {
-                    overview == null && overviewError != null -> "Index status unavailable."
-                    overview == null -> "Checking indexed files…"
-                    overview.totalEntries == 0 -> "No files processed yet."
-                    issueCount == 0 -> "No extraction issues recorded for processed files."
-                    else -> "Showing ${UiKit.plural(issueCount, "recorded issue")}. Some files could not be fully read."
-                },
-                12.5f,
-                UiKit.MUTED
-            ).apply { setPadding(0, UiKit.dp(activity, 4), 0, UiKit.dp(activity, 10)) }
-        )
-        val covBtns = UiKit.horizontal(activity)
-        covBtns.addView(
-            UiKit.button(
-                activity,
-                if (showIssues) "Hide issues" else if (issueCount >= 80) "View issues (80+)" else "View issues ($issueCount)",
-                primary = false,
-                enabled = overview != null,
-                action = onToggleIssues
-            ),
-            LinearLayout.LayoutParams(0, UiKit.dp(activity, 48), 1f)
-        )
-        covBtns.addView(
-            UiKit.button(
-                activity,
-                if (overviewLoading) "Refreshing…" else "Refresh",
-                primary = false,
-                enabled = !overviewLoading,
-                action = onRefreshOverview
-            ),
-            LinearLayout.LayoutParams(0, UiKit.dp(activity, 48), 1f).apply { marginStart = UiKit.dp(activity, 8) }
-        )
-        covCard.addView(covBtns)
-        if (showIssues && overview != null) {
-            val issueText = if (overview.issues.isEmpty()) "No extraction issues recorded."
-            else overview.issues.joinToString("\n") {
-                it.path + " · " + it.state + (if (it.detail.isNotBlank()) " (${it.detail})" else "")
-            }
-            covCard.addView(
-                UiKit.label(activity, issueText, 11.5f, UiKit.MUTED).apply {
+        hero.addView(controls)
+        if (showIssues && overview != null && overview.issues.isNotEmpty()) {
+            hero.addView(
+                UiKit.label(
+                    activity,
+                    overview.issues.joinToString("\n") { issue ->
+                        issue.path + " · " + plainIssue(issue.state, issue.detail)
+                    },
+                    11.5f,
+                    UiKit.MUTED
+                ).apply {
                     setPadding(0, UiKit.dp(activity, 10), 0, 0)
                     setTextIsSelectable(true)
                 }
             )
         }
-        healthColumn.addView(covCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 10) })
+        if (latestReport.isNotBlank()) {
+            hero.addView(
+                UiKit.label(activity, LAST_CHECK + ": " + plainReport(latestReport), 12f, UiKit.MUTED).apply {
+                    setPadding(0, UiKit.dp(activity, 10), 0, 0)
+                }
+            )
+        }
+        if (overview != null) {
+            val tech = buildString {
+                append("Engine: ").append(overview.modelStatus).append('\n')
+                append("Files with an entry: ").append(overview.totalEntries).append('\n')
+                append("Text pieces: ").append(overview.chunks).append(" (").append(overview.embeddedChunks).append(" with smart search)\n")
+                append("Breakdown: ").append(overview.stateSummary)
+                if (latestReport.isNotBlank()) append("\n\n").append(latestReport)
+            }
+            hero.addView(
+                UiKit.expandableDetails(
+                    activity,
+                    tech,
+                    labelClosed = "Details ▾",
+                    labelOpen = "Details ▴",
+                    copyLabel = "Search index details"
+                ),
+                LinearLayout.LayoutParams(-1, -2).apply { topMargin = UiKit.dp(activity, 4) }
+            )
+        }
+        deviceColumn.addView(hero, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 10) })
 
         // Separate external SD / USB SAF folder indexing — clearly states why it is separate from internal storage
         val extCard = UiKit.card(activity)
         extCard.addView(UiKit.label(activity, "SD card or USB folder", 14.5f, UiKit.INK, bold = true))
+        extCard.addView(UiKit.label(activity, "Optional. Only for files outside this phone's own storage.", 12f, UiKit.MUTED))
         extCard.addView(
             UiKit.label(
                 activity,
