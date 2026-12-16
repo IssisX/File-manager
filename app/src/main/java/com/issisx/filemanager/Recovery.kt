@@ -108,7 +108,8 @@ object Recovery {
         NAME_ASC("Name A–Z", "Name A–Z"), NAME_DESC("Name Z–A", "Name Z–A"),
         SIZE_DESC("Largest first", "Largest"), SIZE_ASC("Smallest first", "Smallest"),
         DATE_DESC("Newest first", "Newest"), DATE_ASC("Oldest first", "Oldest"),
-        TYPE_ASC("File type", "Type"), PATH_ASC("Folder path", "Folder");
+        TYPE_ASC("File type", "Type"), TYPE_DESC("Type Z–A", "Type Z–A"),
+        PATH_ASC("Folder path", "Folder");
         fun <T> sorted(values:List<T>,item:(T)->Item):List<T> {
             if(this==RELEVANCE)return values.toList()
             val name=compareBy<T>{item(it).file.name.lowercase(Locale.ROOT)}
@@ -122,6 +123,7 @@ object Recovery {
                 DATE_DESC->compareByDescending<T>{item(it).modified}.then(tie)
                 DATE_ASC->compareBy<T>{item(it).modified}.then(tie)
                 TYPE_ASC->compareBy<T>{item(it).file.extension.lowercase(Locale.ROOT)}.then(tie)
+                TYPE_DESC->compareByDescending<T>{item(it).file.extension.lowercase(Locale.ROOT)}.then(tie)
                 PATH_ASC->path.thenBy{item(it).path}
                 RELEVANCE->tie
             }

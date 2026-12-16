@@ -25,24 +25,30 @@ import android.widget.TextView
 import android.widget.Toast
 
 /**
- * Shared dark + warm-amber design system, responsive sizing helpers,
- * accessible 48dp controls, cohesive dark dialogs, wrapping badge flow,
- * and expandable diagnostic details blocks.
+ * Dark night + amber design system.
+ * Space sits on an 8dp grid. Type is 12 meta, 14 body, 16 title, 20 screen.
+ * Color roles: background, surface, raised, line, ink, muted, accent, danger.
+ * Controls are real buttons and pills, at least 48dp tall. The accent stays amber.
  */
 object UiKit {
-    val BG = Color.rgb(16, 18, 22)
-    val SURFACE = Color.rgb(24, 27, 32)
-    val RAISED = Color.rgb(33, 38, 45)
-    val LINE = Color.rgb(48, 54, 62)
-    val INK = Color.rgb(239, 241, 245)
-    val MUTED = Color.rgb(163, 172, 185)
-    val ACCENT = Color.rgb(237, 189, 112)
-    val DARK_INK = Color.rgb(32, 24, 15)
+    const val TEXT_META = 12f
+    const val TEXT_BODY = 14f
+    const val TEXT_TITLE = 16f
+    const val TEXT_SCREEN = 20f
+
+    val BG = Color.rgb(11, 12, 15)
+    val SURFACE = Color.rgb(22, 24, 29)
+    val RAISED = Color.rgb(34, 37, 44)
+    val LINE = Color.rgb(58, 63, 72)
+    val INK = Color.rgb(244, 241, 232)
+    val MUTED = Color.rgb(156, 163, 173)
+    val ACCENT = Color.rgb(240, 168, 60)
+    val DARK_INK = Color.rgb(26, 18, 6)
     val DANGER = Color.rgb(246, 151, 145)
     val DANGER_BG = Color.rgb(54, 30, 32)
     val SUCCESS = Color.rgb(134, 212, 165)
     val SUCCESS_BG = Color.rgb(25, 48, 37)
-    val ACCENT_BG = Color.rgb(54, 43, 25)
+    val ACCENT_BG = Color.rgb(58, 42, 16)
     val FOLDER_TINT = Color.rgb(225, 178, 106)
     val FOLDER_BG = Color.rgb(52, 41, 24)
     val FILE_TINT = Color.rgb(160, 188, 215)
@@ -207,14 +213,14 @@ object UiKit {
         }
         val inset = dp(context, 6)
         val surface = if (fill == Color.TRANSPARENT) null else
-            android.graphics.drawable.InsetDrawable(round(context, fill, 5), 0, inset, 0, inset)
+            android.graphics.drawable.InsetDrawable(round(context, fill, 8), 0, inset, 0, inset)
         // setBackground() adopts the InsetDrawable's padding (0 left/right), which silently
         // erased the 12dp side padding above and left labels touching the button edges.
         val l = paddingLeft; val t = paddingTop; val r = paddingRight; val b = paddingBottom
         background = RippleDrawable(
             ColorStateList.valueOf(if (primary) 0x24000000 else 0x24ffffff),
             surface,
-            round(context, Color.WHITE, 5)
+            round(context, Color.WHITE, 8)
         )
         setPadding(l, t, r, b)
         backgroundTintList = null
@@ -251,21 +257,26 @@ object UiKit {
     }
 
     fun applyChipStyle(context: Context, button: Button, selected: Boolean) {
-        val insetV = dp(context, 9)
-        val fill = if (selected) ACCENT_BG else SURFACE
+        val insetV = dp(context, 6)
+        val fill = if (selected) ACCENT else SURFACE
+        val stroke = if (selected) null else LINE
         val shape = android.graphics.drawable.InsetDrawable(
-            round(context, fill, 4, if (selected) ACCENT else LINE), 0, insetV, 0, insetV
+            round(context, fill, 99, stroke), 0, insetV, 0, insetV
         )
         val mask = android.graphics.drawable.InsetDrawable(
-            round(context, Color.WHITE, 4), 0, insetV, 0, insetV
+            round(context, Color.WHITE, 99), 0, insetV, 0, insetV
         )
         // Keep the chip's own padding: the inset background would otherwise replace it with
-        // 0dp sides and 9dp top/bottom, cramping and clipping the label.
+        // 0dp sides and the inset's top/bottom, cramping and clipping the label.
         val l = button.paddingLeft; val t = button.paddingTop; val r = button.paddingRight; val b = button.paddingBottom
-        button.background = RippleDrawable(ColorStateList.valueOf(0x24ffffff), shape, mask)
+        button.background = RippleDrawable(
+            ColorStateList.valueOf(if (selected) 0x33000000 else 0x24ffffff),
+            shape,
+            mask
+        )
         button.setPadding(l, t, r, b)
         button.backgroundTintList = null
-        button.setTextColor(if (selected) ACCENT else MUTED)
+        button.setTextColor(if (selected) DARK_INK else INK)
         button.setTypeface(null, if (selected) Typeface.BOLD else Typeface.NORMAL)
         button.isSelected = selected
     }
