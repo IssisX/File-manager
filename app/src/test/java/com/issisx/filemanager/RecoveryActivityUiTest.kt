@@ -1146,14 +1146,14 @@ class RecoveryActivityUiTest {
             measureAndLayout(dlgRoot, 700, 1600)
 
             val texts = visibleTexts(dlgRoot)
-            assertTrue("Lowest Claude chip visible: $texts", texts.contains("Claude · 1×"))
-            assertTrue("Middle Claude chip visible: $texts", texts.contains("Claude · 20×"))
-            assertTrue("Highest Claude chip visible: $texts", texts.contains("Claude · 40×"))
+            assertTrue("Lowest Claude chip visible: $texts", texts.contains("Haiku · $0.10"))
+            assertTrue("Middle Claude chip visible: $texts", texts.contains("Sonnet · $2.00"))
+            assertTrue("Highest Claude chip visible: $texts", texts.contains("Opus · $4.00"))
             assertTrue("Local-first $0 guidance visible: $texts", texts.any { it.contains("$0") })
             assertEquals(Haiku.ClaudeModel.HAIKU, ApiKeyStore(activity).selectedModel())
 
             // Switch to Sonnet and verify persistence + live cost guidance update
-            collectViews(dlgRoot).filterIsInstance<Button>().first { it.text == "Claude · 20×" }.performClick()
+            collectViews(dlgRoot).filterIsInstance<Button>().first { it.text == "Sonnet · $2.00" }.performClick()
             Shadows.shadowOf(activity.mainLooper).idle()
             measureAndLayout(dlgRoot, 700, 1600)
             assertEquals(Haiku.ClaudeModel.SONNET, ApiKeyStore(activity).selectedModel())
@@ -1161,7 +1161,7 @@ class RecoveryActivityUiTest {
             assertTrue("Higher Claude cost guidance updated: $updatedTexts", updatedTexts.any { it.contains("20×") })
 
             // Switch to the highest tier and verify persistence
-            collectViews(dlgRoot).filterIsInstance<Button>().first { it.text == "Claude · 40×" }.performClick()
+            collectViews(dlgRoot).filterIsInstance<Button>().first { it.text == "Opus · $4.00" }.performClick()
             Shadows.shadowOf(activity.mainLooper).idle()
             assertEquals(Haiku.ClaudeModel.OPUS, ApiKeyStore(activity).selectedModel())
             dialog.dismiss()
@@ -1197,7 +1197,7 @@ class RecoveryActivityUiTest {
 
             val composerTexts = waitForText(activity, decor, 720, 1600) { it.contains("Build local plan ($0)") }
             assertTrue("Local-first $0 CTA visible: $composerTexts", composerTexts.contains("Build local plan ($0)"))
-            assertTrue("Model selector visible in Goal planner: $composerTexts", composerTexts.contains("Claude · 1×"))
+            assertTrue("Model selector visible in Goal planner: $composerTexts", composerTexts.contains("Haiku · $0.10"))
             assertTrue("All four presets must be exposed: $composerTexts",
                 composerTexts.containsAll(listOf("Organize docs", "Recover space", "Archive media", "Find duplicates")))
 
@@ -1705,7 +1705,7 @@ class RecoveryActivityUiTest {
             // Enter text and switch Claude model -> goalInput EditText instance and draft text must stay intact!
             val goalInputBefore = collectViews(decor).filterIsInstance<EditText>().first { it.contentDescription == "File management goal" }
             goalInputBefore.setText("Organize invoice statements into Documents/Billing")
-            val sonnetChip = collectViews(decor).filterIsInstance<Button>().first { it.text == "Claude · 20×" }
+            val sonnetChip = collectViews(decor).filterIsInstance<Button>().first { it.text == "Sonnet · $2.00" }
             sonnetChip.performClick()
             Shadows.shadowOf(activity.mainLooper).idle()
             measureAndLayout(decor, 720, 1600)
@@ -2556,7 +2556,7 @@ class RecoveryActivityUiTest {
 
             // Paid Claude CTA updates live when switching Haiku -> Sonnet without an API key configured
             val paidBtn = collectViews(decor).filterIsInstance<Button>().first { it.text == "Add a Claude key (1×)…" }
-            collectViews(decor).filterIsInstance<Button>().first { it.text == "Claude · 20×" }.performClick()
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Sonnet · $2.00" }.performClick()
             Shadows.shadowOf(activity.mainLooper).idle()
             assertEquals("Paid CTA must update with the tier", "Add a Claude key (20×)…", paidBtn.text.toString())
 
