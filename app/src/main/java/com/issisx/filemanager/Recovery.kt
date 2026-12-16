@@ -102,12 +102,13 @@ object Recovery {
         }
         fun relative(path:String):String = if(folder.isEmpty())path else path.substring(folder.length+1)
     }
-    enum class SortOrder(val label:String) {
-        RELEVANCE("Relevance / discovery"),
-        NAME_ASC("Name A–Z"), NAME_DESC("Name Z–A"),
-        SIZE_DESC("Largest first"), SIZE_ASC("Smallest first"),
-        DATE_DESC("Newest first"), DATE_ASC("Oldest first"),
-        TYPE_ASC("File type"), PATH_ASC("Folder path");
+    /** [label] names the choice in the sort panel; [shortLabel] fits the toolbar button ("Sort: Largest"). */
+    enum class SortOrder(val label:String, val shortLabel:String) {
+        RELEVANCE("Best match", "Best match"),
+        NAME_ASC("Name A–Z", "Name A–Z"), NAME_DESC("Name Z–A", "Name Z–A"),
+        SIZE_DESC("Largest first", "Largest"), SIZE_ASC("Smallest first", "Smallest"),
+        DATE_DESC("Newest first", "Newest"), DATE_ASC("Oldest first", "Oldest"),
+        TYPE_ASC("File type", "Type"), PATH_ASC("Folder path", "Folder");
         fun <T> sorted(values:List<T>,item:(T)->Item):List<T> {
             if(this==RELEVANCE)return values.toList()
             val name=compareBy<T>{item(it).file.name.lowercase(Locale.ROOT)}

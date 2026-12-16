@@ -140,6 +140,7 @@ class RecoveryActivity : Activity() {
     private lateinit var statusStrip: LinearLayout
     private lateinit var statusDivider: View
     private lateinit var statusSpinner: ProgressBar
+    private lateinit var statusProgress: ProgressBar
     private lateinit var statusIcon: ImageView
     private lateinit var status: TextView
     private lateinit var cancel: Button
@@ -161,7 +162,6 @@ class RecoveryActivity : Activity() {
     private lateinit var selectionBar: LinearLayout
     private lateinit var selectionLabel: TextView
     private lateinit var navBar: LinearLayout
-    private lateinit var folderOrderLabel: TextView
     private lateinit var liveDriveBanner: DriveFlowUi.LiveBannerHolder
     private var liveDriveCard: DriveFlowUi.LiveCardHolder? = null
     private var lastWideLayout = false
@@ -405,11 +405,22 @@ class RecoveryActivity : Activity() {
             ellipsize = TextUtils.TruncateAt.END
         }
         statusStrip.addView(status, LinearLayout.LayoutParams(0, -2, 1f))
-        cancel = UiKit.button(this, "Stop", primary = false, raised = true) { stopWork() }.apply {
+        cancel = UiKit.button(this, "Stop", primary = false, raised = true) {
+            if (cancel.text == WorkStatus.RESUME) indexBatch() else stopWork()
+        }.apply {
             visibility = View.GONE
         }
         statusStrip.addView(cancel, LinearLayout.LayoutParams(-2, dp(48)).apply { marginStart = dp(8) })
         root.addView(statusStrip)
+        // Measurable progress (e.g. "1,203 of 24,000 files") gets a thin bar under the status line.
+        statusProgress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            isIndeterminate = false
+            progressTintList = ColorStateList.valueOf(UiKit.ACCENT)
+            progressBackgroundTintList = ColorStateList.valueOf(UiKit.LINE)
+            visibility = View.GONE
+        }
+        root.addView(statusProgress, LinearLayout.LayoutParams(-1, dp(3)))
         statusDivider = UiKit.divider(this).apply { visibility = View.GONE }
         root.addView(statusDivider, LinearLayout.LayoutParams(-1, dp(1)))
 
@@ -914,7 +925,7 @@ class RecoveryActivity : Activity() {
         }
         cleanup?.invoke()
         if (updateUi && clearedBeforeStart) {
-            setStatus(if (lane == TaskLane.INDEX) "Content indexing paused" else "Stopped")
+            setStatus(if (lane == TaskLane.INDEX) WorkStatus.PAUSED else "Stopped")
             refreshWork()
             if (page in taskGatedPages) render(false)
         }
@@ -958,7 +969,7 @@ class RecoveryActivity : Activity() {
         cancelAutomaticIndex()
         if (hadLane) cancelLane(TaskLane.INDEX)
         if (hadAuto || !hadLane) {
-            setStatus("Content indexing paused")
+            setStatus(WorkStatus.PAUSED)
         }
         if (page == "Index" || page == "Home") render(false)
     }
@@ -991,12 +1002,12 @@ class RecoveryActivity : Activity() {
                 censusJob?.cancel(true)
                 analyzing = false
                 analysisMessage = ""
-                setStatus("Folder scan paused")
+                setStatus("Paused finding your files")
                 refreshCatalogView()
             }
             hadAutoIndex -> {
                 cancelAutomaticIndex()
-                setStatus("Content indexing paused")
+                setStatus(WorkStatus.PAUSED)
                 if (page == "Index") render(false)
             }
         }
@@ -1009,27 +1020,35 @@ class RecoveryActivity : Activity() {
         val activeLane = prioritizedActiveLane()
         val activeState = activeLane?.let(::laneState)
         val hasStoppable = activeState != null || searching || contentSearching || analyzing || automaticIndexJob != null
-        cancel.visibility = if (hasStoppable) View.VISIBLE else View.GONE
+        val hideIdleIndexCompletion = !hasStoppable && page != "Home" && statusMessage.startsWith(WorkStatus.FINISHED)
+        val work: WorkStatus.Line = when {
+            activeState != null && activeState.message.isNotBlank() ->
+                if (activeLane == TaskLane.INDEX) WorkStatus.searchableOr(activeState.message) else WorkStatus.Line(activeState.message)
+            activeState != null -> WorkStatus.Line("Working…")
+            searching || contentSearching -> WorkStatus.Line(searchDetail.ifBlank { "Searching…" })
+            analyzing && analysisMessage.isNotBlank() -> WorkStatus.Line(analysisMessage)
+            !driveRunning && automaticIndexJob != null -> WorkStatus.searchable(automaticIndexProgress)
+            !driveRunning && !hideIdleIndexCompletion && statusMessage.isNotBlank() -> WorkStatus.Line(statusMessage)
+            else -> WorkStatus.Line("")
+        }
+        val line = work.text
+        // A paused search setup offers Resume right where the pause is reported.
+        val offerResume = !hasStoppable && !driveRunning && line.startsWith(WorkStatus.PAUSED) && granted()
+        cancel.visibility = if (hasStoppable || offerResume) View.VISIBLE else View.GONE
         cancel.text = when {
+            offerResume -> WorkStatus.RESUME
             activeState != null -> "Stop"
             searching || contentSearching -> "Stop"
             else -> "Pause"
-        }
-        val hideIdleIndexCompletion = !hasStoppable && page != "Home" && statusMessage.startsWith("Content indexing finished")
-        val line = when {
-            activeState != null && activeState.message.isNotBlank() -> activeState.message
-            activeState != null -> "Working…"
-            searching || contentSearching -> searchDetail.ifBlank { "Searching…" }
-            analyzing && analysisMessage.isNotBlank() -> analysisMessage
-            !driveRunning && automaticIndexJob != null -> automaticIndexProgress.ifBlank { "Preparing content indexing…" }
-            !driveRunning && !hideIdleIndexCompletion && statusMessage.isNotBlank() -> statusMessage
-            else -> ""
         }
         status.text = line
         status.maxLines = if (hasStoppable) 2 else 1
         status.ellipsize = TextUtils.TruncateAt.END
         status.setTextColor(if (hasStoppable) UiKit.INK else UiKit.MUTED)
         status.setTypeface(null, if (hasStoppable) Typeface.BOLD else Typeface.NORMAL)
+        val percent = work.percent
+        statusProgress.visibility = if (hasStoppable && percent != null) View.VISIBLE else View.GONE
+        if (percent != null) statusProgress.progress = percent
         statusSpinner.visibility = if (hasStoppable) View.VISIBLE else View.GONE
         val showAi = (activeState?.ai == true) || (activeState == null && statusUsesAi) || (page == "Groups" && openedGroup?.ai == true)
         statusIcon.visibility = if (showAi && line.isNotBlank()) View.VISIBLE else View.GONE
@@ -1375,7 +1394,7 @@ class RecoveryActivity : Activity() {
 
         val folderDesc = when {
             s != null -> "${UiKit.plural(s.count, "file")} · ${bytes(s.bytes)} total"
-            analyzing -> "Scanning folders…"
+            analyzing -> "${WorkStatus.FINDING}…"
             else -> "Ready to scan"
         }
         section("Largest folders", folderDesc, target = rightCol)
@@ -1405,7 +1424,7 @@ class RecoveryActivity : Activity() {
 
         val refreshBtn = UiKit.button(
             this,
-            if (analyzing) "Scanning storage…" else "Refresh folder sizes",
+            if (analyzing) "${WorkStatus.FINDING}…" else "Refresh folder sizes",
             primary = false,
             enabled = !analyzing
         ) { scan() }
@@ -1960,30 +1979,35 @@ class RecoveryActivity : Activity() {
         }
         content.addView(bar)
 
-        val choices = UiKit.vertical(this).apply {
-            background = UiKit.round(this@RecoveryActivity, UiKit.RAISED, 12, UiKit.LINE)
-            setPadding(dp(8), dp(8), dp(8), dp(4))
-            visibility = if (folderSortMenuOpen) View.VISIBLE else View.GONE
-        }
         val actions = UiKit.horizontal(this).apply {
             gravity = Gravity.CENTER_VERTICAL
             background = UiKit.round(this@RecoveryActivity, UiKit.SURFACE, 5)
         }
-        folderOrderLabel = UiKit.label(this, folderSort.label + " ▾", 12.5f, UiKit.ACCENT, bold = true).apply {
-            gravity = Gravity.CENTER
-            minimumHeight = dp(48)
-            background = UiKit.rippleRound(this@RecoveryActivity, Color.TRANSPARENT, 4)
-            contentDescription = "Folder sort"
-            setPadding(dp(6), 0, dp(6), 0)
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-            setOnClickListener {
-                CrashReport.operation = "Files / open folder sort"
-                folderSortMenuOpen = !folderSortMenuOpen
-                choices.visibility = if (folderSortMenuOpen) View.VISIBLE else View.GONE
+        val (sortButton, choices) = sortControl(
+            area = "Files",
+            current = folderSort,
+            options = listOf(
+                Recovery.SortOrder.NAME_ASC,
+                Recovery.SortOrder.NAME_DESC,
+                Recovery.SortOrder.SIZE_DESC,
+                Recovery.SortOrder.SIZE_ASC,
+                Recovery.SortOrder.DATE_DESC,
+                Recovery.SortOrder.DATE_ASC,
+                Recovery.SortOrder.TYPE_ASC
+            ),
+            open = folderSortMenuOpen,
+            onToggle = { folderSortMenuOpen = it }
+        ) { order ->
+            folderSort = order
+            if (listingPath == folder) {
+                listing?.let { data ->
+                    listEntries = folderEntries(data)
+                    publishFileEntries()
+                    activeFileView().setSelection(0)
+                }
             }
         }
-        actions.addView(folderOrderLabel, LinearLayout.LayoutParams(0, dp(48), 1.35f))
+        actions.addView(sortButton, LinearLayout.LayoutParams(0, dp(48), 1.35f))
         actions.addView(viewModeButton(), LinearLayout.LayoutParams(0, dp(48), 0.78f).apply { marginStart = dp(6) })
         actions.addView(
             UiKit.button(this, "Select", primary = false) { selectListed() }.apply {
@@ -2014,53 +2038,6 @@ class RecoveryActivity : Activity() {
         )
         content.addView(actions, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) })
 
-        val orders = listOf(
-            Recovery.SortOrder.NAME_ASC,
-            Recovery.SortOrder.NAME_DESC,
-            Recovery.SortOrder.SIZE_DESC,
-            Recovery.SortOrder.SIZE_ASC,
-            Recovery.SortOrder.DATE_DESC,
-            Recovery.SortOrder.DATE_ASC,
-            Recovery.SortOrder.TYPE_ASC
-        )
-        val sortCols = if (UiKit.isWideScreen(this)) 4 else 2
-        val optionButtons = linkedMapOf<Recovery.SortOrder, Button>()
-        orders.chunked(sortCols).forEach { chunk ->
-            val lineRow = UiKit.horizontal(this)
-            chunk.forEachIndexed { index, order ->
-                val choice = UiKit.button(this, order.label, primary = order == folderSort) {
-                    CrashReport.operation = "Files / sort ${order.name}"
-                    folderSort = order
-                    folderSortMenuOpen = false
-                    choices.visibility = View.GONE
-                    folderOrderLabel.text = order.label + " ▾"
-                    optionButtons.forEach { (mode, b) ->
-                        val active = mode == order
-                        b.background = UiKit.rippleRound(this@RecoveryActivity, if (active) UiKit.ACCENT else UiKit.SURFACE, 10, if (active) null else UiKit.LINE, lightSurface = active)
-                        b.setTextColor(if (active) UiKit.DARK_INK else UiKit.INK)
-                        b.setTypeface(null, if (active) Typeface.BOLD else Typeface.NORMAL)
-                        b.isSelected = active
-                    }
-                    if (listingPath == folder) {
-                        listing?.let { data ->
-                            listEntries = folderEntries(data)
-                            publishFileEntries()
-                            activeFileView().setSelection(0)
-                        }
-                    }
-                }.apply {
-                    textSize = 12.5f
-                    setPadding(dp(8), 0, dp(8), 0)
-                    isSelected = order == folderSort
-                }
-                optionButtons[order] = choice
-                lineRow.addView(choice, LinearLayout.LayoutParams(0, dp(48), 1f).apply { if (index > 0) marginStart = dp(6) })
-            }
-            repeat(sortCols - chunk.size) {
-                lineRow.addView(View(this), LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginStart = dp(6) })
-            }
-            choices.addView(lineRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
-        }
         content.addView(choices, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(2) })
 
         if (listingPath != folder) {
@@ -2265,6 +2242,78 @@ class RecoveryActivity : Activity() {
     private fun visibleHits(): List<Match> =
         visibleEntries().mapNotNull { (it as? ListEntry.Entry)?.match }
 
+    private fun sortButtonText(order: Recovery.SortOrder) = "Sort: ${order.shortLabel} ▾"
+
+    /**
+     * The one sort control used by every file list: a toolbar button that always names the
+     * current order, plus an inline "Sort by" panel. Inline choices avoid modal dialogs and
+     * keep tools/check_sort_ui.py selectors stable. Picking an option updates the button and
+     * highlights in place, so callers can re-order without rebuilding the page.
+     */
+    private fun sortControl(
+        area: String,
+        current: Recovery.SortOrder,
+        options: List<Recovery.SortOrder>,
+        open: Boolean,
+        onToggle: (Boolean) -> Unit,
+        onPick: (Recovery.SortOrder) -> Unit
+    ): Pair<Button, LinearLayout> {
+        val panel = UiKit.vertical(this).apply {
+            background = UiKit.round(this@RecoveryActivity, UiKit.RAISED, 12, UiKit.LINE)
+            setPadding(dp(8), dp(6), dp(8), dp(4))
+            visibility = if (open) View.VISIBLE else View.GONE
+        }
+        val button = UiKit.button(this, sortButtonText(current), primary = false) {
+            CrashReport.operation = "$area / open sort"
+            val show = panel.visibility != View.VISIBLE
+            panel.visibility = if (show) View.VISIBLE else View.GONE
+            onToggle(show)
+        }.apply {
+            textSize = 12.5f
+            setPadding(dp(6), 0, dp(6), 0)
+            contentDescription = "Sort, currently ${current.label}"
+        }
+        panel.addView(UiKit.label(this, "Sort by", 12f, UiKit.MUTED, bold = true).apply {
+            setPadding(dp(4), dp(2), 0, dp(6))
+        })
+        val cols = if (UiKit.isWideScreen(this)) 4 else 2
+        val optionButtons = linkedMapOf<Recovery.SortOrder, Button>()
+        var selected = current
+        options.chunked(cols).forEach { chunk ->
+            val row = UiKit.horizontal(this)
+            chunk.forEachIndexed { index, order ->
+                val choice = UiKit.button(this, order.label, primary = order == current) {
+                    CrashReport.operation = "$area / sort ${order.name}"
+                    panel.visibility = View.GONE
+                    onToggle(false)
+                    if (order == selected) return@button
+                    selected = order
+                    button.text = sortButtonText(order)
+                    button.contentDescription = "Sort, currently ${order.label}"
+                    optionButtons.forEach { (mode, b) ->
+                        val active = mode == order
+                        b.background = UiKit.rippleRound(this@RecoveryActivity, if (active) UiKit.ACCENT else UiKit.SURFACE, 10, if (active) null else UiKit.LINE, lightSurface = active)
+                        b.setTextColor(if (active) UiKit.DARK_INK else UiKit.INK)
+                        b.setTypeface(null, if (active) Typeface.BOLD else Typeface.NORMAL)
+                        b.isSelected = active
+                    }
+                    onPick(order)
+                }.apply {
+                    textSize = 12.5f
+                    setPadding(dp(6), 0, dp(6), 0)
+                    isSelected = order == current
+                }
+                optionButtons[order] = choice
+                row.addView(choice, LinearLayout.LayoutParams(0, dp(48), 1f).apply { if (index > 0) marginStart = dp(6) })
+            }
+            repeat(cols - chunk.size) {
+                row.addView(View(this), LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginStart = dp(6) })
+            }
+            panel.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
+        }
+        return button to panel
+    }
+
     // Inline choices avoid modal dialogs and keep tools/check_sort_ui.py selectors intact.
     private fun selectSort(next: Recovery.SortOrder) {
         sortMenuOpen = false
@@ -2303,26 +2352,18 @@ class RecoveryActivity : Activity() {
         )
         content.addView(scopeBar, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) })
 
-        val choices = UiKit.vertical(this).apply {
-            background = UiKit.round(this@RecoveryActivity, UiKit.SURFACE, 10, UiKit.LINE)
-            setPadding(dp(6), dp(6), dp(6), dp(4))
-            visibility = if (sortMenuOpen) View.VISIBLE else View.GONE
-        }
         val toolbar = UiKit.horizontal(this).apply {
             gravity = Gravity.CENTER_VERTICAL
             background = UiKit.round(this@RecoveryActivity, UiKit.SURFACE, 5)
         }
-        toolbar.addView(
-            UiKit.button(this, "Sort ▾", primary = false) {
-                CrashReport.operation = "Search / open sort"
-                sortMenuOpen = !sortMenuOpen
-                choices.visibility = if (sortMenuOpen) View.VISIBLE else View.GONE
-            }.apply {
-                setPadding(dp(6), 0, dp(6), 0)
-                textSize = 12.5f
-            },
-            LinearLayout.LayoutParams(0, dp(48), 0.9f)
-        )
+        val (sortButton, choices) = sortControl(
+            area = "Search",
+            current = searchSort,
+            options = Recovery.SortOrder.entries,
+            open = sortMenuOpen,
+            onToggle = { sortMenuOpen = it }
+        ) { order -> selectSort(order) }
+        toolbar.addView(sortButton, LinearLayout.LayoutParams(0, dp(48), 1.3f))
         toolbar.addView(viewModeButton(), LinearLayout.LayoutParams(0, dp(48), 0.8f).apply { marginStart = dp(6) })
         toolbar.addView(
             UiKit.button(this, "Select ▾", primary = false) { selectListed() }.apply {
@@ -2353,23 +2394,6 @@ class RecoveryActivity : Activity() {
         )
         content.addView(toolbar, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) })
 
-        val sortCols = if (UiKit.isWideScreen(this)) 4 else 2
-        Recovery.SortOrder.entries.chunked(sortCols).forEach { options ->
-            val lineRow = UiKit.horizontal(this)
-            options.forEachIndexed { index, order ->
-                val choice = UiKit.button(this, order.label, primary = order == searchSort) { selectSort(order) }.apply {
-                    contentDescription = order.label
-                    isSelected = order == searchSort
-                    textSize = 12.5f
-                    setPadding(dp(6), 0, dp(6), 0)
-                }
-                lineRow.addView(choice, LinearLayout.LayoutParams(0, dp(48), 1f).apply { if (index > 0) marginStart = dp(6) })
-            }
-            repeat(sortCols - options.size) {
-                lineRow.addView(View(this), LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginStart = dp(6) })
-            }
-            choices.addView(lineRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) })
-        }
         content.addView(choices, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(2) })
 
         val summaryLine = buildString {
@@ -2596,7 +2620,7 @@ class RecoveryActivity : Activity() {
         cancelAutomaticIndex()
         analyzing = true
         val generation = ++censusGeneration
-        analysisMessage = "Scanning folders…"
+        analysisMessage = WorkStatus.finding(null).text
         refreshWork()
         censusJob = censusWorker.submit {
             var lastPublish = 0L
@@ -2619,7 +2643,7 @@ class RecoveryActivity : Activity() {
                         catalogSummary = summary
                         homeFolders = folders
                         if (limit <= 160) largestItems = largest
-                        analysisMessage = if (summary.pending > 0) "Scanning storage · ${UiKit.plural(summary.count, "file")} found…" else ""
+                        analysisMessage = if (summary.pending > 0) WorkStatus.finding(summary.count).text else ""
                         refreshWork()
                         if (page == "Home" && (summaryChanged || foldersChanged)) render(false)
                         else if (page == "Largest" && (summaryChanged || largestChanged)) render(false)
@@ -2637,7 +2661,7 @@ class RecoveryActivity : Activity() {
                     files.populate({ _ ->
                         ui {
                             if (generation == censusGeneration && analysisMessage.isBlank()) {
-                                analysisMessage = "Scanning storage…"
+                                analysisMessage = WorkStatus.finding(null).text
                                 refreshWork()
                             }
                         }
@@ -2662,7 +2686,7 @@ class RecoveryActivity : Activity() {
                     if (generation == censusGeneration) {
                         analyzing = false
                         analysisMessage = ""
-                        setStatus("Folder scan paused: ${e.message ?: e.javaClass.simpleName}")
+                        setStatus("Paused finding your files: ${e.message ?: e.javaClass.simpleName}")
                         if (page == "Home" || page == "Largest") render(false)
                     }
                 }
@@ -2686,7 +2710,7 @@ class RecoveryActivity : Activity() {
         val generation = ++automaticIndexGeneration
         val requestSeqAtStart = automaticIndexRequestSeq
         val prepareModel = !automaticIndexModelAttempted && automaticIndexDownloadModelForTest
-        automaticIndexProgress = "Preparing content indexing…"
+        automaticIndexProgress = ""
         automaticIndexJob = indexWorker.submit {
             if (generation != automaticIndexGeneration || automaticIndexPaused || Thread.currentThread().isInterrupted) {
                 return@submit
@@ -2725,8 +2749,7 @@ class RecoveryActivity : Activity() {
                         if (autoRep.isNotBlank() && !autoRep.startsWith("Processed 0 · reused 0 · removed 0")) {
                             safIndexReport = autoRep
                         }
-                        setStatus(if (automaticIndexNeeded) "More files to index" else "Content indexing finished · " +
-                            autoRep.lineSequence().firstOrNull().orEmpty().ifBlank { "No files to index" })
+                        setStatus(WorkStatus.finished(automaticIndexNeeded))
                         if (page == "Index" || page == "Home") render(false)
                         scheduleAutomaticIndex()
                     }
@@ -2739,7 +2762,7 @@ class RecoveryActivity : Activity() {
                         automaticIndexJob = null
                         automaticIndexProgress = ""
                         setAutomaticIndexPaused(true)
-                        setStatus("Content indexing paused. Resume from Search inside files.")
+                        setStatus(WorkStatus.PAUSED)
                         if (page == "Index" || page == "Home") render(false)
                     }
                 }
@@ -2749,7 +2772,7 @@ class RecoveryActivity : Activity() {
                         automaticIndexJob = null
                         automaticIndexNeeded = false
                         automaticIndexProgress = ""
-                        setStatus("Content indexing paused: ${e.message ?: e.javaClass.simpleName}. Index again to retry.")
+                        setStatus("${WorkStatus.PAUSED}: ${e.message ?: e.javaClass.simpleName}")
                         if (page == "Index" || page == "Home") render(false)
                     }
                 }
@@ -2790,7 +2813,7 @@ class RecoveryActivity : Activity() {
         cancelAutomaticIndex()
         val requestSeqAtStart = automaticIndexRequestSeq
         val suffix = if (scopeFolder.isNullOrEmpty()) "" else " (/$scopeFolder)"
-        runLaneTaskWithNext(TaskLane.INDEX, "Indexing file contents$suffix…") { progress ->
+        runLaneTaskWithNext(TaskLane.INDEX, "${WorkStatus.SEARCHABLE}$suffix…") { progress ->
             val startRevision = files.revision()
             val full = files.snapshot()
             duringIndexBatchHookForTest?.let { hook ->
@@ -2808,8 +2831,7 @@ class RecoveryActivity : Activity() {
                 ui {
                     val st = laneState(TaskLane.INDEX)
                     if (st.busy && !st.cancelled) {
-                        st.ai = true
-                        st.message = "Building smart search index…"
+                        st.message = "${WorkStatus.SEARCHABLE} · reading contents"
                         refreshWork()
                     }
                 }
@@ -2891,7 +2913,7 @@ class RecoveryActivity : Activity() {
                 if (!laneBusy(TaskLane.INDEX)) {
                     IndexUi.showCompareModesDialog(this, query.text.toString().trim()) { qText, pText ->
                         cancelAutomaticIndex()
-                        runLaneTaskWithNext(TaskLane.INDEX, "Comparing search modes…", ai = true) { _ ->
+                        runLaneTaskWithNext(TaskLane.INDEX, "Comparing search modes…") { _ ->
                             val trials = index.compare(tree, qText, pText)
                             val summary = trials.joinToString("\n") { t ->
                                 "${t.mode}: ${t.millis} ms · " + (t.rank?.let { "rank #$it" } ?: "not in top 20")
@@ -5501,7 +5523,7 @@ class RecoveryActivity : Activity() {
                     ui {
                         if (state.generation == taskGen) {
                             setAutomaticIndexPaused(true)
-                            setStatus(if (lane == TaskLane.INDEX) "Content indexing paused" else "Stopped")
+                            setStatus(if (lane == TaskLane.INDEX) WorkStatus.PAUSED else "Stopped")
                         }
                     }
                 } catch (e: Exception) {
@@ -5536,7 +5558,7 @@ class RecoveryActivity : Activity() {
                         cleanup?.invoke()
                         if (cancelled && !wasInterrupted) {
                             if (lane == TaskLane.INDEX) setAutomaticIndexPaused(true)
-                            setStatus(if (lane == TaskLane.INDEX) "Content indexing paused" else "Stopped")
+                            setStatus(if (lane == TaskLane.INDEX) WorkStatus.PAUSED else "Stopped")
                         }
                         refreshWork()
                         next?.invoke()

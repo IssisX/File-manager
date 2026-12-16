@@ -58,10 +58,10 @@ object IndexUi {
         val hero = UiKit.card(activity)
         val head = UiKit.horizontal(activity).apply { gravity = Gravity.CENTER_VERTICAL }
         val headText = UiKit.vertical(activity)
-        headText.addView(UiKit.label(activity, "Device content index", 15.5f, UiKit.INK, bold = true))
+        headText.addView(UiKit.label(activity, "On-device search", 15.5f, UiKit.INK, bold = true))
         val modeLabel = when {
-            busy -> activeProgress.ifBlank { "Indexing device files…" }
-            paused -> "Indexing paused — stays stopped until you tap Resume"
+            busy -> if (activeProgress.isBlank()) "${WorkStatus.SEARCHABLE}…" else WorkStatus.searchableOr(activeProgress).headline
+            paused -> "Paused. Stays paused until you tap Resume indexing."
             overview == null && overviewError != null -> "Could not read search index"
             overview == null -> "Checking on-device search…"
             overview.indexedFiles == 0 -> "No searchable files indexed yet"
@@ -119,7 +119,7 @@ object IndexUi {
         hero.addView(
             UiKit.label(
                 activity,
-                "Search and Goal planner share this on-device index for documents, text, code and images.",
+                "Runs by itself on this phone, free, with no AI account needed. Search and Goals use it to look inside documents, text, code and images.",
                 12.5f,
                 UiKit.MUTED
             ).apply { setPadding(0, UiKit.dp(activity, 4), 0, UiKit.dp(activity, 10)) }
