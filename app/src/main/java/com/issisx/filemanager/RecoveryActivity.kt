@@ -108,6 +108,10 @@ class RecoveryActivity : Activity() {
     private var contentSearching = false
     private var searching = false
     @Volatile private var analyzing = false
+    @Volatile private var findingPaused = false
+    internal var beforeCensusWorkForTest: (() -> Unit)? = null
+    internal fun isFindingPausedForTest(): Boolean = findingPaused
+    internal fun isAnalyzingForTest(): Boolean = analyzing
     @Volatile private var contentSearchNote = ""
 
     private var listingPath: String? = null
@@ -624,12 +628,12 @@ class RecoveryActivity : Activity() {
         applyResponsiveMetrics()
 
         restoreState(savedInstanceState)
-        render(false)
-
         val keepLimit = limit
         val keepFirst = pendingListFirst
         val keepOffset = pendingListOffset
         val keepY = pendingScrollY
+        render(false)
+
         when {
             page == "Largest" -> refreshCatalogView()
             page == "Index" -> refreshIndexOverview()
@@ -741,11 +745,12 @@ class RecoveryActivity : Activity() {
     }
 
     private fun captureListScroll() {
-        if (uiReady && listEntries.isNotEmpty()) {
-            val active = activeFileView()
-            pendingListFirst = active.firstVisiblePosition
-            pendingListOffset = active.getChildAt(0)?.top ?: 0
-        }
+        if (!uiReady || listEntries.isEmpty()) return
+        val active = activeFileView()
+        // A list that has not been laid out reports position 0. Don't let that wipe a saved position.
+        if (active.height <= 0 || active.childCount == 0) return
+        pendingListFirst = active.firstVisiblePosition
+        pendingListOffset = active.getChildAt(0)?.top ?: 0
     }
 
     private fun selectionFile() = File(filesDir, "selection-state.bin")
@@ -1047,6 +1052,7 @@ class RecoveryActivity : Activity() {
                 censusGeneration++
                 censusJob?.cancel(true)
                 analyzing = false
+                findingPaused = true
                 analysisMessage = ""
                 setStatus("Paused finding your files")
                 refreshCatalogView()
@@ -1116,9 +1122,16 @@ class RecoveryActivity : Activity() {
         censusGeneration++
         censusJob?.cancel(true)
         analyzing = false
+        findingPaused = true
         analysisMessage = ""
         setStatus("Paused finding your files")
         refreshWork()
+    }
+
+    private fun resumeFinding() {
+        if (!findingPaused || analyzing) return
+        findingPaused = false
+        scan(refresh = false)
     }
 
     private data class ActivityJob(
@@ -1131,7 +1144,18 @@ class RecoveryActivity : Activity() {
     private fun activityJobs(): List<ActivityJob> {
         val findingDetail = when {
             analyzing -> analysisMessage.lineSequence().firstOrNull { it.isNotBlank() } ?: "Running"
+            findingPaused -> "Paused finding your files"
             else -> "Up to date"
+        }
+        val findingLabel = when {
+            analyzing -> "Pause"
+            findingPaused -> "Resume"
+            else -> null
+        }
+        val findingAction: (() -> Unit)? = when {
+            analyzing -> { { pauseFinding() } }
+            findingPaused -> { { resumeFinding() } }
+            else -> null
         }
         val indexing = laneBusy(TaskLane.INDEX) || automaticIndexJob != null
         val indexPaused = !indexing && (automaticIndexPaused || statusMessage.startsWith(WorkStatus.PAUSED))
@@ -1161,7 +1185,7 @@ class RecoveryActivity : Activity() {
             else -> null
         }
         return listOf(
-            ActivityJob("Finding your files", findingDetail, if (analyzing) "Pause" else null) { pauseFinding() },
+            ActivityJob("Finding your files", findingDetail, findingLabel, findingAction),
             ActivityJob("Making files searchable", indexDetail, indexLabel, indexAction),
             ActivityJob("Smart search, on this phone, free", smartDetail, indexLabel, indexAction)
         )
@@ -1172,8 +1196,11 @@ class RecoveryActivity : Activity() {
         sheet.addView(UiKit.label(this, "This runs on its own. Nothing is needed from you.", UiKit.TEXT_BODY, UiKit.MUTED).apply {
             setPadding(0, 0, 0, dp(8))
         })
-        activityJobs().forEach { job -> sheet.addView(activityJobRow(job)) }
-        val dialog = UiKit.dialogBuilder(this)
+        var dialog: AlertDialog? = null
+        activityJobs().forEach { job ->
+            sheet.addView(activityJobRow(job) { dialog?.dismiss() })
+        }
+        dialog = UiKit.dialogBuilder(this)
             .setTitle("Activity")
             .setView(ScrollView(this).apply { addView(sheet) })
             .setPositiveButton("Close", null)
@@ -1182,7 +1209,7 @@ class RecoveryActivity : Activity() {
         UiKit.styleDialog(this, dialog)
     }
 
-    private fun activityJobRow(job: ActivityJob): LinearLayout {
+    private fun activityJobRow(job: ActivityJob, onDone: () -> Unit): LinearLayout {
         val row = UiKit.horizontal(this).apply {
             gravity = Gravity.CENTER_VERTICAL
             minimumHeight = dp(48)
@@ -1196,6 +1223,7 @@ class RecoveryActivity : Activity() {
             row.addView(
                 UiKit.button(this, job.actionLabel, primary = false, raised = true) {
                     job.action.invoke()
+                    onDone()
                 },
                 LinearLayout.LayoutParams(-2, dp(48)).apply { marginStart = dp(8) }
             )
@@ -1388,14 +1416,17 @@ class RecoveryActivity : Activity() {
         } else if (showList && pendingListFirst >= 0 && listEntries.isNotEmpty()) {
             val first = pendingListFirst
             val offset = pendingListOffset
-            pendingListFirst = -1
             val active = activeFileView()
-            active.post {
+            val position = first.coerceIn(0, listEntries.lastIndex)
+            fun restoreSelection() {
                 if (listEntries.isNotEmpty() && active === activeFileView()) {
-                    val position = first.coerceIn(0, listEntries.lastIndex)
-                    if (gridMode) fileGrid.setSelection(position) else fileList.setSelectionFromTop(position, offset)
+                    if (active is ListView) active.setSelectionFromTop(position, offset) else active.setSelection(position)
                 }
             }
+            // Apply before any later rebuild can recapture the old top row.
+            restoreSelection()
+            pendingListFirst = -1
+            active.post { restoreSelection() }
         } else if (!showList && pendingScrollY > 0) {
             val y = pendingScrollY
             scroll.post {
@@ -2917,6 +2948,7 @@ class RecoveryActivity : Activity() {
         if (!allowed()) return
         if (analyzing) return
         cancelAutomaticIndex()
+        findingPaused = false
         analyzing = true
         val generation = ++censusGeneration
         analysisMessage = WorkStatus.finding(null).text
@@ -2954,6 +2986,7 @@ class RecoveryActivity : Activity() {
                 }
             }
             try {
+                beforeCensusWorkForTest?.invoke()
                 publish(true)
                 if (refresh) files.requestRefresh()
                 if (files.summary().pending > 0) {
@@ -2984,6 +3017,7 @@ class RecoveryActivity : Activity() {
                 ui {
                     if (generation == censusGeneration) {
                         analyzing = false
+                        findingPaused = true
                         analysisMessage = ""
                         setStatus("Paused finding your files: ${e.message ?: e.javaClass.simpleName}")
                         if (page == "Home" || page == "Largest") render(false)

@@ -272,6 +272,128 @@ class RecoveryActivityUiTest {
 
     @Test
     @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun pausingFileDiscoveryStaysPausedUntilResumeFinishesIt() {
+        val gate = CountDownLatch(1)
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also {
+            it.get().automaticIndexDownloadModelForTest = false
+            it.get().beforeCensusWorkForTest = { gate.await(8, TimeUnit.SECONDS) }
+        }.start().resume()
+        try {
+            val activity = controller.get()
+            val decor = activity.window.decorView
+            val started = waitForText(activity, decor, 720, 1600) { texts ->
+                texts.any { it.startsWith("Finding your files") }
+            }
+            assertTrue("Discovery should be running: $started", started.any { it.startsWith("Finding your files") })
+            collectViews(decor).first { it.contentDescription?.toString() == "Activity" && it.isClickable }.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            val running = ShadowAlertDialog.getLatestAlertDialog()!!
+            val runningRoot = running.window!!.decorView
+            measureAndLayout(runningRoot, 700, 1200)
+            val runningTexts = visibleTexts(runningRoot)
+            val findingAt = runningTexts.indexOf("Finding your files")
+            assertTrue("Finding row is running: $runningTexts", findingAt >= 0 && runningTexts[findingAt + 1] != "Up to date")
+            collectViews(runningRoot).filterIsInstance<Button>().first { it.text == "Pause" }.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            assertFalse(running.isShowing)
+            assertTrue(activity.isFindingPausedForTest())
+
+            collectViews(decor).first { it.contentDescription?.toString() == "Activity" && it.isClickable }.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            val paused = ShadowAlertDialog.getLatestAlertDialog()!!
+            val pausedRoot = paused.window!!.decorView
+            measureAndLayout(pausedRoot, 700, 1200)
+            val pausedTexts = visibleTexts(pausedRoot)
+            val pausedAt = pausedTexts.indexOf("Finding your files")
+            assertEquals("Paused finding your files", pausedTexts[pausedAt + 1])
+            assertTrue(pausedTexts.contains("Resume"))
+
+            activity.beforeCensusWorkForTest = null
+            gate.countDown()
+            collectViews(pausedRoot).filterIsInstance<Button>().first { it.text == "Resume" }.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            assertFalse(paused.isShowing)
+            val deadline = System.currentTimeMillis() + 8_000L
+            while (activity.isFindingPausedForTest() || activity.isAnalyzingForTest()) {
+                if (System.currentTimeMillis() > deadline) break
+                Shadows.shadowOf(activity.mainLooper).idle()
+                Thread.sleep(40)
+            }
+            assertFalse(activity.isFindingPausedForTest())
+            assertFalse("Discovery did not finish after Resume", activity.isAnalyzingForTest())
+            collectViews(decor).first { it.contentDescription?.toString() == "Activity" && it.isClickable }.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            val done = ShadowAlertDialog.getLatestAlertDialog()!!
+            val doneRoot = done.window!!.decorView
+            measureAndLayout(doneRoot, 700, 1200)
+            val doneTexts = visibleTexts(doneRoot)
+            val doneAt = doneTexts.indexOf("Finding your files")
+            assertEquals("Up to date", doneTexts[doneAt + 1])
+        } finally {
+            gate.countDown()
+            controller.get().beforeCensusWorkForTest = null
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w700dp-h780dp-xhdpi")
+    fun wideListRestoresScrollAfterLeavingAndReturning() {
+        val dir = File(tempStorageRoot, "WideScroll")
+        dir.mkdirs()
+        repeat(40) { i -> File(dir, "item_%02d.txt".format(i)).writeText("row") }
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also {
+            it.get().automaticIndexDownloadModelForTest = false
+        }.start().resume()
+        try {
+            val activity = controller.get()
+            val decor = activity.window.decorView
+            waitForText(activity, decor, 1400, 1560) { it.contains("Files") }
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Files" }.performClick()
+            waitForText(activity, decor, 1400, 1560) { it.contains("WideScroll") }
+            val folderLabel = collectViews(decor).filterIsInstance<TextView>().first { it.text == "WideScroll" }
+            var row: View? = folderLabel
+            while (row != null && !row.isClickable) row = row.parent as? View
+            row!!.performClick()
+            waitForText(activity, decor, 1400, 1560) { it.contains("item_39.txt") }
+            measureAndLayout(decor, 1400, 1560)
+            val columns = collectViews(decor).filterIsInstance<GridView>().first { it.visibility == View.VISIBLE }
+            columns.setSelection(24)
+            Shadows.shadowOf(activity.mainLooper).idle()
+            measureAndLayout(decor, 1400, 1560)
+            val saved = columns.firstVisiblePosition
+            assertTrue("Wide list must scroll before the reload (first=$saved)", saved > 0)
+            val bundle = android.os.Bundle()
+            controller.saveInstanceState(bundle)
+            assertEquals(saved, bundle.getInt("listFirst"))
+            controller.pause().stop().destroy()
+
+            val again = Robolectric.buildActivity(RecoveryActivity::class.java).create(bundle).also {
+                it.get().automaticIndexDownloadModelForTest = false
+            }.start().resume()
+            try {
+                val decor2 = again.get().window.decorView
+                waitForText(again.get(), decor2, 1400, 1560) { it.contains("item_39.txt") }
+                Shadows.shadowOf(again.get().mainLooper).idle()
+                measureAndLayout(decor2, 1400, 1560)
+                val after = collectViews(decor2).filterIsInstance<GridView>().first { it.visibility == View.VISIBLE }
+                val shown = visibleTexts(decor2)
+                assertTrue("Recreated Files should still show the scrolled folder: $shown", shown.contains("item_39.txt"))
+                val restored = after.firstVisiblePosition
+                assertTrue(
+                    "Wide list jumped from $saved to $restored",
+                    restored > 0 && kotlin.math.abs(restored - saved) <= 2
+                )
+            } finally {
+                again.pause().stop().destroy()
+            }
+        } finally {
+            runCatching { controller.pause().stop().destroy() }
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
     fun settingsDialogTucksTechnicalDiagnosticsBehindExpandableDetails() {
         val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
         try {
