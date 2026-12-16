@@ -1351,7 +1351,7 @@ class RecoveryActivity : Activity() {
         query.hint = when {
             page == "Files" && folder.isNotEmpty() -> "Search ${folder.substringAfterLast('/')}"
             page == "Groups" -> "Describe files to organize"
-            else -> "Search files  ·  *.zip"
+            else -> "Search all files"
         }
         tabs.forEach { (name, b) ->
             val active = when (name) {
@@ -3243,6 +3243,7 @@ class RecoveryActivity : Activity() {
     private fun indexBatch(scopeFolder: String? = null) {
         if (laneBusy(TaskLane.INDEX) || !allowed()) return
         setAutomaticIndexPaused(false)
+        indexPauseReason = null
         cancelAutomaticIndex()
         val requestSeqAtStart = automaticIndexRequestSeq
         val suffix = if (scopeFolder.isNullOrEmpty()) "" else " (/$scopeFolder)"
@@ -3361,7 +3362,7 @@ class RecoveryActivity : Activity() {
             onOpenExternalHit = { tree, hit ->
                 IndexUi.openExternalDocument(this, tree, hit) { err -> setStatus(err) }
             },
-            paused = automaticIndexPaused,
+            paused = automaticIndexPaused || indexPauseReason != null,
             activeProgress = activeMsg,
             onPauseIndexing = { pauseDeviceIndexing() }
         )

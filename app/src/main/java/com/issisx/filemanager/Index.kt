@@ -493,7 +493,9 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
                 extract(entry,recognizer)
             } catch(e:InterruptedException) { throw e }
             catch(e:SecurityException) { throw e }
-            catch(e:Exception) {
+            catch(e:VirtualMachineError) { throw e }
+            catch(e:Throwable) {
+                // One unreadable file (or a missing native text reader) must not stop the whole pass.
                 if(Thread.currentThread().isInterrupted) throw InterruptedException("Cancelled")
                 return ReadResult(entry,"error",e.message?.take(400) ?: e.javaClass.simpleName,emptyList(),false,System.nanoTime()-begin)
             }

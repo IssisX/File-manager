@@ -20,6 +20,16 @@ object IndexUi {
     const val CHECK_NEW = "Check for new files"
     const val LAST_CHECK = "Last check"
 
+    /** First line of an index report in plain words, e.g. "4 files read · 120 already up to date". */
+    fun plainReport(report: String): String {
+        val first = report.lineSequence().firstOrNull().orEmpty()
+        val read = Regex("Processed (\\d+)").find(first)?.groupValues?.get(1)?.toLongOrNull()
+            ?: return first
+        val reused = Regex("reused (\\d+)").find(first)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
+        return UiKit.plural(read, "file") + " read" +
+            if (reused > 0) " · " + WorkStatus.count(reused) + " already up to date" else ""
+    }
+
     /** A stored index state in words a person understands. */
     fun plainIssue(state: String, detail: String): String = when (state) {
         "error" -> "could not be opened"
@@ -165,7 +175,7 @@ object IndexUi {
         }
         if (latestReport.isNotBlank()) {
             hero.addView(
-                UiKit.label(activity, LAST_CHECK + ": " + latestReport.lineSequence().firstOrNull().orEmpty(), 12f, UiKit.MUTED).apply {
+                UiKit.label(activity, LAST_CHECK + ": " + plainReport(latestReport), 12f, UiKit.MUTED).apply {
                     setPadding(0, UiKit.dp(activity, 10), 0, 0)
                 }
             )
