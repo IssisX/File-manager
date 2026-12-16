@@ -397,7 +397,7 @@ class RecoveryActivity : Activity() {
         statusStrip.addView(statusSpinner, LinearLayout.LayoutParams(dp(16), dp(16)).apply { marginEnd = dp(8) })
         statusIcon = UiKit.icon(this, R.drawable.ic_ai_outline, UiKit.ACCENT).apply {
             visibility = View.GONE
-            contentDescription = "AI"
+            contentDescription = "Claude is working"
         }
         statusStrip.addView(statusIcon, LinearLayout.LayoutParams(dp(16), dp(16)).apply { marginEnd = dp(6) })
         status = UiKit.label(this, "", 12.5f, UiKit.MUTED).apply {
@@ -1139,7 +1139,7 @@ class RecoveryActivity : Activity() {
         title.text = openedGroup?.name ?: when (page) {
             "Files" -> "Files"
             "Search" -> "Search"
-            "Groups" -> "AI groups"
+            "Groups" -> "Claude groups"
             "Largest" -> "Largest files"
             "Copies" -> "Duplicate files"
             "Cleanup" -> "Cleanup"
@@ -1376,16 +1376,16 @@ class RecoveryActivity : Activity() {
         ) { analyzeCleanup() }
         recoveryRow(
             recovery,
-            R.drawable.ic_ai_outline,
+            R.drawable.ic_file_outline,
             "More tools",
-            "AI grouping and search inside files",
+            "Search inside files, plus optional Claude groups",
             "",
             last = true
         ) {
             val d = UiKit.dialogBuilder(this)
                 .setTitle("More tools")
-                .setItems(arrayOf("AI file groups", "Search inside files")) { _, i ->
-                    switch(if (i == 0) "Groups" else "Index")
+                .setItems(arrayOf("Search inside files · free", "Claude file groups · paid")) { _, i ->
+                    switch(if (i == 0) "Index" else "Groups")
                 }
                 .create()
             d.show()
@@ -2020,7 +2020,7 @@ class RecoveryActivity : Activity() {
             UiKit.button(this, "More ▾", primary = false) {
                 val d = UiKit.dialogBuilder(this)
                     .setTitle("Folder actions")
-                    .setItems(arrayOf("New folder…", "Organize folder with AI", "Refresh folder")) { _, i ->
+                    .setItems(arrayOf("New folder…", "Organize with Claude (paid)…", "Refresh folder")) { _, i ->
                         when (i) {
                             0 -> promptCreateFolder(folder) { created -> folder = created; invalidateBrowse(); render() }
                             1 -> group(folderScope = true)
@@ -2117,7 +2117,7 @@ class RecoveryActivity : Activity() {
             LinearLayout.LayoutParams(0, dp(48), 1.25f).apply { marginStart = dp(6) }
         )
         actionBar.addView(
-            UiKit.button(this, "AI group", primary = false) { group() }.apply {
+            UiKit.button(this, "Claude groups", primary = false) { group() }.apply {
                 setPadding(dp(6), 0, dp(6), 0)
                 textSize = 12.5f
             },
@@ -2376,7 +2376,7 @@ class RecoveryActivity : Activity() {
             UiKit.button(this, "More ▾", primary = false) {
                 val d = UiKit.dialogBuilder(this)
                     .setTitle("Search actions")
-                    .setItems(arrayOf("Organize results with AI", "Refresh location", "Back to folders")) { _, i ->
+                    .setItems(arrayOf("Organize with Claude (paid)…", "Refresh location", "Back to folders")) { _, i ->
                         when (i) {
                             0 -> group()
                             1 -> find(forceLive = true)
@@ -2472,15 +2472,15 @@ class RecoveryActivity : Activity() {
             if (g.cleanup) {
                 val review = cleanupReviews[g.name]
                 val examined = review?.reviewed?.size ?: 0
-                section("AI review: $examined of ${g.members.size} files")
+                section("Claude review (paid): $examined of ${g.members.size} files")
                 row(
                     "Review next batch" to { analyzeGroup(g) },
-                    "AI suggestions" to {
+                    "Claude's groups" to {
                         val groups = review?.groups.orEmpty().sortedByDescending { it.members.sumOf { f -> f.bytes } }
-                        if (groups.isEmpty()) setStatus("No AI groups yet")
+                        if (groups.isEmpty()) setStatus("No Claude groups yet. Tap Review next batch.")
                         else {
                             val d = UiKit.dialogBuilder(this)
-                                .setTitle("AI suggested groups")
+                                .setTitle("Claude's suggested groups")
                                 .setItems(groups.map { "${it.name} · ${bytes(it.members.sumOf { f -> f.bytes })}" }.toTypedArray()) { _, i ->
                                     groupParent = g
                                     openedGroup = groups[i]
@@ -2497,14 +2497,15 @@ class RecoveryActivity : Activity() {
             listEntries = g.members.map { ListEntry.Entry(Match(it)) }
             return
         }
-        row("Organize with AI" to { group() }, "Goal planner" to { reloadGoalPlans(); switch("Goals") }, primary = true)
+        row("Organize with Claude" to { group() }, "Free Goals plan" to { reloadGoalPlans(); switch("Goals") }, primary = true)
         if (aiGroups.isEmpty()) {
             content.addView(
                 UiKit.emptyCard(
                     this,
                     R.drawable.ic_ai_outline,
                     "Organize scattered files",
-                    "Enter a goal in the search bar or tap Organize with AI to group your largest files for review."
+                    "Organize with Claude groups your largest files for review (paid, you approve the cost first). " +
+                        "Free Goals plan does it on this phone at no cost."
                 )
             )
             return
@@ -2524,7 +2525,7 @@ class RecoveryActivity : Activity() {
         }
         val head = UiKit.horizontal(this).apply { gravity = Gravity.CENTER_VERTICAL }
         head.addView(UiKit.label(this, g.name, 15.5f, UiKit.INK, bold = true), LinearLayout.LayoutParams(0, -2, 1f))
-        if (g.ai) head.addView(UiKit.badge(this, "AI"))
+        if (g.ai) head.addView(UiKit.badge(this, "Claude"))
         c.addView(head)
         c.addView(UiKit.label(this, "${UiKit.plural(g.members.size, "file")} · ${bytes(g.members.sumOf { it.bytes })}", 13f, UiKit.ACCENT, bold = true).apply {
             setPadding(0, dp(4), 0, dp(4))
@@ -3095,7 +3096,7 @@ class RecoveryActivity : Activity() {
         if (laneBusy(TaskLane.ANALYSIS)) return
         if (!allowed()) return
         if (!keys.configured()) {
-            preferences()
+            explainClaudeSetup()
             return
         }
         val term = if (page == "Search") searchTerm else if (page == "Groups") query.text.toString().trim() else ""
@@ -3106,7 +3107,7 @@ class RecoveryActivity : Activity() {
             find()
             return
         }
-        runLaneTask(TaskLane.ANALYSIS, "Preparing files for AI grouping…") { progress ->
+        runLaneTask(TaskLane.ANALYSIS, "Preparing files for Claude…") { progress ->
             val scoped = if (explicit.isEmpty() && folderScope) {
                 files.search("*", Recovery.SearchScope(targetFolder, true), Recovery.SortOrder.SIZE_DESC, 80)
             } else null
@@ -3442,6 +3443,23 @@ class RecoveryActivity : Activity() {
         }
     }
 
+    /** Claude features are optional and paid: explain that instead of dropping people into Settings. */
+    private fun explainClaudeSetup() {
+        val d = UiKit.dialogBuilder(this)
+            .setTitle("Claude is optional")
+            .setMessage(
+                "Claude can suggest how to group files by reading their names, sizes and short excerpts. " +
+                    "It's a paid service billed to your own Anthropic API key, and you approve the exact request " +
+                    "and cost before anything is sent.\n\nFree option: Goals builds an on-device plan at no cost."
+            )
+            .setPositiveButton("Add API key") { _, _ -> preferences() }
+            .setNeutralButton("Use free Goals") { _, _ -> reloadGoalPlans(); switch("Goals") }
+            .setNegativeButton("Not now", null)
+            .create()
+        d.show()
+        UiKit.styleDialog(this, d)
+    }
+
     private fun preferences() {
         SettingsUi.show(
             activity = this,
@@ -3580,11 +3598,11 @@ class RecoveryActivity : Activity() {
     private fun analyzeGroup(g: ReviewGroup) {
         if (laneBusy(TaskLane.ANALYSIS) || !granted()) return
         if (!keys.configured()) {
-            preferences()
+            explainClaudeSetup()
             return
         }
         val previous = cleanupReviews[g.name]
-        runLaneTask(TaskLane.ANALYSIS, "Preparing files for AI review…") { progress ->
+        runLaneTask(TaskLane.ANALYSIS, "Preparing files for Claude…") { progress ->
             val items = g.members.asSequence()
                 .filter { reviewKey(it) !in previous?.reviewed.orEmpty() }
                 .filter(Recovery::unchanged)

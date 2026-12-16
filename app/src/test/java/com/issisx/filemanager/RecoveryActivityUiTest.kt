@@ -397,6 +397,43 @@ class RecoveryActivityUiTest {
 
     @Test
     @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun claudeGroupsWithoutKeyExplainPaidOptionAndOfferFreeGoals() {
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
+        try {
+            val activity = controller.get()
+            val decor = activity.window.decorView
+            waitForText(activity, decor, 720, 1600) { it.contains("More tools") }
+
+            // Storage -> More tools lists the free tool first and labels Claude as paid.
+            val moreLabel = collectViews(decor).filterIsInstance<TextView>().first { it.text == "More tools" }
+            var rowView: View? = moreLabel
+            while (rowView != null && !rowView.isClickable) rowView = rowView.parent as? View
+            rowView!!.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            val toolsDlg = ShadowAlertDialog.getLatestAlertDialog()!!
+            val tools = (0 until toolsDlg.listView.adapter.count).map { toolsDlg.listView.adapter.getItem(it).toString() }
+            assertEquals(listOf("Search inside files · free", "Claude file groups · paid"), tools)
+            Shadows.shadowOf(toolsDlg).clickOnItem(1)
+
+            val groupTexts = waitForText(activity, decor, 720, 1600) { it.contains("Organize with Claude") && it.contains("Free Goals plan") }
+            assertTrue("Groups page names both paths: $groupTexts", groupTexts.contains("Free Goals plan"))
+
+            // Without an API key, Claude explains itself instead of silently opening Settings.
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Organize with Claude" }.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            val explain = ShadowAlertDialog.getLatestAlertDialog()!!
+            assertEquals("Claude is optional", Shadows.shadowOf(explain).title.toString())
+            assertTrue("Explains cost approval", Shadows.shadowOf(explain).message.toString().contains("approve the exact request"))
+            explain.getButton(android.app.AlertDialog.BUTTON_NEUTRAL).performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            assertEquals("Use free Goals opens the on-device planner", "Goals", activity.currentPageForTest())
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
     fun liveCardUpdatesInPlaceWithDestinationPercentSpeedAndCounts() {
         val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
         try {
@@ -1801,7 +1838,7 @@ class RecoveryActivityUiTest {
             Shadows.shadowOf(activity.mainLooper).idle()
             val toolsDlg = ShadowAlertDialog.getLatestAlertDialog()!!
             val toolsShadow = Shadows.shadowOf(toolsDlg)
-            toolsShadow.clickOnItem(1) // "Search inside files"
+            toolsShadow.clickOnItem(0) // "Search inside files · free"
 
             waitForText(activity, decor, 720, 1600) { it.contains("Index device files") && it.contains("Choose folder…") }
 
@@ -1933,7 +1970,7 @@ class RecoveryActivityUiTest {
             rowView!!.performClick()
             Shadows.shadowOf(activity.mainLooper).idle()
             val toolsDlg = ShadowAlertDialog.getLatestAlertDialog()!!
-            Shadows.shadowOf(toolsDlg).clickOnItem(1) // "Search inside files"
+            Shadows.shadowOf(toolsDlg).clickOnItem(0) // "Search inside files · free"
 
             waitForText(activity, decor, 720, 1600) { it.contains("Index device files") }
             val indexBtn = awaitEnabledButton("Index device files")

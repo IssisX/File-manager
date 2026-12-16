@@ -118,13 +118,16 @@ Without a local emulator, prefix the latest commit title on your
 same-repository PR branch with a target, for example
 `[ui-preview:index] Refine index status layout`. Push normally. No manual
 workflow dispatch is needed. Only mark pushes that need a preview.
-Targets: `storage`, `files`, `files-grid`, `largest`, `goals`, `settings`,
-`index`, or `all` when the change spans the app.
+Targets: `storage`, `files`, `files-grid`, `largest`, `goals`, `groups`,
+`settings`, `index`, or `all` when the change spans the app.
 
 Open the PR's **Checks** or **Agent UI screenshots** in Actions and download
 `agent-ui-evidence` for that exact update. Verify the revision, target, and
 layouts in `provenance.json`. Open the PNGs, compare with the baseline from
-before the edit, then refine and capture again as needed.
+before the edit, then refine and capture again as needed. If the sandbox can't
+download artifacts, the "Print previews to the log" step also writes each
+capture as a half-size base64 JPEG between `AGENT_UI_IMAGE_BEGIN <name>` and
+`AGENT_UI_IMAGE_END` in the job log.
 
 Manual dispatch still accepts a branch, screen, and profile. If the agent
 can't render locally or push to this repository, report the limitation rather
