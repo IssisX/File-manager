@@ -974,6 +974,10 @@ class RecoveryActivityUiTest {
             }
             assertTrue("Cross-folder W2 shown: $planTexts", planTexts.contains("tax_w2_2026.txt"))
             assertTrue("Cross-folder receipt shown: $planTexts", planTexts.contains("tax_receipt_2026.txt"))
+            val proposedIdx = planTexts.indexOfFirst { it.startsWith("Proposed actions (") }
+            val refinementIdx = planTexts.indexOf("Optional Claude refinement")
+            assertTrue("Actual proposed actions must appear before optional paid refinement: $planTexts",
+                proposedIdx >= 0 && refinementIdx > proposedIdx)
             assertTrue("Target folder shown: $planTexts", planTexts.any { it.contains("Documents/Taxes 2026") })
             assertTrue("Evidence shown: $planTexts", planTexts.any { it.startsWith("Why:") })
             assertTrue("Uncertainty shown: $planTexts", planTexts.any { it.startsWith("Note:") })
