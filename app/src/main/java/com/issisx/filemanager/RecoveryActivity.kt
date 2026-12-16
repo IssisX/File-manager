@@ -1506,7 +1506,6 @@ class RecoveryActivity : Activity() {
         val tile: LinearLayout,
         val typeLabel: TextView,
         val checkbox: CheckBox,
-        val iconBadge: LinearLayout,
         val iconView: ImageView,
         val nameLabel: TextView,
         val sizeLabel: TextView,
@@ -1754,21 +1753,14 @@ class RecoveryActivity : Activity() {
             gravity = Gravity.START
             setPadding(dp(9), 0, dp(5), dp(5))
         }
-        // Single compact 48dp top header row combining semantic icon + file-type pill + 48dp checkbox
+        // Keep type cues light without reducing the checkbox's 48dp touch target.
         val top = UiKit.horizontal(this).apply { gravity = Gravity.CENTER_VERTICAL }
         val iconView = ImageView(this)
-        val iconBadge = LinearLayout(this).apply {
-            gravity = Gravity.CENTER
-            background = UiKit.round(this@RecoveryActivity, UiKit.RAISED, 10)
-            addView(iconView, LinearLayout.LayoutParams(dp(19), dp(19)))
-        }
-        top.addView(iconBadge, LinearLayout.LayoutParams(dp(23), dp(23)).apply { marginEnd = dp(5) })
-        val typeLabel = UiKit.label(this, "", 10.5f, UiKit.MUTED, bold = true).apply {
+        top.addView(iconView, LinearLayout.LayoutParams(dp(14), dp(14)).apply { marginEnd = dp(5) })
+        val typeLabel = UiKit.label(this, "", 10.5f, UiKit.MUTED).apply {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             setLineSpacing(0f, 1f)
-            setPadding(dp(4), dp(1), dp(4), dp(1))
-            background = UiKit.round(this@RecoveryActivity, UiKit.RAISED, 99)
         }
         top.addView(typeLabel, LinearLayout.LayoutParams(-2, -2))
         top.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
@@ -1811,7 +1803,7 @@ class RecoveryActivity : Activity() {
             visibility = View.GONE
         }
         tile.addView(matchLabel, LinearLayout.LayoutParams(-1, LinearLayout.LayoutParams.WRAP_CONTENT))
-        val holder = GridTileHolder(tile, typeLabel, checkbox, iconBadge, iconView, nameLabel, sizeLabel, subLabel, matchLabel)
+        val holder = GridTileHolder(tile, typeLabel, checkbox, iconView, nameLabel, sizeLabel, subLabel, matchLabel)
         tile.tag = holder
         return holder
     }
@@ -1829,16 +1821,13 @@ class RecoveryActivity : Activity() {
         if (folderEntry) {
             holder.typeLabel.text = "FOLDER"
             holder.typeLabel.setTextColor(UiKit.FOLDER_TINT)
-            holder.typeLabel.background = UiKit.round(this, UiKit.FOLDER_BG, 3)
-            holder.iconBadge.background = UiKit.round(this, UiKit.FOLDER_BG, 10)
             holder.iconView.setImageResource(R.drawable.ic_folder_outline)
             holder.iconView.imageTintList = ColorStateList.valueOf(UiKit.FOLDER_TINT)
         } else {
             val vis = UiKit.fileVisual(path)
             holder.typeLabel.text = vis.tag
             holder.typeLabel.setTextColor(vis.tint)
-            holder.typeLabel.background = UiKit.round(this, vis.badgeBg, 3)
-                holder.iconView.setImageResource(vis.iconRes)
+            holder.iconView.setImageResource(vis.iconRes)
             holder.iconView.imageTintList = ColorStateList.valueOf(vis.tint)
         }
 
