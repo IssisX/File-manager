@@ -3621,7 +3621,7 @@ class RecoveryActivity : Activity() {
                 },
                 onModelChanged = { model ->
                     keys.saveModel(model)
-                    setStatus("Claude model set to ${model.displayName}")
+                    setStatus("Paid Claude tier saved")
                 },
                 onBuildLocalPlan = { goalText, scope ->
                     draftGoalText = goalText

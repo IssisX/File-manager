@@ -17,9 +17,6 @@ object Haiku {
 
     enum class ClaudeModel(
         val id: String,
-        val displayName: String,
-        val shortName: String,
-        val tierLabel: String,
         val inputUsdPerMTok: Double,
         val outputUsdPerMTok: Double,
         val relativeCostLabel: String,
@@ -27,9 +24,6 @@ object Haiku {
     ) {
         HAIKU(
             id = "claude-haiku-5-5",
-            displayName = "Claude Haiku 5.5",
-            shortName = "Haiku",
-            tierLabel = "Paid API · Lowest rate",
             inputUsdPerMTok = 0.10,
             outputUsdPerMTok = 0.50,
             relativeCostLabel = "1×",
@@ -37,9 +31,6 @@ object Haiku {
         ),
         SONNET(
             id = "claude-sonnet-5-5",
-            displayName = "Claude Sonnet 5.5",
-            shortName = "Sonnet",
-            tierLabel = "Paid API · Balanced",
             inputUsdPerMTok = 2.00,
             outputUsdPerMTok = 10.00,
             relativeCostLabel = "20×",
@@ -47,9 +38,6 @@ object Haiku {
         ),
         OPUS(
             id = "claude-opus-5-5",
-            displayName = "Claude Opus 5.5",
-            shortName = "Opus",
-            tierLabel = "Paid API · Deep reasoning",
             inputUsdPerMTok = 4.00,
             outputUsdPerMTok = 20.00,
             relativeCostLabel = "40×",
@@ -75,7 +63,7 @@ object Haiku {
         }
 
         fun summaryLine(): String =
-            "${model.displayName} (${model.relativeCostLabel}) · est. ${formattedUsd()} (~$estimatedInputTokens in / ~$estimatedOutputTokens out tokens)"
+            "Claude (${model.relativeCostLabel}) · est. ${formattedUsd()} (~$estimatedInputTokens in / ~$estimatedOutputTokens out tokens)"
     }
 
     interface Transport {
@@ -230,7 +218,7 @@ object Haiku {
         require(key.isNotBlank()) { "Enter an Anthropic API key" }
         val start = System.nanoTime()
         val (status, body) = transport.post(ENDPOINT, key, plan.payload)
-        require(status == 200) { formatHttpError(status, body, plan.model) }
+        require(status == 200) { formatHttpError(status, body) }
         return parse(plan, body).copy(elapsedMs = (System.nanoTime() - start) / 1_000_000)
     }
 
@@ -469,7 +457,7 @@ Rules:
         require(key.isNotBlank()) { "Add your Anthropic API key in Settings" }
         val start = System.nanoTime()
         val (status, body) = transport.post(ENDPOINT, key, request.payload)
-        require(status == 200) { formatHttpError(status, body, request.model) }
+        require(status == 200) { formatHttpError(status, body) }
         return parseGoalPlan(request, body).copy(elapsedMs = (System.nanoTime() - start) / 1_000_000)
     }
 
@@ -513,7 +501,7 @@ Rules:
     }
 
     private fun formatUsage(model: ClaudeModel, inTok: Int, outTok: Int): String {
-        val base = "${model.displayName} · in ${if (inTok >= 0) inTok else "?"} · out ${if (outTok >= 0) outTok else "?"} tokens"
+        val base = "Claude (${model.relativeCostLabel}) · in ${if (inTok >= 0) inTok else "?"} · out ${if (outTok >= 0) outTok else "?"} tokens"
         return if (inTok >= 0 && outTok >= 0) {
             val usd = actualUsd(model, inTok, outTok)
             val costStr = if (usd < 0.0001) "<$0.0001" else String.format(Locale.US, "~$%.4f", usd)
@@ -523,7 +511,7 @@ Rules:
         }
     }
 
-    private fun formatHttpError(status: Int, body: String, model: ClaudeModel): String {
+    private fun formatHttpError(status: Int, body: String): String {
         val apiMsg = try {
             JSONObject(body).optJSONObject("error")?.optString("message").orEmpty().trim()
         } catch (_: Exception) {
@@ -531,11 +519,11 @@ Rules:
         }
         return when (status) {
             401 -> "Anthropic API key was rejected. Check your key in Settings."
-            403 -> "Your Anthropic account does not have access to ${model.displayName}. Try Haiku or check billing."
-            404 -> "${model.displayName} (${model.id}) was not found for this API key. Switch models in Settings."
-            429 -> "Anthropic rate limit or quota reached. Wait a moment or switch to Haiku."
+            403 -> "Your Anthropic account does not have access to this Claude rate. Try the lowest rate or check billing."
+            404 -> "This Claude rate was not found for this API key. Switch the paid tier in Settings."
+            429 -> "Anthropic rate limit or quota reached. Wait a moment or switch to the lowest Claude rate."
             else -> if (apiMsg.isNotEmpty()) "Claude API error ($status): ${apiMsg.take(160)}"
-            else "Claude API HTTP $status; check key, model access, or billing"
+            else "Claude API HTTP $status; check your key or billing."
         }
     }
 }
