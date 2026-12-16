@@ -21,7 +21,11 @@ object Haiku {
         val inputUsdPerMTok: Double,
         val outputUsdPerMTok: Double,
         val relativeCostLabel: String,
-        val costGuidance: String
+        val costGuidance: String,
+        /** Prompts longer than this many input tokens are billed at the long-prompt rates (0 = no long tier). */
+        val longPromptTokens: Int = 0,
+        val longInputUsdPerMTok: Double = inputUsdPerMTok,
+        val longOutputUsdPerMTok: Double = outputUsdPerMTok
     ) {
         HAIKU(
             id = "claude-haiku-5-5",
@@ -29,7 +33,11 @@ object Haiku {
             inputUsdPerMTok = 0.10,
             outputUsdPerMTok = 0.50,
             relativeCostLabel = "1×",
-            costGuidance = "Paid Anthropic API (billed per token, not $0). Lowest Claude rate. $0.10/M in · $0.50/M out."
+            costGuidance = "Paid Anthropic API (billed per token, not $0). Lowest Claude rate. $0.10/M in · $0.50/M out " +
+                "for prompts up to 100,000 tokens; $0.50/M in · $2.50/M out above that.",
+            longPromptTokens = 100_000,
+            longInputUsdPerMTok = 0.50,
+            longOutputUsdPerMTok = 2.50
         ),
         SONNET(
             id = "claude-sonnet-5-5",
@@ -58,6 +66,14 @@ object Haiku {
         )
 
         fun pickerLabel(): String = "$shortName · ${inputPriceLabel()}"
+
+        /** Dollar cost of one request, using the long-prompt rates when the prompt is over the threshold. */
+        fun usdFor(inputTokens: Int, outputTokens: Int): Double {
+            val long = longPromptTokens > 0 && inputTokens > longPromptTokens
+            val inRate = if (long) longInputUsdPerMTok else inputUsdPerMTok
+            val outRate = if (long) longOutputUsdPerMTok else outputUsdPerMTok
+            return (inputTokens / 1_000_000.0) * inRate + (outputTokens / 1_000_000.0) * outRate
+        }
 
         companion object {
             fun fromId(raw: String?): ClaudeModel =
@@ -120,15 +136,12 @@ object Haiku {
     ): CostEstimate {
         val inTokens = (payloadChars / 4).coerceAtLeast(150)
         val outTokens = estimatedOutputTokens.coerceAtLeast(200)
-        val usd = (inTokens / 1_000_000.0) * model.inputUsdPerMTok +
-            (outTokens / 1_000_000.0) * model.outputUsdPerMTok
-        return CostEstimate(model, inTokens, outTokens, usd)
+        return CostEstimate(model, inTokens, outTokens, model.usdFor(inTokens, outTokens))
     }
 
     fun actualUsd(model: ClaudeModel, inputTokens: Int, outputTokens: Int): Double {
         if (inputTokens < 0 || outputTokens < 0) return 0.0
-        return (inputTokens / 1_000_000.0) * model.inputUsdPerMTok +
-            (outputTokens / 1_000_000.0) * model.outputUsdPerMTok
+        return model.usdFor(inputTokens, outputTokens)
     }
 
     // -------------------------------------------------------------------------
