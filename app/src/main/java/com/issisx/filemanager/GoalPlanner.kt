@@ -40,7 +40,10 @@ object GoalPlanner {
         "please", "help", "find", "show", "make", "sort", "group", "organize", "organise",
         "clean", "cleanup", "free", "recover", "space", "move", "put", "all", "old", "big",
         "large", "related", "across", "everything", "stuff", "things", "keep", "safe", "safely",
-        "want", "need", "my", "me", "up", "out", "off", "to", "in", "on", "of", "by", "at", "as"
+        "want", "need", "my", "me", "up", "out", "off", "to", "in", "on", "of", "by", "at", "as",
+        // Quantity and age fillers ("my many old ... folders") are never part of a project's name.
+        "many", "some", "several", "every", "each", "these", "those", "various", "lots", "lot",
+        "bunch", "previous", "former", "ones", "any", "who", "what"
     )
 
     enum class GoalMode {
@@ -207,8 +210,13 @@ object GoalPlanner {
             else subjectTokens(subjectText).filter { it.length >= 2 && it !in STOP_WORDS && it !in generic && it != "or" && !it.all(Char::isDigit) }.toSet()
         // Unquoted project names have the same scope as quoted ones. Do not infer a global
         // cleanup request simply because the user omitted punctuation.
+        val namedCue = exclusiveScope || allTokens.any { it == "project" || it == "projects" } ||
+            Regex("""\bONLY\b""").containsMatchIn(subjectText)
+        // A capitalized multi-word name ("Financial Watchdog") is the project, not the words around it.
+        val properNames = if (quotedSubjects.isEmpty() && namedCue) properNameRuns(subjectText) else emptyList()
         val namedSubjects = if (quotedSubjects.isNotEmpty()) quotedSubjects
-            else if (keywords.isNotEmpty() && (exclusiveScope || allTokens.any { it == "project" || it == "projects" }))
+            else if (properNames.isNotEmpty()) properNames
+            else if (keywords.isNotEmpty() && namedCue)
                 listOf(keywords.joinToString(" "))
             else emptyList()
         // Explicit category lists are alternatives, unlike the words of a project name.
@@ -238,6 +246,23 @@ object GoalPlanner {
             exclusions = exclusions
         )
     }
+
+    private val CAPITALIZED_RUN = Regex("""(?<![\p{L}\p{N}])[A-Z][a-z0-9][\p{L}\p{N}]*(?:[ _-]+[A-Z][a-z0-9][\p{L}\p{N}]*)+""")
+
+    /** Runs of two or more Capitalized words, e.g. "Financial Watchdog"; shouting words like ONLY never join a run. */
+    internal fun properNameRuns(text: String): List<String> =
+        CAPITALIZED_RUN.findAll(text).mapNotNull { match ->
+            val words = match.value.trim().split(Regex("""[ _-]+""")).toMutableList()
+            while (words.isNotEmpty() && words.first().lowercase(Locale.ROOT).let { it in STOP_WORDS || it in NAME_EDGE_WORDS }) words.removeAt(0)
+            while (words.isNotEmpty() && words.last().lowercase(Locale.ROOT).let { it in STOP_WORDS || it in NAME_EDGE_WORDS }) words.removeAt(words.lastIndex)
+            words.joinToString(" ").takeIf { it.isNotBlank() }
+        }.filterNot { it.equals("Google Drive", ignoreCase = true) || it.equals("My Drive", ignoreCase = true) || it.equals("Drive", ignoreCase = true) }
+            .distinct().toList()
+
+    /** Verbs and container words that start or end a capitalized run without being part of the name. */
+    private val NAME_EDGE_WORDS = setOf("gather", "collect", "consolidate", "review", "search", "locate", "delete", "remove",
+        "discard", "trash", "get", "archive", "offload", "upload", "backup", "back", "project", "projects", "only", "just",
+        "list", "open", "copy", "send", "save")
 
     private val WORD_TOKEN_REGEX = Regex("""[\p{L}\p{N}]+""")
     private val CAMEL_SPLIT_REGEX = Regex("""([a-z0-9])([A-Z])""")

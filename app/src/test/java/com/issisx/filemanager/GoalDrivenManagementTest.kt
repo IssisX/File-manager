@@ -1467,4 +1467,17 @@ class GoalDrivenManagementTest {
             context.deleteDatabase("index.db")
         }
     }
+
+    @Test
+    fun capitalizedProjectNameIsTheSubjectNotTheWordsAroundIt() {
+        // Cory's real goal found nothing: "many" and friends were glued into the project name.
+        val intent = GoalPlanner.parseIntent("Find ONLY my many old Financial Watchdog project folders and get rid of them")
+        assertEquals(listOf("Financial Watchdog"), intent.namedSubjects)
+        fun item(path: String) = Recovery.Item(java.io.File("/tmp/$path"), path, 10, 1)
+        assertTrue(GoalPlanner.permitsScope(intent, item("Documents/Financial Watchdog v2/report.pdf")))
+        assertTrue(GoalPlanner.permitsScope(intent, item("Projects/FinancialWatchdog/notes.txt")))
+        assertTrue(GoalPlanner.permitsScope(intent, item("Code/financial_watchdog_old/main.kt")))
+        assertFalse(GoalPlanner.permitsScope(intent, item("Documents/Taxes/2024.pdf")))
+        assertEquals(listOf("Falcon"), GoalPlanner.parseIntent("Gather Falcon Project files into Work").namedSubjects)
+    }
 }
