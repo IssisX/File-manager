@@ -21,7 +21,7 @@ import java.util.UUID
 
 /**
  * End-to-end regression tests for goal-driven file management:
- * - Selectable Claude Haiku (default), Sonnet, and Opus models with cost transparency
+ * - Saved Claude tier (cheapest by default) persists, and the confirm-before-send line shows Claude and the cost
  * - Local-first cross-directory discovery & duplicate detection at $0
  * - Reusable file intelligence persistence & automatic invalidation on file mutation
  * - Multi-batch Claude analysis & cross-batch consolidation + strict safety validation
@@ -97,21 +97,38 @@ class GoalDrivenManagementTest {
         keys.clear()
         assertEquals(Haiku.ClaudeModel.OPUS, ApiKeyStore(context).selectedModel())
 
-        val haikuEst = Haiku.estimateCost(Haiku.ClaudeModel.HAIKU, 12_000, 1_000)
-        val sonnetEst = Haiku.estimateCost(Haiku.ClaudeModel.SONNET, 12_000, 1_000)
-        val opusEst = Haiku.estimateCost(Haiku.ClaudeModel.OPUS, 12_000, 1_000)
-        assertTrue("Haiku should be much cheaper than Sonnet", haikuEst.estimatedUsd < sonnetEst.estimatedUsd)
-        assertTrue("Sonnet should be cheaper than Opus", sonnetEst.estimatedUsd < opusEst.estimatedUsd)
-        assertTrue(haikuEst.summaryLine().contains("Claude Haiku 5.5"))
-        assertTrue(sonnetEst.summaryLine().contains("~20× Haiku"))
-        assertTrue(opusEst.summaryLine().contains("~40× Haiku"))
+        val lowest = Haiku.estimateCost(Haiku.ClaudeModel.HAIKU, 12_000, 1_000)
+        val middle = Haiku.estimateCost(Haiku.ClaudeModel.SONNET, 12_000, 1_000)
+        val highest = Haiku.estimateCost(Haiku.ClaudeModel.OPUS, 12_000, 1_000)
+        assertTrue("The default tier must cost less than the middle tier", lowest.estimatedUsd < middle.estimatedUsd)
+        assertTrue("The middle tier must cost less than the highest tier", middle.estimatedUsd < highest.estimatedUsd)
+        assertPaidCostLine(lowest, "1×")
+        assertPaidCostLine(middle, "20×")
+        assertPaidCostLine(highest, "40×")
 
+        val persisted = ApiKeyStore(context).selectedModel()
         val req = Haiku.prepareGoalPlan(
             goal = "Organize taxes",
             candidates = listOf(Haiku.Candidate("Download/w2.txt", "W2 form", 100L, 1000L)),
-            model = Haiku.ClaudeModel.SONNET
+            model = persisted
         )
-        assertEquals("claude-sonnet-5-5", JSONObject(req.payload).getString("model"))
+        assertEquals(persisted.id, JSONObject(req.payload).getString("model"))
+        assertEquals(Haiku.ClaudeModel.OPUS.id, JSONObject(req.payload).getString("model"))
+    }
+
+    /** Cost text shown in the confirm dialog before a paid Claude request is sent. */
+    private fun assertPaidCostLine(estimate: Haiku.CostEstimate, multiplier: String) {
+        val line = estimate.summaryLine()
+        assertTrue("Paid confirmation must say Claude: $line", line.contains("Claude"))
+        assertTrue("Paid confirmation must show $multiplier before send: $line", line.contains("($multiplier)"))
+        assertTrue(
+            "Paid confirmation must show ${estimate.formattedUsd()} before send: $line",
+            line.contains(estimate.formattedUsd())
+        )
+        assertTrue("Paid confirmation must show a real charge: $line", estimate.estimatedUsd > 0.0)
+        for (name in listOf("Haiku", "Sonnet", "Opus")) {
+            assertFalse("Paid confirmation must not name a model ($name): $line", line.contains(name, ignoreCase = true))
+        }
     }
 
     @Test

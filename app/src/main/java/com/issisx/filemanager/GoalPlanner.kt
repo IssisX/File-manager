@@ -971,7 +971,7 @@ object GoalPlanner {
             batchCount = batchCount,
             batchesCompleted = 0,
             coverageSummary = coverageSummary,
-            aiSummary = if (intent.duplicateOnly) "Exact duplicates only ($0); unrelated files are not proposed for changes." else "Local-first plan ($0). Edit any action or optionally refine with ${selectedModel.displayName}.",
+            aiSummary = if (intent.duplicateOnly) "Exact duplicates only ($0); unrelated files are not proposed for changes." else "Local-first plan ($0). Edit any action or optionally refine with Claude.",
             aiUsageSummary = "Local processing only ($0)",
             actions = actions
         )
