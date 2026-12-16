@@ -146,7 +146,188 @@ class Device:
         print(str(output.with_suffix(".png")), flush=True)
 
 
+SCALE_FILES = 245_000
+
+
+def build_scale_fixture(folder):
+    """Real media files plus a phone-sized tree of names, built on the CI runner."""
+    folder = Path(folder)
+    media = folder / "media"
+    media.mkdir()
+    real = []  # (device path, local file)
+    for i in range(24):
+        p = media / f"IMG_2025{i:04d}.jpg"
+        subprocess.check_call(["convert", "-size", "1600x1200", f"plasma:fractal",
+                               "-seed", str(i), "-quality", "85", str(p)])
+        real.append((f"DCIM/Camera/IMG_2025{i:04d}.jpg", p))
+    for i in range(4):
+        p = media / f"clip{i}.mp4"
+        subprocess.check_call(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i",
+                               f"testsrc=duration=6:size=1280x720:rate=30", "-pix_fmt", "yuv420p", str(p)])
+        real.append((f"DCIM/Camera/VID_2025111{i}_1200.mp4", p))
+    for i in range(12):
+        p = media / f"doc{i}.pdf"
+        p.write_bytes(simple_pdf(f"Invoice {1000 + i} tax summary for project Falcon, quarter {i % 4 + 1}"))
+        real.append((f"Documents/Finance/Invoice_{1000 + i}.pdf", p))
+    for i in range(6):
+        p = media / f"notes{i}.txt"
+        p.write_text(f"Meeting notes {i}: budget review, tax filing, Falcon launch plan.\n" * 40)
+        real.append((f"Documents/Notes/notes_{i}.txt", p))
+    import zipfile
+    p = media / "photos.zip"
+    with zipfile.ZipFile(p, "w") as z:
+        for dev, local in real[:6]:
+            z.write(local, Path(dev).name)
+    real.append(("Download/Photos_backup.zip", p))
+
+    script = ["set -e"]
+    for dev, _ in real:
+        script.append("mkdir -p " + shlex.quote("/sdcard/" + str(Path(dev).parent)))
+    # Large files are sparse so the emulator disk stays small; their sizes are real to the app.
+    for dev, size in [("Download/MU3D-Package.zip", 1_640_000_000),
+                      ("Download/MU3D-Package/Videos.zip", 1_640_000_000),
+                      ("DCIM/Screen recordings/Screen_Recording_20230612_113500.mp4", 1_340_000_000),
+                      ("Movies/Trip_2024.mp4", 1_070_000_000)]:
+        script.append("mkdir -p " + shlex.quote("/sdcard/" + str(Path(dev).parent)))
+        script.append(f"truncate -s {size} " + shlex.quote("/sdcard/" + dev))
+    # The bulk: deep project trees, chat media, caches, screenshots.
+    trees = [
+        ("Download/MU3D-Package/MU3D-Package/Assets", 0.40, "asset_{}.meta"),
+        ("Documents/Code/app/node_modules", 0.25, "module_{}.js"),
+        ("Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Images", 0.12, "IMG-2025-WA{:05d}.jpg"),
+        ("Pictures/Screenshots", 0.06, "Screenshot_2025_{:05d}.png"),
+        ("Music/Library", 0.05, "track_{:05d}.mp3"),
+        ("Documents/Archive", 0.12, "record_{:05d}.txt"),
+    ]
+    made = 0
+    for base, share, pattern in trees:
+        count = int(SCALE_FILES * share)
+        per_dir = 400
+        for d in range((count + per_dir - 1) // per_dir):
+            sub = f"/sdcard/{base}/part_{d // 40:03d}/group_{d:04d}"
+            names = [pattern.format(d * per_dir + k) for k in range(min(per_dir, count - d * per_dir))]
+            script.append(f"mkdir -p {shlex.quote(sub)} && cd {shlex.quote(sub)} && touch "
+                          + " ".join(shlex.quote(n) for n in names))
+            made += len(names)
+    (folder / "seed.sh").write_text("\n".join(script) + "\n")
+    return real, made + len(real) + 4
+
+
+def simple_pdf(text):
+    stream = f"BT /F1 18 Tf 72 720 Td ({text}) Tj ET".encode()
+    objs = [b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R "
+            b"/Resources << /Font << /F1 5 0 R >> >> >>",
+            b"<< /Length " + str(len(stream)).encode() + b" >>\nstream\n" + stream + b"\nendstream",
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for n, body in enumerate(objs, 1):
+        offsets.append(len(out))
+        out += f"{n} 0 obj\n".encode() + body + b"\nendobj\n"
+    xref = len(out)
+    out += f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode()
+    for o in offsets:
+        out += f"{o:010d} 00000 n \n".encode()
+    out += f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+    return bytes(out)
+
+
+def scale(device, out):
+    """Phone-scale run: about 245k files plus real photos, videos and PDFs. Reports what it observes."""
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    report = {"props": {k: device.shell("getprop", k).decode().strip() for k in
+                        ("ro.build.version.sdk", "dalvik.vm.heapgrowthlimit", "dalvik.vm.heapsize")}}
+    t0 = time.monotonic()
+    with tempfile.TemporaryDirectory() as folder:
+        real, total = build_scale_fixture(folder)
+        for dev, local in real:
+            staged = "/data/local/tmp/fm-" + local.name
+            device.adb("push", str(local), staged)
+            device.shell("mkdir", "-p", "/sdcard/" + str(Path(dev).parent))
+            device.shell("cp", staged, "/sdcard/" + dev)
+            device.shell("rm", staged)
+        device.adb("push", str(Path(folder) / "seed.sh"), "/data/local/tmp/fm-seed.sh")
+        device.shell("sh", "/data/local/tmp/fm-seed.sh", timeout=1800)
+    report["seed_seconds"] = round(time.monotonic() - t0)
+    report["files_seeded"] = total
+    report["device_file_count"] = device.adb(
+        "shell", "find /sdcard/ -type f | wc -l", timeout=600).decode().strip()
+    device.adb("install", "-r", str(APK), timeout=120)
+    device.profile("cover")
+    device.adb("logcat", "-c")
+    steps = report["steps"] = []
+
+    def step(name, label, seconds, before=None):
+        start = time.monotonic()
+        if before:
+            before()
+        try:
+            device.wait(label, seconds=seconds)
+            ok = True
+        except RuntimeError:
+            ok = False
+        steps.append({"step": name, "waited_for": label, "ok": ok,
+                      "seconds": round(time.monotonic() - start, 1)})
+        device.capture(out / ("scale-" + name))
+        print("SCALE_STEP", json.dumps(steps[-1]), flush=True)
+        return ok
+
+    def texts():
+        try:
+            root = ET.fromstring(device.dump())
+            return [n.get("text") for n in root.iter("node") if n.get("text")]
+        except Exception as e:
+            return [repr(e)]
+
+    try:
+        device.launch()
+        step("home", "Internal storage", 60)
+        time.sleep(20)
+        device.capture(out / "scale-home-20s")
+        report["home_20s_text"] = texts()[:40]
+        step("files-root", "DCIM", 90, before=lambda: device.tap("Files"))
+        report["files_text"] = texts()[:40]
+        step("files-download", "MU3D-Package.zip", 60, before=lambda: device.tap("Download", scroll=True))
+        device.tap("Storage")
+        step("largest", "Upload listed", 90, before=lambda: device.tap("Largest files", scroll=True))
+        report["largest_text"] = texts()[:60]
+        device.tap("Storage")
+        device.tap("Goal planner", scroll=True)
+        device.wait("File management goal")
+        device.tap("Organize docs")
+        device.tap("Build local plan ($0)", scroll=True)
+        samples = report["goal_status"] = []
+        start = time.monotonic()
+        done = False
+        while time.monotonic() - start < 240:
+            t = texts()
+            samples.append({"s": round(time.monotonic() - start), "text": [x for x in t if len(x) > 12][:6]})
+            if "Coverage" in t or "‹ All plans" in t:
+                done = True
+                break
+            time.sleep(15)
+        report["goal_done"] = done
+        report["goal_seconds"] = round(time.monotonic() - start)
+        device.capture(out / "scale-goal")
+        mem = device.shell("dumpsys", "meminfo", PKG, timeout=60).decode(errors="replace")
+        report["meminfo"] = [l for l in mem.splitlines() if "TOTAL" in l or "Java Heap" in l][:4]
+        device.tap("Files")
+        step("files-after-goal", "DCIM", 60)
+    finally:
+        log = device.adb("logcat", "-d", timeout=120).decode(errors="replace")
+        report["crash_lines"] = [l for l in log.splitlines()
+                                 if any(k in l for k in ("OutOfMemory", "FATAL", "ANR in", "Exception"))][:60]
+        (out / "logcat.txt").write_text(log[-400_000:])
+        (out / "scale-report.json").write_text(json.dumps(report, indent=2))
+        print("SCALE_REPORT_BEGIN\n" + json.dumps(report, indent=1) + "\nSCALE_REPORT_END", flush=True)
+
+
 def suite(device, out, profile, screen="all"):
+    if screen == "scale":
+        return scale(device, out)
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     device.adb("install", "-r", str(APK), timeout=120)
@@ -279,7 +460,7 @@ def main():
     screens = commands.add_parser("suite", help="capture standard screens on fixture data")
     screens.add_argument("--output", type=Path, default=Path("ui-evidence"))
     screens.add_argument("--profile", choices=["both", *PROFILES], default="both")
-    screens.add_argument("--screen", choices=["all", *SCREENS], default="all")
+    screens.add_argument("--screen", choices=["all", "scale", *SCREENS], default="all")
     args = parser.parse_args()
     device = Device(args.serial)
     if args.command == "prepare":

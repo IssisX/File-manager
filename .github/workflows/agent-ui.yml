@@ -10,7 +10,7 @@ on:
       screen:
         description: Screen to capture
         type: choice
-        options: [all, storage, files, files-grid, largest, goals, groups, settings, index]
+        options: [all, scale, storage, files, files-grid, largest, goals, groups, settings, index]
         default: all
   push:
     branches-ignore: [main]
@@ -23,7 +23,8 @@ jobs:
       group: agent-ui-${{ github.ref }}
       cancel-in-progress: true
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # The scale run seeds about 245k files, which takes longer than a screen capture.
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
         with:
@@ -47,7 +48,7 @@ jobs:
             fi
           fi
           case "$screen" in
-            all|storage|files|files-grid|largest|goals|groups|settings|index)
+            all|scale|storage|files|files-grid|largest|goals|groups|settings|index)
               printf 'screen=%s\n' "$screen" >> "$GITHUB_OUTPUT" ;;
             *) echo 'Unknown preview screen; see README.' >&2; exit 1 ;;
           esac
@@ -73,6 +74,7 @@ jobs:
           target: google_apis
           arch: x86_64
           disable-animations: true
+          disk-size: 8G
           script: python3 tools/agent_ui.py suite --profile "$CAPTURE_PROFILE" --screen "$CAPTURE_SCREEN"
       - name: Print previews to the log
         if: always()
