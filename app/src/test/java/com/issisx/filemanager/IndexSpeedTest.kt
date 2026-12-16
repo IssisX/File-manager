@@ -139,5 +139,13 @@ class IndexSpeedTest {
         assertEquals(120, index.sharedIndexedCount(root))
         val second = index.scanSharedBatch(snapshot, Int.MAX_VALUE, prepareModel = false) { }
         assertTrue("Unchanged files must be reused, not read again: " + second.report, second.report.startsWith("Processed 0 · reused 120"))
+
+        // Goals and search read saved text through the same catalog list: it must be found...
+        assertTrue(index.cachedExcerpts(root, items).containsKey("Documents/Media/m_5.txt"))
+        assertTrue(index.sharedContentSearch(snapshot, "Falcon", includeSemantic = false, limit = 500).first.any { it.path.endsWith("m_5.txt") })
+        // ...and rejected once the file really changes.
+        File(root, "Documents/Media/m_5.txt").appendText(" edited")
+        assertTrue(!index.cachedExcerpts(root, items).containsKey("Documents/Media/m_5.txt"))
+        assertTrue(index.sharedContentSearch(snapshot, "Falcon", includeSemantic = false, limit = 500).first.none { it.path.endsWith("m_5.txt") })
     }
 }

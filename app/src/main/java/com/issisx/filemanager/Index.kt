@@ -285,6 +285,9 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
         val rootKey = "shared:" + storageRoot.canonicalFile.absolutePath
         val expected = items.associateBy { it.path }
         val result = HashMap<String, String>()
+        // The catalog's size and time can be Android's rounded media-index values, so the saved
+        // row is checked against the file itself: unchanged files count, edited ones do not.
+        val live = HashMap<String, Boolean>()
         val db = readableDatabase
         expected.keys.chunked(200).forEach { batch ->
             checkActive()
@@ -298,7 +301,8 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
                     checkActive()
                     val path = c.getString(0) ?: continue
                     val item = expected[path] ?: continue
-                    if (c.getLong(1) != item.bytes || c.getLong(2) != item.modified) continue
+                    val size = c.getLong(1); val modified = c.getLong(2)
+                    if (!live.getOrPut(path) { Recovery.unchanged(Recovery.Item(item.file, path, size, modified)) }) continue
                     val body = c.getString(3).orEmpty().trim()
                     if (body.isEmpty()) continue
                     val current = result[path]
@@ -766,7 +770,8 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
         ) { id, size, modified ->
             scope.includes(id) && checked.getOrPut(id) {
                 val item = current[id]
-                item != null && item.bytes == size && item.modified == modified && Recovery.unchanged(item)
+                // Membership and scope come from the catalog; freshness from the file itself.
+                item != null && Recovery.unchanged(Recovery.Item(item.file, id, size, modified))
             }
         }
         sharedPermission()
