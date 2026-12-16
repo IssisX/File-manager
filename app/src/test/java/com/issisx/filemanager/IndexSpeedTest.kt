@@ -54,6 +54,9 @@ class IndexSpeedTest {
         assertEquals(Index.Companion.ReadKind.PHOTO, Index.readKind("DCIM/Camera/IMG_1.jpg", 4_000_000))
         // Never opened: videos, music, apps, empty files, tiny icons, hidden caches and thumbnails.
         assertEquals(Index.Companion.ReadKind.NONE, Index.readKind("Movies/trip.mp4", 1_000_000_000))
+        // Text types without a listed extension still count when the phone knows them as text.
+        org.robolectric.Shadows.shadowOf(android.webkit.MimeTypeMap.getSingleton()).addExtensionMimeTypeMapping("htm", "text/html")
+        assertEquals(Index.Companion.ReadKind.TEXT, Index.readKind("Download/saved_page.htm", 5_000))
         assertEquals(Index.Companion.ReadKind.NONE, Index.readKind("Music/a.mp3", 4_000_000))
         assertEquals(Index.Companion.ReadKind.NONE, Index.readKind("Download/app.apk", 40_000_000))
         assertEquals(Index.Companion.ReadKind.NONE, Index.readKind("Documents/empty.txt", 0))

@@ -629,7 +629,7 @@ object DriveFlowUi {
             }
             val defaultInRecents = recents.firstOrNull { it.name == DriveOffload.OFFLOAD_ROOT_FOLDER && it.id.isNotEmpty() }
             if (defaultInRecents == null) {
-                addChip(DriveOffload.OFFLOAD_ROOT_FOLDER, selectedDestName == DriveOffload.OFFLOAD_ROOT_FOLDER) {
+                addChip(DriveOffload.OFFLOAD_ROOT_FOLDER, destinationChosen && selectedDestName == DriveOffload.OFFLOAD_ROOT_FOLDER) {
                     if (loading || creatingFolder || pickingFolder) return@addChip
                     creatingFolder = true
                     loading = true
@@ -770,17 +770,23 @@ object DriveFlowUi {
                 {
                     pickingFolder = false
                     if (activity.isFinishing || activity.isDestroyed) return@picker
+                    // Never fall back to an earlier choice: nothing came back, so nothing is chosen.
+                    destinationChosen = false
                     pickNotice = PICKER_NOTHING_CHOSEN
+                    renderQuickChips()
                     renderFolderList()
                     updateDestinationSummary()
                 },
                 { message, technicalDetail ->
                     pickingFolder = false
                     if (activity.isFinishing || activity.isDestroyed) return@picker
+                    destinationChosen = false
                     pickNotice = null
                     loadError = message
                     loadErrorDetail = technicalDetail
+                    renderQuickChips()
                     renderFolderList()
+                    updateDestinationSummary()
                 }
             )
         }

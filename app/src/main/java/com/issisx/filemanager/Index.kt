@@ -80,8 +80,15 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
                         path.startsWith("Download/") || path.startsWith("Documents/") -> ReadKind.SCREEN_IMAGE
                     else -> ReadKind.PHOTO
                 }
+                // Any other type the phone knows as text (.htm, .vcf, .ics, …) is still worth reading.
+                ext.isNotEmpty() && isTextMime(ext) -> ReadKind.TEXT
                 else -> ReadKind.NONE
             }
+        }
+
+        private val textMimeByExt = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+        private fun isTextMime(ext: String): Boolean = textMimeByExt.getOrPut(ext) {
+            android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)?.startsWith("text/") == true
         }
 
         /** Files worth reading, cheapest and most useful first, newest first within each kind. */
@@ -507,6 +514,7 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
             val changed=!f.isFile || f.length()!=entry.size || f.lastModified()!=entry.modified
             return ReadResult(entry,state,"",parts,changed,System.nanoTime()-begin)
         }
+        var saved=false
         try {
             var next=0; var inFlight=0
             while(next<todo.size || inFlight>0) {
@@ -562,10 +570,13 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
                         (now-started)/1_000_000+" readMs="+extractNs/1_000_000+" embedMs="+embeddingNs/1_000_000+" workers=$workers")
                 }
             }
+            // Normal end: the last batch must really be saved, or the pass is not a success.
+            flush()
+            saved=true
         } finally {
             pool.shutdownNow()
-            // Keep everything already read, even when the user stops the work.
-            try { flush() } catch(_:Exception) {}
+            // Stopped or failed part-way: keep everything already read, best effort.
+            if(!saved) try { flush() } catch(_:Exception) {}
             try { pool.awaitTermination(2,TimeUnit.SECONDS) } catch(_:InterruptedException) { Thread.currentThread().interrupt() }
             recognizers.forEach { try { it.close() } catch(_:Exception) {} }
         }

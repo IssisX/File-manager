@@ -1040,7 +1040,7 @@ class RecoveryActivityUiTest {
 
             val pickerAttempt = AtomicInteger(0)
             activity.driveFolderPickerOverrideForTest = { onPicked, onCancel, _ ->
-                if (pickerAttempt.incrementAndGet() == 1) {
+                if (pickerAttempt.incrementAndGet() % 2 == 1) {
                     onCancel()
                 } else {
                     transport.grantPickerAccess(existingFolderId)
@@ -1109,6 +1109,22 @@ class RecoveryActivityUiTest {
             assertTrue("Selected destination must show Taxes Preexisting: $afterPickTexts", afterPickTexts.any { it.contains("Destination: Taxes Preexisting") })
             assertEquals("Upload to Taxes Preexisting", browserDlg.getButton(AlertDialog.BUTTON_POSITIVE).text.toString())
             assertEquals("Choose existing folder saved in recents", existingFolderId, DriveDestinationStore.lastDestination(activity, "acct-1")?.id)
+
+            // A chosen folder, then a picker that returns nothing: the earlier folder must not stay armed.
+            chooseBtn.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            measureAndLayout(dlgRoot, 700, 1400)
+            assertFalse("Empty pick after a choice must turn Upload off", browserDlg.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled)
+            assertTrue(visibleTexts(dlgRoot).contains("Destination: not chosen yet"))
+            chooseBtn.performClick()
+            val repickDeadline = System.currentTimeMillis() + 5_000L
+            while (System.currentTimeMillis() < repickDeadline) {
+                Shadows.shadowOf(activity.mainLooper).idle()
+                measureAndLayout(dlgRoot, 700, 1400)
+                if (browserDlg.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled) break
+                Thread.sleep(25)
+            }
+            assertEquals("Upload to Taxes Preexisting", browserDlg.getButton(AlertDialog.BUTTON_POSITIVE).text.toString())
 
             // Confirm Upload now -> verify DriveTransferService intent carries exact destination and runs upload cleanly.
             browserDlg.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
