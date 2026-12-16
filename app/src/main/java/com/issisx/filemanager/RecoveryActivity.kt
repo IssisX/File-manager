@@ -1788,11 +1788,11 @@ class RecoveryActivity : Activity() {
             ellipsize = TextUtils.TruncateAt.MIDDLE
         }
         info.addView(subLabel, LinearLayout.LayoutParams(-1, -2))
-        footer.addView(info, LinearLayout.LayoutParams(0, -2, 1f))
+        row.addView(info, LinearLayout.LayoutParams(0, -2, 1f))
         val checkbox = CheckBox(this).apply {
             buttonTintList = ColorStateList.valueOf(UiKit.ACCENT)
         }
-        footer.addView(checkbox, LinearLayout.LayoutParams(dp(48), dp(48)))
+        row.addView(checkbox, LinearLayout.LayoutParams(dp(48), dp(48)))
         tile.addView(row, LinearLayout.LayoutParams(-1, -2))
 
         val matchLabel = UiKit.label(this, "", 11f, UiKit.ACCENT, bold = true).apply {
