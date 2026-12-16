@@ -88,6 +88,20 @@ class Device:
         x1, y1, x2, y2 = self.wait(label, scroll=scroll)
         self.shell("input", "tap", (x1 + x2) // 2, (y1 + y2) // 2)
 
+    def wait_checked(self, *labels, seconds=30):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            try:
+                root = ET.fromstring(self.dump())
+                checked = {n.get("content-desc") for n in root.iter("node")
+                           if n.get("checked") == "true" and self.bounds(n)}
+                if set(labels) <= checked:
+                    return
+            except (ET.ParseError, subprocess.SubprocessError):
+                pass
+            time.sleep(0.4)
+        raise RuntimeError("Expected selected controls: " + ", ".join(labels))
+
     def launch(self):
         self.shell("appops", "set", "--uid", PKG, "MANAGE_EXTERNAL_STORAGE", "allow")
         self.shell("am", "start", "-W", "-n", ACTIVITY)
@@ -166,8 +180,25 @@ def suite(device, out, profile, screen="all"):
                 device.tap("AgentUiFixture", scroll=True)
                 device.wait("Archives")
                 capture("files")
+                device.tap("Select folder Archives")
+                device.tap("Select folder Reports")
+                device.wait_checked("Select folder Archives", "Select folder Reports")
+                if "files" in selected:
+                    device.capture(out / (size + "-files-selected"))
                 if "files-grid" in selected:
                     device.tap("Grid")
+                    device.wait("List")
+                    device.wait_checked("Select folder Archives", "Select folder Reports")
+                    device.capture(out / (size + "-grid-selected"))
+                if "files" in selected:
+                    device.tap("Selected item actions")
+                    device.tap("Delete from device…")
+                    device.wait("Delete folders", seconds=60)
+                    device.capture(out / (size + "-folder-delete-review"))
+                    # Observe the real review without approving deletion.
+                    device.tap("Cancel")
+                device.tap("Clear selection")
+                if "files-grid" in selected:
                     device.wait("List")
                     capture("files-grid")
                     device.tap("List")
@@ -182,6 +213,13 @@ def suite(device, out, profile, screen="all"):
                 device.tap("Goal planner", scroll=True)
                 device.wait("File management goal")
                 capture("goals")
+                device.tap("Organize docs")
+                device.tap("Build local plan ($0)", scroll=True)
+                device.wait("‹ All plans", seconds=120)
+                device.wait("Coverage", seconds=45)
+                device.wait("Q4_2026_Tax_Invoice_Summary.pdf", seconds=30)
+                device.capture(out / (size + "-goal-result"))
+                device.tap("‹ All plans")
             if "settings" in selected or "index" in selected:
                 device.tap("Settings")
                 device.wait("Open search index")

@@ -11,7 +11,6 @@ import android.view.Gravity
 import android.view.View
 import android.widget.CheckBox
 import android.widget.EditText
-import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
@@ -84,23 +83,18 @@ object GoalPlanUi {
         busy: Boolean,
         callbacks: Callbacks
     ) {
-        val composer = UiKit.card(activity).apply {
-            setPadding(UiKit.dp(activity, 14), UiKit.dp(activity, 12), UiKit.dp(activity, 14), UiKit.dp(activity, 12))
+        val wide = UiKit.isWideScreen(activity)
+        val composer = UiKit.card(activity)
+        val workspace = if (wide) UiKit.horizontal(activity).apply {
+            gravity = Gravity.TOP
+            addView(composer, LinearLayout.LayoutParams(0, -2, 1.15f))
+        } else UiKit.vertical(activity).apply {
+            addView(composer, LinearLayout.LayoutParams(-1, -2))
         }
-        container.addView(composer, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 10) })
-
-        composer.addView(
-            UiKit.label(
-                activity,
-                "Describe what to organize or recover. Run locally ($0) or refine with paid Claude AI.",
-                12.5f,
-                UiKit.MUTED
-            ),
-            LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 8) }
-        )
+        container.addView(workspace, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 8) })
 
         val goalInput = EditText(activity).apply {
-            hint = "Example: Gather tax receipts across folders into Documents/Taxes 2026"
+            hint = "Describe your goal, e.g. gather tax receipts into Documents/Taxes"
             setText(draftGoal)
             setHintTextColor(UiKit.MUTED)
             setTextColor(UiKit.INK)
@@ -110,7 +104,7 @@ object GoalPlanUi {
             minHeight = UiKit.dp(activity, 54)
             gravity = Gravity.TOP or Gravity.START
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
-            background = UiKit.round(activity, UiKit.RAISED, 10, UiKit.LINE)
+            background = UiKit.round(activity, UiKit.RAISED, 5, UiKit.LINE)
             setPadding(UiKit.dp(activity, 12), UiKit.dp(activity, 8), UiKit.dp(activity, 12), UiKit.dp(activity, 8))
             contentDescription = "File management goal"
             addTextChangedListener(object : TextWatcher {
@@ -123,30 +117,28 @@ object GoalPlanUi {
         }
         composer.addView(goalInput, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 4) })
 
-        // Quick preset chips
-        val presetScroll = HorizontalScrollView(activity).apply {
-            isHorizontalScrollBarEnabled = false
-            clipToPadding = false
-        }
-        val presetRow = UiKit.horizontal(activity)
-        QUICK_GOALS.forEachIndexed { idx, preset ->
-            val shortLabel = when (idx) {
-                0 -> "Organize documents"
-                1 -> "Recover space safely"
-                2 -> "Archive large media"
-                else -> "Find duplicates"
-            }
-            presetRow.addView(
-                UiKit.chip(activity, shortLabel, selected = false) {
+        // Keep every preset discoverable without horizontal scrolling on the cover display.
+        val presetLabels = listOf("Organize docs", "Recover space", "Archive media", "Find duplicates")
+        QUICK_GOALS.indices.chunked(2).forEach { indices ->
+            val presetRow = UiKit.horizontal(activity)
+            indices.forEachIndexed { position, idx ->
+                val preset = QUICK_GOALS[idx]
+                val chip = UiKit.chip(activity, presetLabels[idx], selected = false) {
                     goalInput.setText(preset)
                     goalInput.setSelection(preset.length)
                     callbacks.onDraftGoalChanged(preset)
-                },
-                LinearLayout.LayoutParams(-2, -2).apply { if (idx > 0) marginStart = UiKit.dp(activity, 6) }
-            )
+                }.apply {
+                    setPadding(UiKit.dp(activity, 6), 0, UiKit.dp(activity, 6), 0)
+                }
+                presetRow.addView(
+                    chip,
+                    LinearLayout.LayoutParams(0, UiKit.dp(activity, 48), 1f).apply {
+                        if (position > 0) marginStart = UiKit.dp(activity, 6)
+                    }
+                )
+            }
+            composer.addView(presetRow, LinearLayout.LayoutParams(-1, -2))
         }
-        presetScroll.addView(presetRow)
-        composer.addView(presetScroll, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 4) })
 
         // Scope picker row
         val scopeRow = UiKit.horizontal(activity).apply { gravity = Gravity.CENTER_VERTICAL }
@@ -172,13 +164,11 @@ object GoalPlanUi {
             },
             LinearLayout.LayoutParams(-2, UiKit.dp(activity, 48))
         )
-        composer.addView(scopeRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 8) })
+        composer.addView(scopeRow, LinearLayout.LayoutParams(-1, -2))
+        composer.addView(UiKit.divider(activity), LinearLayout.LayoutParams(-1, UiKit.dp(activity, 1)))
 
         // 1. Strictly on-device ($0, zero AI tokens) section — completely separate from paid Claude models
-        val localBox = UiKit.vertical(activity).apply {
-            background = UiKit.round(activity, UiKit.RAISED, 10, UiKit.LINE)
-            setPadding(UiKit.dp(activity, 12), UiKit.dp(activity, 8), UiKit.dp(activity, 12), UiKit.dp(activity, 10))
-        }
+        val localBox = UiKit.vertical(activity).apply { setPadding(0, UiKit.dp(activity, 7), 0, 0) }
         val localHead = UiKit.horizontal(activity).apply { gravity = Gravity.CENTER_VERTICAL }
         localHead.addView(
             UiKit.label(activity, "On-device discovery (No AI)", 13f, UiKit.INK, bold = true),
@@ -189,7 +179,7 @@ object GoalPlanUi {
         localBox.addView(
             UiKit.label(
                 activity,
-                "Matches filenames, SHA-256 duplicates, and indexed text locally. Sends nothing to Anthropic.",
+                "Uses filenames, exact duplicates and indexed text. Stays on-device.",
                 11.5f,
                 UiKit.MUTED
             ).apply { setPadding(0, UiKit.dp(activity, 3), 0, UiKit.dp(activity, 8)) }
@@ -203,15 +193,12 @@ object GoalPlanUi {
                 }
                 callbacks.onBuildLocalPlan(text, scopeFolder)
             },
-            LinearLayout.LayoutParams(-1, UiKit.dp(activity, 48))
+            LinearLayout.LayoutParams(-2, UiKit.dp(activity, 48))
         )
-        composer.addView(localBox, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 8) })
+        composer.addView(localBox, LinearLayout.LayoutParams(-1, -2))
 
         // 2. Clearly separated Paid Claude AI section (Haiku, Sonnet, Opus are all paid per-token API models)
-        val paidBox = UiKit.vertical(activity).apply {
-            background = UiKit.round(activity, UiKit.BG, 10, UiKit.LINE)
-            setPadding(UiKit.dp(activity, 12), UiKit.dp(activity, 8), UiKit.dp(activity, 12), UiKit.dp(activity, 10))
-        }
+        val paidBox = UiKit.card(activity)
         val paidHead = UiKit.horizontal(activity).apply { gravity = Gravity.CENTER_VERTICAL }
         paidHead.addView(
             UiKit.label(activity, "Optional Claude AI refinement", 13f, UiKit.INK, bold = true),
@@ -231,7 +218,7 @@ object GoalPlanUi {
             parent = paidBox,
             selectedModel = selectedModel,
             disabled = busy,
-            subtitle = "Haiku, Sonnet, and Opus use your Anthropic API key and bill per token (you approve estimated cost before sending).",
+            subtitle = "Uses your API key. Review the token cost estimate before sending.",
             onSelect = { chosen ->
                 activePaidModel = chosen
                 paidButton.text = paidCtaLabel(chosen)
@@ -263,9 +250,13 @@ object GoalPlanUi {
         }
         paidBox.addView(
             paidButton,
-            LinearLayout.LayoutParams(-1, UiKit.dp(activity, 48)).apply { topMargin = UiKit.dp(activity, 8) }
+            LinearLayout.LayoutParams(-2, UiKit.dp(activity, 48))
         )
-        composer.addView(paidBox)
+        workspace.addView(
+            paidBox,
+            if (wide) LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = UiKit.dp(activity, 8) }
+            else LinearLayout.LayoutParams(-1, -2).apply { topMargin = UiKit.dp(activity, 6) }
+        )
 
         if (intelCount > 0) {
             composer.addView(
@@ -376,10 +367,15 @@ object GoalPlanUi {
                 setPadding(0, UiKit.dp(activity, 2), 0, UiKit.dp(activity, 6))
             }
         )
-        if (plan.aiSummary.isNotBlank()) {
+        val planSummary = if (plan.usedAi || GoalPlanner.parseIntent(plan.goalText).duplicateOnly) {
+            plan.aiSummary
+        } else {
+            "Local plan · $0"
+        }
+        if (planSummary.isNotBlank()) {
             summaryCard.addView(
-                UiKit.label(activity, plan.aiSummary, 13f, UiKit.INK).apply {
-                    setPadding(0, 0, 0, UiKit.dp(activity, 10))
+                UiKit.label(activity, planSummary, 13f, UiKit.INK).apply {
+                    setPadding(0, 0, 0, UiKit.dp(activity, 6))
                 }
             )
         }
@@ -433,7 +429,7 @@ object GoalPlanUi {
         )
         metricsRow.addView(savingsBox, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
         metricsRow.addView(covBox, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply { marginStart = UiKit.dp(activity, 8) })
-        summaryCard.addView(metricsRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 8) })
+        summaryCard.addView(metricsRow, LinearLayout.LayoutParams(-1, -2))
 
         val detailsText = buildString {
             append(plan.coverageSummary).append("\n")
@@ -442,52 +438,6 @@ object GoalPlanUi {
             append("Batches completed: ").append(plan.batchesCompleted).append(" of ").append(plan.batchCount).append("\n")
             append("Cost / usage: ").append(plan.aiUsageSummary)
         }
-        summaryCard.addView(
-            UiKit.expandableDetails(
-                activity,
-                detailsText,
-                labelClosed = "Coverage & cost details ▾",
-                labelOpen = "Coverage & cost details ▴",
-                copyLabel = "Goal plan coverage"
-            )
-        )
-
-        if (!GoalPlanner.parseIntent(plan.goalText).duplicateOnly) {
-            // Optional Claude refinement card
-            val aiCard = UiKit.card(activity)
-            container.addView(aiCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 10) })
-            aiCard.addView(UiKit.label(activity, "Optional Claude refinement", 14.5f, UiKit.INK, bold = true))
-            aiCard.addView(
-                UiKit.label(
-                    activity,
-                    "Local analysis already ran at $0. You can refine or analyze another batch with Claude — you approve the exact request and cost before anything is sent.",
-                    12f,
-                    UiKit.MUTED
-                ).apply { setPadding(0, UiKit.dp(activity, 3), 0, UiKit.dp(activity, 10)) }
-            )
-            var currentModel = selectedModel
-            fun labelFor(m: Haiku.ClaudeModel): String = when {
-                !apiKeyConfigured -> "Add API key in Settings"
-                plan.batchesCompleted == 0 -> "Refine with ${m.shortName} (Batch 1)"
-                else -> "Analyze next batch with ${m.shortName} (${plan.batchesCompleted + 1}/${maxOf(plan.batchCount, plan.batchesCompleted + 1)})"
-            }
-            lateinit var batchBtn: android.widget.Button
-            addModelSelector(activity, aiCard, selectedModel, busy) { chosen ->
-                currentModel = chosen
-                batchBtn.text = labelFor(chosen)
-                callbacks.onModelChanged(chosen)
-            }
-
-            batchBtn = UiKit.button(activity, labelFor(currentModel), primary = false, enabled = !busy) {
-                if (!apiKeyConfigured) callbacks.onOpenSettings()
-                else callbacks.onRefineWithClaude(plan.id, currentModel)
-            }
-            aiCard.addView(
-                batchBtn,
-                LinearLayout.LayoutParams(-1, UiKit.dp(activity, 48)).apply { topMargin = UiKit.dp(activity, 10) }
-            )
-        }
-
         // Proposed actions (editable)
         val doneSummary = if (plan.doneCount > 0) " · ${plan.doneCount} completed" else ""
         container.addView(
@@ -599,6 +549,52 @@ object GoalPlanUi {
             },
             LinearLayout.LayoutParams(-1, UiKit.dp(activity, 48))
         )
+
+        container.addView(
+            UiKit.expandableDetails(
+                activity,
+                detailsText,
+                labelClosed = "Coverage & cost details ▾",
+                labelOpen = "Coverage & cost details ▴",
+                copyLabel = "Goal plan coverage"
+            )
+        )
+
+        if (!GoalPlanner.parseIntent(plan.goalText).duplicateOnly) {
+            // Optional Claude refinement card
+            val aiCard = UiKit.card(activity)
+            container.addView(aiCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 10) })
+            aiCard.addView(UiKit.label(activity, "Optional Claude refinement", 14.5f, UiKit.INK, bold = true))
+            aiCard.addView(
+                UiKit.label(
+                    activity,
+                    "Local analysis already ran at $0. You can refine or analyze another batch with Claude — you approve the exact request and cost before anything is sent.",
+                    12f,
+                    UiKit.MUTED
+                ).apply { setPadding(0, UiKit.dp(activity, 3), 0, UiKit.dp(activity, 10)) }
+            )
+            var currentModel = selectedModel
+            fun labelFor(m: Haiku.ClaudeModel): String = when {
+                !apiKeyConfigured -> "Add API key in Settings"
+                plan.batchesCompleted == 0 -> "Refine with ${m.shortName} (Batch 1)"
+                else -> "Analyze next batch with ${m.shortName} (${plan.batchesCompleted + 1}/${maxOf(plan.batchCount, plan.batchesCompleted + 1)})"
+            }
+            lateinit var batchBtn: android.widget.Button
+            addModelSelector(activity, aiCard, selectedModel, busy) { chosen ->
+                currentModel = chosen
+                batchBtn.text = labelFor(chosen)
+                callbacks.onModelChanged(chosen)
+            }
+
+            batchBtn = UiKit.button(activity, labelFor(currentModel), primary = false, enabled = !busy) {
+                if (!apiKeyConfigured) callbacks.onOpenSettings()
+                else callbacks.onRefineWithClaude(plan.id, currentModel)
+            }
+            aiCard.addView(
+                batchBtn,
+                LinearLayout.LayoutParams(-1, UiKit.dp(activity, 48)).apply { topMargin = UiKit.dp(activity, 10) }
+            )
+        }
     }
 
     private fun renderActionRow(

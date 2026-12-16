@@ -248,13 +248,36 @@ class FileCatalog(context:Context,private val databaseName:String="file_catalog.
         return Results(hits,count)
     }
     data class FolderTotal(val path:String,val count:Long,val bytes:Long)
-    fun folderTotals(folder:String):List<FolderTotal> {
+    fun folderTotals(folder:String, includeCompletedZero: Boolean = false):List<FolderTotal> {
         active()
         val prefix=if(folder.isEmpty())"" else folder+"/"
         val where=if(folder.isEmpty())"" else " WHERE path>=? AND path<?"
         val args=if(folder.isEmpty())arrayOf("1") else arrayOf((prefix.length+1).toString(),prefix,folder+"0")
-        return readableDatabase.rawQuery("SELECT substr(tail,1,instr(tail,'/')-1),count(*),sum(bytes) FROM (SELECT substr(path,?) AS tail,bytes FROM files"+where+") WHERE instr(tail,'/')>0 GROUP BY 1 ORDER BY 3 DESC",args).use{cursor->
-            buildList{while(cursor.moveToNext())add(FolderTotal(prefix+cursor.getString(0),cursor.getLong(1),cursor.getLong(2)))}
+        val totals = """
+            SELECT ? || substr(tail, 1, instr(tail, '/') - 1) AS path,
+                   count(*) AS count, sum(bytes) AS bytes
+            FROM (SELECT substr(path, ?) AS tail, bytes FROM files$where)
+            WHERE instr(tail, '/') > 0 GROUP BY 1
+        """.trimIndent()
+        val sql = if (includeCompletedZero) """
+            WITH totals AS ($totals)
+            SELECT path, count, bytes FROM totals
+            UNION ALL
+            SELECT d.path, 0, 0 FROM dirs d
+            WHERE d.parent = ? AND d.path != '' AND d.pending = 0 AND d.skipped = 0
+              AND d.path NOT IN (SELECT path FROM totals)
+              AND NOT EXISTS (
+                  SELECT 1 FROM dirs child
+                  WHERE child.path >= d.path || '/' AND child.path < d.path || '0'
+                    AND (child.pending != 0 OR child.skipped != 0)
+              )
+            ORDER BY 3 DESC
+        """.trimIndent() else "$totals ORDER BY 3 DESC"
+        val parameters = arrayOf(prefix, *args)
+        return readableDatabase.rawQuery(sql, if (includeCompletedZero) parameters + folder else parameters).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) add(FolderTotal(cursor.getString(0), cursor.getLong(1), cursor.getLong(2)))
+            }
         }
     }
     /** Record successful user operations and invalidate in-flight observations of affected parents. */

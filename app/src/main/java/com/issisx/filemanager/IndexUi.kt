@@ -3,7 +3,6 @@ package com.issisx.filemanager
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
-import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.view.Gravity
@@ -41,20 +40,23 @@ object IndexUi {
         activeProgress: String = "",
         onPauseIndexing: () -> Unit = {}
     ) {
-        val hero = UiKit.card(activity).apply {
-            background = GradientDrawable(
-                GradientDrawable.Orientation.TL_BR,
-                intArrayOf(UiKit.RAISED, UiKit.SURFACE)
-            ).apply {
-                cornerRadius = UiKit.dp(activity, 14).toFloat()
-                setStroke(UiKit.dp(activity, 1), UiKit.LINE)
-            }
+        val deviceColumn: LinearLayout
+        val healthColumn: LinearLayout
+        if (UiKit.isWideScreen(activity)) {
+            val columns = UiKit.horizontal(activity).apply { gravity = Gravity.TOP }
+            deviceColumn = UiKit.vertical(activity)
+            healthColumn = UiKit.vertical(activity)
+            columns.addView(deviceColumn, LinearLayout.LayoutParams(0, -2, 1.15f).apply {
+                marginEnd = UiKit.dp(activity, 8)
+            })
+            columns.addView(healthColumn, LinearLayout.LayoutParams(0, -2, 1f))
+            parent.addView(columns, LinearLayout.LayoutParams(-1, -2))
+        } else {
+            deviceColumn = parent
+            healthColumn = parent
         }
+        val hero = UiKit.card(activity)
         val head = UiKit.horizontal(activity).apply { gravity = Gravity.CENTER_VERTICAL }
-        head.addView(
-            UiKit.iconBadge(activity, R.drawable.ic_ai_outline, UiKit.ACCENT, 36),
-            LinearLayout.LayoutParams(UiKit.dp(activity, 36), UiKit.dp(activity, 36)).apply { marginEnd = UiKit.dp(activity, 10) }
-        )
         val headText = UiKit.vertical(activity)
         headText.addView(UiKit.label(activity, "Device content index", 15.5f, UiKit.INK, bold = true))
         val modeLabel = when {
@@ -62,8 +64,9 @@ object IndexUi {
             paused -> "Indexing paused — stays stopped until you tap Resume"
             overview == null && overviewError != null -> "Could not read search index"
             overview == null -> "Checking on-device search…"
-            overview.neuralReady -> "Smart meaning + text search ready"
-            else -> "Text & image OCR search ready"
+            overview.indexedFiles == 0 -> "No searchable files indexed yet"
+            overview.neuralReady -> "Smart meaning + text search available"
+            else -> "Text & image OCR search available"
         }
         headText.addView(
             UiKit.label(
@@ -116,7 +119,7 @@ object IndexUi {
         hero.addView(
             UiKit.label(
                 activity,
-                "One on-device index powers top-bar search and Goal planner across PDFs, Office docs, text, code, and images. Already-indexed files are skipped automatically.",
+                "Search and Goal planner share this on-device index for documents, text, code and images.",
                 12.5f,
                 UiKit.MUTED
             ).apply { setPadding(0, UiKit.dp(activity, 4), 0, UiKit.dp(activity, 10)) }
@@ -129,7 +132,7 @@ object IndexUi {
             val label = if (paused) "Resume indexing" else "Index device files"
             UiKit.button(activity, label, primary = true, enabled = true, action = onIndexDeviceFiles)
         }
-        hero.addView(primaryButton, LinearLayout.LayoutParams(-1, UiKit.dp(activity, 48)))
+        hero.addView(primaryButton, LinearLayout.LayoutParams(-2, UiKit.dp(activity, 48)))
 
         if (overview != null) {
             val tech = buildString {
@@ -149,7 +152,7 @@ object IndexUi {
                 LinearLayout.LayoutParams(-1, -2).apply { topMargin = UiKit.dp(activity, 6) }
             )
         }
-        parent.addView(hero, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 10) })
+        deviceColumn.addView(hero, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 10) })
 
         if (latestReport.isNotBlank()) {
             val repCard = UiKit.card(activity)
@@ -170,7 +173,7 @@ object IndexUi {
                     LinearLayout.LayoutParams(-1, -2).apply { topMargin = UiKit.dp(activity, 6) }
                 )
             }
-            parent.addView(repCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 10) })
+            deviceColumn.addView(repCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 10) })
         }
 
         // Issues & refresh card
@@ -183,8 +186,9 @@ object IndexUi {
                 when {
                     overview == null && overviewError != null -> "Index status unavailable."
                     overview == null -> "Checking indexed files…"
-                    issueCount == 0 -> "All supported files extracted cleanly."
-                    else -> "${UiKit.plural(issueCount, "file")} had partial text or could not be read."
+                    overview.totalEntries == 0 -> "No files processed yet."
+                    issueCount == 0 -> "No extraction issues recorded for processed files."
+                    else -> "Showing ${UiKit.plural(issueCount, "recorded issue")}. Some files could not be fully read."
                 },
                 12.5f,
                 UiKit.MUTED
@@ -194,7 +198,7 @@ object IndexUi {
         covBtns.addView(
             UiKit.button(
                 activity,
-                if (showIssues) "Hide issues" else "View issues ($issueCount)",
+                if (showIssues) "Hide issues" else if (issueCount >= 80) "View issues (80+)" else "View issues ($issueCount)",
                 primary = false,
                 enabled = overview != null,
                 action = onToggleIssues
@@ -213,7 +217,7 @@ object IndexUi {
         )
         covCard.addView(covBtns)
         if (showIssues && overview != null) {
-            val issueText = if (overview.issues.isEmpty()) "No incomplete or unreadable files."
+            val issueText = if (overview.issues.isEmpty()) "No extraction issues recorded."
             else overview.issues.joinToString("\n") {
                 it.path + " · " + it.state + (if (it.detail.isNotBlank()) " (${it.detail})" else "")
             }
@@ -224,7 +228,7 @@ object IndexUi {
                 }
             )
         }
-        parent.addView(covCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 10) })
+        healthColumn.addView(covCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 10) })
 
         // Separate external SD / USB SAF folder indexing — clearly states why it is separate from internal storage
         val extCard = UiKit.card(activity)
@@ -232,7 +236,7 @@ object IndexUi {
         extCard.addView(
             UiKit.label(
                 activity,
-                if (safTreeUri == null) "Internal storage is indexed above. Use this only for removable SD cards, USB drives, or external document providers that require Android's folder picker."
+                if (safTreeUri == null) "Choose a folder on an SD card, USB drive, or another Android storage provider."
                 else "Attached: ${StorageToolkit.safFolderLabel(safTreeUri)} · ${safTreeUri.lastPathSegment.orEmpty()}",
                 12f,
                 UiKit.MUTED
@@ -292,7 +296,7 @@ object IndexUi {
                 }
             }
         }
-        parent.addView(extCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 10) })
+        healthColumn.addView(extCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 10) })
     }
 
     fun showExternalSearchDialog(
