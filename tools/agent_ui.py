@@ -15,7 +15,7 @@ PKG = "com.issisx.filemanager"
 ACTIVITY = PKG + "/.RecoveryActivity"
 APK = Path("app/build/outputs/apk/debug/app-debug.apk")
 PROFILES = {"cover": "1080x2400", "inner": "2100x2340"}
-SCREENS = ("storage", "files", "files-grid", "largest", "goals", "settings", "index")
+SCREENS = ("storage", "files", "files-grid", "largest", "goals", "groups", "settings", "index")
 
 
 def run(*args, timeout=60):
@@ -220,6 +220,16 @@ def suite(device, out, profile, screen="all"):
                 device.wait("Q4_2026_Tax_Invoice_Summary.pdf", seconds=30)
                 device.capture(out / (size + "-goal-result"))
                 device.tap("‹ All plans")
+            if "groups" in selected:
+                device.tap("Storage")
+                device.tap("Claude groups", scroll=True)
+                device.wait("Organize with Claude")
+                capture("groups")
+                # Without an API key, Claude explains itself; nothing is sent.
+                device.tap("Organize with Claude")
+                device.wait("Claude is optional")
+                device.capture(out / (size + "-claude-optional"))
+                device.tap("Not now")
             if "settings" in selected or "index" in selected:
                 device.tap("Settings")
                 device.wait("Open search index")

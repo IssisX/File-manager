@@ -397,7 +397,7 @@ class RecoveryActivity : Activity() {
         statusStrip.addView(statusSpinner, LinearLayout.LayoutParams(dp(16), dp(16)).apply { marginEnd = dp(8) })
         statusIcon = UiKit.icon(this, R.drawable.ic_ai_outline, UiKit.ACCENT).apply {
             visibility = View.GONE
-            contentDescription = "AI"
+            contentDescription = "Claude is working"
         }
         statusStrip.addView(statusIcon, LinearLayout.LayoutParams(dp(16), dp(16)).apply { marginEnd = dp(6) })
         status = UiKit.label(this, "", 12.5f, UiKit.MUTED).apply {
@@ -870,6 +870,13 @@ class RecoveryActivity : Activity() {
     }
 
     private fun switch(name: String) {
+        // An idle one-off message belongs to the page it came from. Pause and finish notices stay:
+        // they describe the whole app and the pause one carries Resume.
+        if (name != page && !anyLaneBusy() && !searching && !contentSearching && !analyzing &&
+            !statusMessage.startsWith(WorkStatus.PAUSED) && !statusMessage.startsWith(WorkStatus.FINISHED)) {
+            statusMessage = ""
+            statusUsesAi = false
+        }
         page = name
         limit = 80
         openedGroup = null
@@ -1047,12 +1054,20 @@ class RecoveryActivity : Activity() {
         status.setTextColor(if (hasStoppable) UiKit.INK else UiKit.MUTED)
         status.setTypeface(null, if (hasStoppable) Typeface.BOLD else Typeface.NORMAL)
         val percent = work.percent
-        statusProgress.visibility = if (hasStoppable && percent != null) View.VISIBLE else View.GONE
         if (percent != null) statusProgress.progress = percent
         statusSpinner.visibility = if (hasStoppable) View.VISIBLE else View.GONE
         val showAi = (activeState?.ai == true) || (activeState == null && statusUsesAi) || (page == "Groups" && openedGroup?.ai == true)
         statusIcon.visibility = if (showAi && line.isNotBlank()) View.VISIBLE else View.GONE
-        val stripVis = if (line.isNotBlank() || hasStoppable) View.VISIBLE else View.GONE
+        // The Search inside files page shows indexing progress and its own Pause in its header;
+        // repeating both in the strip above it read as two separate jobs.
+        val indexOnly = !driveRunning && !searching && !contentSearching && !analyzing &&
+            (activeLane == TaskLane.INDEX || (activeState == null && automaticIndexJob != null))
+        val indexPageShowsIt = page == "Index" && indexOnly
+        if (indexPageShowsIt && ::content.isInitialized) {
+            content.findViewWithTag<TextView>(IndexUi.PROGRESS_TAG)?.text = work.headline
+        }
+        val stripVis = if (!indexPageShowsIt && (line.isNotBlank() || hasStoppable)) View.VISIBLE else View.GONE
+        statusProgress.visibility = if (!indexPageShowsIt && hasStoppable && percent != null) View.VISIBLE else View.GONE
         statusStrip.visibility = stripVis
         statusDivider.visibility = stripVis
     }
@@ -1139,7 +1154,7 @@ class RecoveryActivity : Activity() {
         title.text = openedGroup?.name ?: when (page) {
             "Files" -> "Files"
             "Search" -> "Search"
-            "Groups" -> "AI groups"
+            "Groups" -> "Claude groups"
             "Largest" -> "Largest files"
             "Copies" -> "Duplicate files"
             "Cleanup" -> "Cleanup"
@@ -1343,20 +1358,10 @@ class RecoveryActivity : Activity() {
         leftCol.addView(recovery, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
         recoveryRow(
             recovery,
-            R.drawable.ic_ai_outline,
-            "Goal planner",
-            "Organize or recover by goal",
-            if (savedGoalPlans.isEmpty()) "" else "${savedGoalPlans.size} saved"
-        ) {
-            reloadGoalPlans()
-            switch("Goals")
-        }
-        recoveryRow(
-            recovery,
             R.drawable.ic_file_outline,
             "Largest files",
             "Review the biggest files",
-            if (largestItems.isEmpty()) "" else "${bytes(largestItems.sumOf { it.bytes })} · ${largestItems.size}"
+            if (largestItems.isEmpty()) "" else bytes(largestItems.sumOf { it.bytes })
         ) { switch("Largest") }
         recoveryRow(
             recovery,
@@ -1372,25 +1377,42 @@ class RecoveryActivity : Activity() {
             R.drawable.ic_cleanup_outline,
             "Cleanup suggestions",
             "Review cleanup candidates",
-            if (cleanupGroups.isEmpty()) "" else bytes(cleanupGroups.sumOf { g -> g.members.sumOf { it.bytes } })
-        ) { analyzeCleanup() }
-        recoveryRow(
-            recovery,
-            R.drawable.ic_ai_outline,
-            "More tools",
-            "AI grouping and search inside files",
-            "",
+            if (cleanupGroups.isEmpty()) "" else bytes(cleanupGroups.sumOf { g -> g.members.sumOf { it.bytes } }),
             last = true
-        ) {
-            val d = UiKit.dialogBuilder(this)
-                .setTitle("More tools")
-                .setItems(arrayOf("AI file groups", "Search inside files")) { _, i ->
-                    switch(if (i == 0) "Groups" else "Index")
-                }
-                .create()
-            d.show()
-            UiKit.styleDialog(this, d)
+        ) { analyzeCleanup() }
+
+        // Free on-device tools first; the one paid tool says so before it is opened.
+        section("Organize and search", target = leftCol)
+        val tools = UiKit.vertical(this).apply {
+            background = UiKit.round(this@RecoveryActivity, UiKit.SURFACE, 6, UiKit.LINE)
+            setPadding(dp(6), 0, dp(6), 0)
         }
+        leftCol.addView(tools, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+        recoveryRow(
+            tools,
+            R.drawable.ic_folder_outline,
+            "Goal planner",
+            "Free · plans moves and cleanups on this phone",
+            if (savedGoalPlans.isEmpty()) "" else "${savedGoalPlans.size} saved"
+        ) {
+            reloadGoalPlans()
+            switch("Goals")
+        }
+        recoveryRow(
+            tools,
+            R.drawable.ic_file_outline,
+            "Search inside files",
+            "Free · finds words inside documents and images",
+            searchToolValue()
+        ) { switch("Index") }
+        recoveryRow(
+            tools,
+            R.drawable.ic_ai_outline,
+            "Claude groups",
+            "Paid · you approve each cost",
+            if (keys.configured()) keys.selectedModel().shortName else "Not set up",
+            last = true
+        ) { switch("Groups") }
 
         val folderDesc = when {
             s != null -> "${UiKit.plural(s.count, "file")} · ${bytes(s.bytes)} total"
@@ -1434,6 +1456,16 @@ class RecoveryActivity : Activity() {
             val techSummary = "Indexed files: ${s.count}\nTotal size: ${bytes(s.bytes)}\nPending folders: ${s.pending}\nSkipped: ${s.skipped}\nPending metadata updates: ${s.provisional}"
             content.addView(UiKit.expandableDetails(this, techSummary, labelClosed = "Scan details ▾", labelOpen = "Scan details ▴"))
         }
+    }
+
+    /** Live, plain status for the Search inside files row on Storage. */
+    private fun searchToolValue(): String {
+        val lane = laneState(TaskLane.INDEX)
+        // Live progress is in the status strip; this row is not redrawn per file, so no stale percent here.
+        if (lane.busy || automaticIndexJob != null) return "Running"
+        if (automaticIndexPaused) return "Paused"
+        val searchable = indexOverview?.indexedFiles ?: return ""
+        return if (searchable == 0) "None yet" else "${WorkStatus.count(searchable.toLong())} files"
     }
 
     private fun recoveryRow(
@@ -1768,10 +1800,35 @@ class RecoveryActivity : Activity() {
     }
 
     private fun createGridTileHolder(): GridTileHolder {
+        // Top: icon, type and size, checkbox. Below: the name across the whole tile, so long
+        // file names wrap in two even lines instead of being squeezed beside the checkbox.
         val tile = UiKit.vertical(this).apply {
             gravity = Gravity.START
-            setPadding(dp(8), dp(4), dp(3), dp(4))
+            setPadding(dp(10), 0, 0, dp(8))
         }
+        val top = UiKit.horizontal(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(48)
+        }
+        val iconView = ImageView(this)
+        top.addView(iconView, LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(6) })
+        val typeLabel = UiKit.label(this, "", 10.5f, UiKit.MUTED).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(0, 0, dp(5), 0)
+        }
+        top.addView(typeLabel, LinearLayout.LayoutParams(-2, -2))
+        val sizeLabel = UiKit.label(this, "", 11.5f, UiKit.INK, bold = true).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        top.addView(sizeLabel, LinearLayout.LayoutParams(0, -2, 1f))
+        val checkbox = CheckBox(this).apply {
+            buttonTintList = ColorStateList.valueOf(UiKit.ACCENT)
+        }
+        top.addView(checkbox, LinearLayout.LayoutParams(dp(48), dp(48)))
+        tile.addView(top, LinearLayout.LayoutParams(-1, -2))
+
         val nameLabel = UiKit.label(this, "", 13f, UiKit.INK, bold = true).apply {
             minLines = 2
             maxLines = 2
@@ -1779,40 +1836,15 @@ class RecoveryActivity : Activity() {
             breakStrategy = android.text.Layout.BREAK_STRATEGY_BALANCED
             hyphenationFrequency = android.text.Layout.HYPHENATION_FREQUENCY_NONE
             gravity = Gravity.START
-            setPadding(0, 0, dp(4), 0)
+            setPadding(0, 0, dp(10), 0)
         }
-        val row = UiKit.horizontal(this).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(48)
-        }
-        val iconView = ImageView(this)
-        row.addView(iconView, LinearLayout.LayoutParams(dp(14), dp(14)).apply { marginEnd = dp(5) })
-        val info = UiKit.vertical(this)
-        info.addView(nameLabel, LinearLayout.LayoutParams(-1, -2))
-        val summary = UiKit.horizontal(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        val typeLabel = UiKit.label(this, "", 10.5f, UiKit.MUTED).apply {
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-            setPadding(0, 0, dp(4), 0)
-        }
-        val sizeLabel = UiKit.label(this, "", 11.5f, UiKit.INK, bold = true).apply {
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-        }
-        summary.addView(typeLabel, LinearLayout.LayoutParams(-2, -2))
-        summary.addView(sizeLabel, LinearLayout.LayoutParams(0, -2, 1f))
-        info.addView(summary, LinearLayout.LayoutParams(-1, -2))
+        tile.addView(nameLabel, LinearLayout.LayoutParams(-1, -2))
         val subLabel = UiKit.label(this, "", 10.5f, UiKit.MUTED).apply {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.MIDDLE
+            setPadding(0, dp(2), dp(10), 0)
         }
-        info.addView(subLabel, LinearLayout.LayoutParams(-1, -2))
-        row.addView(info, LinearLayout.LayoutParams(0, -2, 1f))
-        val checkbox = CheckBox(this).apply {
-            buttonTintList = ColorStateList.valueOf(UiKit.ACCENT)
-        }
-        row.addView(checkbox, LinearLayout.LayoutParams(dp(48), dp(48)))
-        tile.addView(row, LinearLayout.LayoutParams(-1, -2))
+        tile.addView(subLabel, LinearLayout.LayoutParams(-1, -2))
 
         val matchLabel = UiKit.label(this, "", 11f, UiKit.ACCENT, bold = true).apply {
             gravity = Gravity.START
@@ -1861,7 +1893,7 @@ class RecoveryActivity : Activity() {
             holder.tile.background = UiKit.rippleRound(this, if (checked) UiKit.RAISED else UiKit.SURFACE, 6, if (checked) UiKit.ACCENT else UiKit.LINE)
             updateSelectionBar()
         }
-        holder.nameLabel.text = path.substringAfterLast('/')
+        holder.nameLabel.text = UiKit.wrappableName(path.substringAfterLast('/'))
         when {
             !folderEntry -> {
                 val b = item!!.bytes
@@ -2020,7 +2052,7 @@ class RecoveryActivity : Activity() {
             UiKit.button(this, "More ▾", primary = false) {
                 val d = UiKit.dialogBuilder(this)
                     .setTitle("Folder actions")
-                    .setItems(arrayOf("New folder…", "Organize folder with AI", "Refresh folder")) { _, i ->
+                    .setItems(arrayOf("New folder…", "Organize with Claude (paid)…", "Refresh folder")) { _, i ->
                         when (i) {
                             0 -> promptCreateFolder(folder) { created -> folder = created; invalidateBrowse(); render() }
                             1 -> group(folderScope = true)
@@ -2117,7 +2149,14 @@ class RecoveryActivity : Activity() {
             LinearLayout.LayoutParams(0, dp(48), 1.25f).apply { marginStart = dp(6) }
         )
         actionBar.addView(
-            UiKit.button(this, "AI group", primary = false) { group() }.apply {
+            UiKit.button(this, "More ▾", primary = false) {
+                val d = UiKit.dialogBuilder(this)
+                    .setTitle("Largest files actions")
+                    .setItems(arrayOf("Organize with Claude (paid)…")) { _, _ -> group() }
+                    .create()
+                d.show()
+                UiKit.styleDialog(this, d)
+            }.apply {
                 setPadding(dp(6), 0, dp(6), 0)
                 textSize = 12.5f
             },
@@ -2127,7 +2166,7 @@ class RecoveryActivity : Activity() {
 
         val s = catalogSummary
         val subtitle = when {
-            s != null -> "${filtered.size} ${largestCategory.label.lowercase(Locale.ROOT)} (${bytes(filtered.sumOf { it.bytes })}) · ${s.count} total scanned"
+            s != null -> "${UiKit.plural(filtered.size, "file")} · ${bytes(filtered.sumOf { it.bytes })} · ${WorkStatus.count(s.count.toLong())} scanned"
             analyzing -> "Loading files…"
             else -> "No files scanned yet"
         }
@@ -2376,7 +2415,7 @@ class RecoveryActivity : Activity() {
             UiKit.button(this, "More ▾", primary = false) {
                 val d = UiKit.dialogBuilder(this)
                     .setTitle("Search actions")
-                    .setItems(arrayOf("Organize results with AI", "Refresh location", "Back to folders")) { _, i ->
+                    .setItems(arrayOf("Organize with Claude (paid)…", "Refresh location", "Back to folders")) { _, i ->
                         when (i) {
                             0 -> group()
                             1 -> find(forceLive = true)
@@ -2472,15 +2511,15 @@ class RecoveryActivity : Activity() {
             if (g.cleanup) {
                 val review = cleanupReviews[g.name]
                 val examined = review?.reviewed?.size ?: 0
-                section("AI review: $examined of ${g.members.size} files")
+                section("Claude review (paid): $examined of ${g.members.size} files")
                 row(
                     "Review next batch" to { analyzeGroup(g) },
-                    "AI suggestions" to {
+                    "Claude's groups" to {
                         val groups = review?.groups.orEmpty().sortedByDescending { it.members.sumOf { f -> f.bytes } }
-                        if (groups.isEmpty()) setStatus("No AI groups yet")
+                        if (groups.isEmpty()) setStatus("No Claude groups yet. Tap Review next batch.")
                         else {
                             val d = UiKit.dialogBuilder(this)
-                                .setTitle("AI suggested groups")
+                                .setTitle("Claude's suggested groups")
                                 .setItems(groups.map { "${it.name} · ${bytes(it.members.sumOf { f -> f.bytes })}" }.toTypedArray()) { _, i ->
                                     groupParent = g
                                     openedGroup = groups[i]
@@ -2497,14 +2536,15 @@ class RecoveryActivity : Activity() {
             listEntries = g.members.map { ListEntry.Entry(Match(it)) }
             return
         }
-        row("Organize with AI" to { group() }, "Goal planner" to { reloadGoalPlans(); switch("Goals") }, primary = true)
+        row("Organize with Claude" to { group() }, "Free Goals plan" to { reloadGoalPlans(); switch("Goals") }, primary = true)
         if (aiGroups.isEmpty()) {
             content.addView(
                 UiKit.emptyCard(
                     this,
                     R.drawable.ic_ai_outline,
                     "Organize scattered files",
-                    "Enter a goal in the search bar or tap Organize with AI to group your largest files for review."
+                    "Tap Organize with Claude to have Claude sort your largest files into groups to review. " +
+                        "It's paid, and you approve the cost first. Free Goals plan works on this phone at no cost."
                 )
             )
             return
@@ -2524,7 +2564,7 @@ class RecoveryActivity : Activity() {
         }
         val head = UiKit.horizontal(this).apply { gravity = Gravity.CENTER_VERTICAL }
         head.addView(UiKit.label(this, g.name, 15.5f, UiKit.INK, bold = true), LinearLayout.LayoutParams(0, -2, 1f))
-        if (g.ai) head.addView(UiKit.badge(this, "AI"))
+        if (g.ai) head.addView(UiKit.badge(this, "Claude"))
         c.addView(head)
         c.addView(UiKit.label(this, "${UiKit.plural(g.members.size, "file")} · ${bytes(g.members.sumOf { it.bytes })}", 13f, UiKit.ACCENT, bold = true).apply {
             setPadding(0, dp(4), 0, dp(4))
@@ -2749,7 +2789,10 @@ class RecoveryActivity : Activity() {
                         if (autoRep.isNotBlank() && !autoRep.startsWith("Processed 0 · reused 0 · removed 0")) {
                             safIndexReport = autoRep
                         }
-                        setStatus(WorkStatus.finished(automaticIndexNeeded))
+                        // An empty file list means nothing was checked yet, so claim nothing.
+                        if (batch != null || automaticIndexNeeded) {
+                            setStatus(WorkStatus.finished(automaticIndexNeeded, ov.indexedFiles))
+                        }
                         if (page == "Index" || page == "Home") render(false)
                         scheduleAutomaticIndex()
                     }
@@ -2766,13 +2809,19 @@ class RecoveryActivity : Activity() {
                         if (page == "Index" || page == "Home") render(false)
                     }
                 }
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                // Errors too (a native library that fails to load, out of memory): anything that
+                // escapes here would otherwise leave "Making files searchable" showing forever.
                 ui {
                     if (generation == automaticIndexGeneration) {
                         automaticIndexJob = null
                         automaticIndexNeeded = false
                         automaticIndexProgress = ""
-                        setStatus("${WorkStatus.PAUSED}: ${e.message ?: e.javaClass.simpleName}")
+                        // An Error's message is a stack-level detail (e.g. a missing native method); keep it out of the UI.
+                        setStatus(
+                            if (e is Exception) "${WorkStatus.PAUSED}: ${e.message ?: e.javaClass.simpleName}"
+                            else "${WorkStatus.PAUSED} · something went wrong"
+                        )
                         if (page == "Index" || page == "Home") render(false)
                     }
                 }
@@ -3095,7 +3144,7 @@ class RecoveryActivity : Activity() {
         if (laneBusy(TaskLane.ANALYSIS)) return
         if (!allowed()) return
         if (!keys.configured()) {
-            preferences()
+            explainClaudeSetup()
             return
         }
         val term = if (page == "Search") searchTerm else if (page == "Groups") query.text.toString().trim() else ""
@@ -3106,7 +3155,7 @@ class RecoveryActivity : Activity() {
             find()
             return
         }
-        runLaneTask(TaskLane.ANALYSIS, "Preparing files for AI grouping…") { progress ->
+        runLaneTask(TaskLane.ANALYSIS, "Preparing files for Claude…") { progress ->
             val scoped = if (explicit.isEmpty() && folderScope) {
                 files.search("*", Recovery.SearchScope(targetFolder, true), Recovery.SortOrder.SIZE_DESC, 80)
             } else null
@@ -3442,6 +3491,23 @@ class RecoveryActivity : Activity() {
         }
     }
 
+    /** Claude features are optional and paid: explain that instead of dropping people into Settings. */
+    private fun explainClaudeSetup() {
+        val d = UiKit.dialogBuilder(this)
+            .setTitle("Claude is optional")
+            .setMessage(
+                "Claude can suggest how to group files by reading their names, sizes and short excerpts. " +
+                    "It's a paid service billed to your own Anthropic API key, and you approve the exact request " +
+                    "and cost before anything is sent.\n\nFree option: Goals builds an on-device plan at no cost."
+            )
+            .setPositiveButton("Add API key") { _, _ -> preferences() }
+            .setNeutralButton("Use free Goals") { _, _ -> reloadGoalPlans(); switch("Goals") }
+            .setNegativeButton("Not now", null)
+            .create()
+        d.show()
+        UiKit.styleDialog(this, d)
+    }
+
     private fun preferences() {
         SettingsUi.show(
             activity = this,
@@ -3580,11 +3646,11 @@ class RecoveryActivity : Activity() {
     private fun analyzeGroup(g: ReviewGroup) {
         if (laneBusy(TaskLane.ANALYSIS) || !granted()) return
         if (!keys.configured()) {
-            preferences()
+            explainClaudeSetup()
             return
         }
         val previous = cleanupReviews[g.name]
-        runLaneTask(TaskLane.ANALYSIS, "Preparing files for AI review…") { progress ->
+        runLaneTask(TaskLane.ANALYSIS, "Preparing files for Claude…") { progress ->
             val items = g.members.asSequence()
                 .filter { reviewKey(it) !in previous?.reviewed.orEmpty() }
                 .filter(Recovery::unchanged)

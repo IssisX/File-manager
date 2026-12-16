@@ -51,5 +51,10 @@ object WorkStatus {
         if (progressPattern.containsMatchIn(raw.trim())) searchable(raw) else Line(raw)
 
     /** Status-strip and index-page wording once a pass ends. */
-    fun finished(moreToDo: Boolean): String = if (moreToDo) "$SEARCHABLE · continuing shortly" else FINISHED
+    fun finished(moreToDo: Boolean, searchableFiles: Int? = null): String = when {
+        moreToDo -> "$SEARCHABLE · continuing shortly"
+        searchableFiles == null -> FINISHED
+        searchableFiles == 0 -> "$FINISHED · no readable files found"
+        else -> "$FINISHED · ${count(searchableFiles.toLong())} ${if (searchableFiles == 1) "file" else "files"} searchable"
+    }
 }

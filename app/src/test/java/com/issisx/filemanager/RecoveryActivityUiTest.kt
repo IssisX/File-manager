@@ -137,6 +137,13 @@ class RecoveryActivityUiTest {
         view.layout(0, 0, widthPx, heightPx)
     }
 
+    /** Click the nearest clickable ancestor of the first TextView showing [label] (e.g. a Storage row). */
+    private fun clickRow(decor: View, label: String) {
+        var row: View? = collectViews(decor).filterIsInstance<TextView>().first { it.text == label }
+        while (row != null && !row.isClickable) row = row.parent as? View
+        requireNotNull(row) { "No clickable row for $label" }.performClick()
+    }
+
     private fun waitForText(activity: RecoveryActivity, decor: View, widthPx: Int, heightPx: Int, predicate: (List<String>) -> Boolean): List<String> {
         val deadline = System.currentTimeMillis() + 5_000L
         while (System.currentTimeMillis() < deadline) {
@@ -390,6 +397,37 @@ class RecoveryActivityUiTest {
             val texts = waitForText(activity, decor, 1400, 1560) { it.contains("Internal storage") }
             assertTrue(texts.contains("Internal storage"))
             assertTrue(texts.contains("Transfers"))
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun claudeGroupsWithoutKeyExplainPaidOptionAndOfferFreeGoals() {
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
+        try {
+            val activity = controller.get()
+            val decor = activity.window.decorView
+            // Storage lists the free tools before Claude, and labels Claude as paid before it is opened.
+            val homeTexts = waitForText(activity, decor, 720, 1600) { it.contains("Claude groups") && it.contains("Search inside files") }
+            assertTrue("Free tools come first: $homeTexts", homeTexts.indexOf("Search inside files") < homeTexts.indexOf("Claude groups"))
+            assertTrue("Claude row says paid: $homeTexts", homeTexts.contains("Paid · you approve each cost"))
+            assertTrue("No key yet: $homeTexts", homeTexts.contains("Not set up"))
+            clickRow(decor, "Claude groups")
+
+            val groupTexts = waitForText(activity, decor, 720, 1600) { it.contains("Organize with Claude") && it.contains("Free Goals plan") }
+            assertTrue("Groups page names both paths: $groupTexts", groupTexts.contains("Free Goals plan"))
+
+            // Without an API key, Claude explains itself instead of silently opening Settings.
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Organize with Claude" }.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            val explain = ShadowAlertDialog.getLatestAlertDialog()!!
+            assertEquals("Claude is optional", Shadows.shadowOf(explain).title.toString())
+            assertTrue("Explains cost approval", Shadows.shadowOf(explain).message.toString().contains("approve the exact request"))
+            explain.getButton(android.app.AlertDialog.BUTTON_NEUTRAL).performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            assertEquals("Use free Goals opens the on-device planner", "Goals", activity.currentPageForTest())
         } finally {
             controller.pause().stop().destroy()
         }
@@ -1774,7 +1812,7 @@ class RecoveryActivityUiTest {
         try {
             val activity = controller.get()
             val decor = activity.window.decorView
-            waitForText(activity, decor, 720, 1600) { it.contains("Refresh folder sizes") && it.contains("More tools") }
+            waitForText(activity, decor, 720, 1600) { it.contains("Refresh folder sizes") && it.contains("Search inside files") }
 
             fun awaitEnabledButton(label: String, timeoutMillis: Long = 10_000L): Button {
                 val deadline = System.currentTimeMillis() + timeoutMillis
@@ -1793,15 +1831,9 @@ class RecoveryActivityUiTest {
                 throw AssertionError("Timed out waiting for enabled button '$label' after ${timeoutMillis}ms; visible=$snap; busy=${activity.isBusyForTest()}; page=${activity.currentPageForTest()}")
             }
 
-            // Open Storage -> More tools -> Search inside files
-            val moreLabel = collectViews(decor).filterIsInstance<TextView>().first { it.text == "More tools" }
-            var rowView: View? = moreLabel
-            while (rowView != null && !rowView.isClickable) rowView = rowView.parent as? View
-            rowView!!.performClick()
+            // Open Storage -> Search inside files (its own row, no menu)
+            clickRow(decor, "Search inside files")
             Shadows.shadowOf(activity.mainLooper).idle()
-            val toolsDlg = ShadowAlertDialog.getLatestAlertDialog()!!
-            val toolsShadow = Shadows.shadowOf(toolsDlg)
-            toolsShadow.clickOnItem(1) // "Search inside files"
 
             waitForText(activity, decor, 720, 1600) { it.contains("Index device files") && it.contains("Choose folder…") }
 
@@ -1907,7 +1939,7 @@ class RecoveryActivityUiTest {
         try {
             val activity = controller.get()
             val decor = activity.window.decorView
-            waitForText(activity, decor, 720, 1600) { it.contains("Refresh folder sizes") && it.contains("More tools") }
+            waitForText(activity, decor, 720, 1600) { it.contains("Refresh folder sizes") && it.contains("Search inside files") }
 
             fun awaitEnabledButton(label: String, timeoutMillis: Long = 10_000L): Button {
                 val deadline = System.currentTimeMillis() + timeoutMillis
@@ -1926,14 +1958,9 @@ class RecoveryActivityUiTest {
                 throw AssertionError("Timed out waiting for enabled button '$label' after ${timeoutMillis}ms; visible=$snap; busy=${activity.isBusyForTest()}; page=${activity.currentPageForTest()}")
             }
 
-            // Open More tools -> Search inside files
-            val moreLabel = collectViews(decor).filterIsInstance<TextView>().first { it.text == "More tools" }
-            var rowView: View? = moreLabel
-            while (rowView != null && !rowView.isClickable) rowView = rowView.parent as? View
-            rowView!!.performClick()
+            // Open Storage -> Search inside files (its own row, no menu)
+            clickRow(decor, "Search inside files")
             Shadows.shadowOf(activity.mainLooper).idle()
-            val toolsDlg = ShadowAlertDialog.getLatestAlertDialog()!!
-            Shadows.shadowOf(toolsDlg).clickOnItem(1) // "Search inside files"
 
             waitForText(activity, decor, 720, 1600) { it.contains("Index device files") }
             val indexBtn = awaitEnabledButton("Index device files")
@@ -2433,7 +2460,7 @@ class RecoveryActivityUiTest {
             )
             sampleTile.layout(0, 0, sampleTile.measuredWidth, sampleTile.measuredHeight)
             val tileLabels = collectViews(sampleTile).filterIsInstance<TextView>()
-            val nameView = tileLabels.first { it.text.toString().startsWith("vacation_4k_") }
+            val nameView = tileLabels.first { it.text.toString().replace("\u200B", "").startsWith("vacation_4k_") }
             val detailView = tileLabels.first { tv ->
                 val txt = tv.text.toString()
                 tv !== nameView && txt != "MP4" && txt.any { it.isDigit() }
@@ -2496,7 +2523,7 @@ class RecoveryActivityUiTest {
             assertFalse("Index screen must not show competing 'Index folder…': $indexTexts", indexTexts.contains("Index folder…"))
             assertTrue(
                 "External SAF section must explain why removable SD/USB folders are separate: $indexTexts",
-                indexTexts.contains("External SD / USB folder (outside internal storage)")
+                indexTexts.contains("SD card or USB folder")
             )
 
             // 2. Hitting Stop/Pause must keep indexing paused and NEVER auto-restart background indexing right after Stop.
@@ -2916,8 +2943,16 @@ class RecoveryActivityUiTest {
 
             activity.duringIndexBatchHookForTest = { hookRanCount.incrementAndGet() }
             collectViews(decor).filterIsInstance<Button>().first { it.text == "Resume indexing" }.performClick()
+            // The Search inside files page shows progress in its own header; the top-bar strip (with Stop)
+            // shows it on every other page.
+            Shadows.shadowOf(activity.mainLooper).idle()
+            measureAndLayout(decor, 720, 1600)
+            assertFalse("Index page must not repeat indexing in the top-bar strip", visibleTexts(decor).contains("Stop"))
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Storage" }.performClick()
             waitForText(activity, decor, 720, 1600) { it.contains("Stop") }
             collectViews(decor).filterIsInstance<Button>().first { it.visibility == View.VISIBLE && it.text == "Stop" }.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            clickRow(decor, "Search inside files")
             Shadows.shadowOf(activity.mainLooper).idle()
 
             blocker2Release.countDown()
