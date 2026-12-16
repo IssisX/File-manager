@@ -429,7 +429,19 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
             "Local encoder unavailable; keyword indexing only"
         }
         val started=System.nanoTime()
-        val queue=readingOrder(snapshot.items).map(::localEntry)
+        // The file list may come from Android's media index, which rounds times to whole seconds
+        // and can lag behind the real size. Comparing those to the file itself made almost every
+        // file look "changed", so it was skipped and the pass claimed to be done after a handful.
+        // Use the file's own size and time, read once here.
+        val ordered=readingOrder(snapshot.items)
+        val queue=ArrayList<Entry>(ordered.size)
+        for((i,item) in ordered.withIndex()) {
+            if((i and 511)==0) checkActive()
+            val f=item.file
+            val len=f.length()
+            if(len<=0L) continue
+            queue.add(localEntry(item).copy(size=len,modified=f.lastModified()))
+        }
         val batch=scanSharedEntries(sharedRoot(snapshot),queue,budget,progress,onEmbedding,started)
         return batch.copy(report=batch.report+"\n"+model)
     }

@@ -122,4 +122,22 @@ class IndexSpeedTest {
         val rest = index.scanSharedBatch(snapshot, Int.MAX_VALUE, prepareModel = false) { }
         assertTrue(rest.report, rest.report.startsWith("Processed 70 · reused 50"))
     }
+
+    /** Cory's phone: the file list came from Android's media index (whole-second times, old sizes). */
+    @Test
+    fun filesListedWithMediaIndexTimesAreStillRead() {
+        val items = ArrayList<Recovery.Item>()
+        for (i in 0 until 120) {
+            val f = File(root, "Documents/Media/m_$i.txt").apply { parentFile!!.mkdirs(); writeText("Invoice $i paid to Falcon. ".repeat(20)) }
+            f.setLastModified(1_765_000_000_123L + i)
+            // As FileCatalog stores MediaStore rows: date_modified seconds * 1000, size possibly stale.
+            items.add(Recovery.Item(f, "Documents/Media/m_$i.txt", if (i % 3 == 0) f.length() - 7 else f.length(), f.lastModified() / 1000L * 1000L))
+        }
+        val snapshot = Recovery.Snapshot(root, items, 0, 0)
+        val first = index.scanSharedBatch(snapshot, Int.MAX_VALUE, prepareModel = false) { }
+        assertTrue(first.report, first.report.startsWith("Processed 120 · reused 0"))
+        assertEquals(120, index.sharedIndexedCount(root))
+        val second = index.scanSharedBatch(snapshot, Int.MAX_VALUE, prepareModel = false) { }
+        assertTrue("Unchanged files must be reused, not read again: " + second.report, second.report.startsWith("Processed 0 · reused 120"))
+    }
 }
