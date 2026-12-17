@@ -3113,7 +3113,18 @@ class RecoveryActivityUiTest {
                 texts.any { it.contains("1 audio") } && texts.contains("Audio ▾")
             }
             // Largest files gives the search bar's room to the list.
-            assertTrue(collectViews(decor).filterIsInstance<android.widget.EditText>().none { it.isShown && it.hint == "Search all files" })
+            // isShown is false for every view in this setup, so walk the parents' visibility instead.
+            fun visibleUpTree(v: View): Boolean {
+                var cur: View? = v
+                while (cur != null) {
+                    if (cur.visibility != View.VISIBLE) return false
+                    cur = cur.parent as? View
+                }
+                return true
+            }
+            val searchBars = collectViews(decor).filterIsInstance<android.widget.EditText>().filter { it.hint == "Search all files" }
+            assertTrue("The search bar exists on this screen's layout", searchBars.isNotEmpty())
+            assertTrue("Search bar hidden on Largest files", searchBars.none(::visibleUpTree))
             repeat(3) {
                 measureAndLayout(decor, 720, 1600)
                 Thread.sleep(60)

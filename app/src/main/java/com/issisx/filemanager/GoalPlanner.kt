@@ -1064,7 +1064,7 @@ object GoalPlanner {
         val orderedPool = LinkedHashMap<String, Recovery.Item>()
         for (a in plan.actions) {
             val item = byPath[a.sourcePath] ?: continue
-            if (allowedCandidate(item) && item.bytes == a.sourceBytes && item.modified == a.sourceModified) {
+            if (allowedCandidate(item) && sameFileVersion(item.bytes, item.modified, a.sourceBytes, a.sourceModified)) {
                 orderedPool.putIfAbsent(item.path, item)
             }
         }

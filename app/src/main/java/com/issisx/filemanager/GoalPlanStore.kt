@@ -347,7 +347,7 @@ class GoalPlanStore(
                     val item = expected[path] ?: continue
                     val b = c.getLong(1)
                     val m = c.getLong(2)
-                    if (b != item.bytes || m != item.modified) continue
+                    if (!sameFileVersion(b, m, item.bytes, item.modified)) continue
                     result[path] = FileIntel(
                         path = path,
                         bytes = b,
@@ -382,7 +382,7 @@ class GoalPlanStore(
                     val item = expected[path] ?: continue
                     val b = c.getLong(1)
                     val m = c.getLong(2)
-                    if (b != item.bytes || m != item.modified) continue
+                    if (!sameFileVersion(b, m, item.bytes, item.modified)) continue
                     result[path] = FileIntel(
                         path = path,
                         bytes = b,
@@ -781,3 +781,14 @@ class GoalPlanStore(
         put("keep_sha256", a.keepSha256)
     }
 }
+
+/**
+ * Two size/time pairs describe the same file version. The catalog's MediaStore rows keep times in
+ * whole seconds while saved intel and plan actions keep the file's real time, so a pair that differs
+ * only by that rounding still matches.
+ */
+internal fun sameFileVersion(bytes: Long, modified: Long, otherBytes: Long, otherModified: Long): Boolean =
+    bytes == otherBytes && (
+        modified == otherModified ||
+            ((modified % 1000L == 0L || otherModified % 1000L == 0L) && modified / 1000L == otherModified / 1000L)
+        )

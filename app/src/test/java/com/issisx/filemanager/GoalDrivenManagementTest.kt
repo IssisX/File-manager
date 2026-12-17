@@ -1516,6 +1516,17 @@ class GoalDrivenManagementTest {
     }
 
     @Test
+    fun savedAnalysisStillMatchesACatalogRowWithRoundedTime() {
+        // Saved intel and actions keep the real time; MediaStore rows keep whole seconds.
+        assertTrue(sameFileVersion(10, 1_700_000_123_456, 10, 1_700_000_123_000))
+        assertTrue(sameFileVersion(10, 1_700_000_123_000, 10, 1_700_000_123_456))
+        assertTrue(sameFileVersion(10, 5_000, 10, 5_000))
+        assertFalse("A real edit a second later is a new version", sameFileVersion(10, 1_700_000_124_456, 10, 1_700_000_123_000))
+        assertFalse("Two exact times that differ are different versions", sameFileVersion(10, 1_700_000_123_456, 10, 1_700_000_123_457))
+        assertFalse("Different size is a different version", sameFileVersion(11, 1_700_000_123_456, 10, 1_700_000_123_000))
+    }
+
+    @Test
     fun planActionsGuardWithTheFileItselfNotTheCatalogsRoundedTime() {
         val dir = java.nio.file.Files.createTempDirectory("live").toFile()
         val f = java.io.File(dir, "a.txt").apply { writeText("hello"); setLastModified(1_765_000_000_789L) }
