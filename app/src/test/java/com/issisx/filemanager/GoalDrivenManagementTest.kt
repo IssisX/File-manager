@@ -1527,6 +1527,31 @@ class GoalDrivenManagementTest {
     }
 
     @Test
+    fun savedTextIsReusedOnlyForTheFileAsItIsNow() {
+        val dir = java.nio.file.Files.createTempDirectory("intel").toFile()
+        try {
+            val f = java.io.File(dir, "notes.txt").apply { writeText("phoenix budget"); setLastModified(1_765_000_000_789L) }
+            // The catalog's MediaStore row: whole seconds, and it stays like this until the next scan.
+            val catalogRow = Recovery.Item(f, "Download/notes.txt", f.length(), 1_765_000_000_000L)
+            store.saveIntel(listOf(GoalPlanStore.FileIntel(
+                path = "Download/notes.txt", bytes = f.length(), modified = f.lastModified(),
+                topic = "Phoenix", projectTag = "Phoenix", category = "Documents", summary = "", excerpt = "phoenix budget",
+                evidenceSource = "test", uncertainty = "", confidence = GoalPlanStore.Confidence.HIGH, modelUsed = "local"
+            )))
+            assertEquals("Unchanged file reuses its saved text", "phoenix budget",
+                store.getIntelForItems(listOf(catalogRow))["Download/notes.txt"]?.excerpt)
+
+            // Same length, same second, different contents: the old text must not vouch for it.
+            f.writeText("grocery list!!"); f.setLastModified(1_765_000_000_456L)
+            assertEquals(catalogRow.bytes, f.length())
+            assertNull("Replacement must be re-read, not judged by the old text",
+                store.getIntelForItems(listOf(catalogRow))["Download/notes.txt"])
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun planActionsGuardWithTheFileItselfNotTheCatalogsRoundedTime() {
         val dir = java.nio.file.Files.createTempDirectory("live").toFile()
         val f = java.io.File(dir, "a.txt").apply { writeText("hello"); setLastModified(1_765_000_000_789L) }

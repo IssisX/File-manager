@@ -347,7 +347,10 @@ class GoalPlanStore(
                     val item = expected[path] ?: continue
                     val b = c.getLong(1)
                     val m = c.getLong(2)
+                    // The catalog decides membership (same version, give or take MediaStore's whole-second
+                    // rounding), but the saved text is reused only if it describes the file as it is now.
                     if (!sameFileVersion(b, m, item.bytes, item.modified)) continue
+                    if (GoalPlanner.liveMeta(item) != (b to m)) continue
                     result[path] = FileIntel(
                         path = path,
                         bytes = b,
@@ -382,7 +385,10 @@ class GoalPlanStore(
                     val item = expected[path] ?: continue
                     val b = c.getLong(1)
                     val m = c.getLong(2)
+                    // The catalog decides membership (same version, give or take MediaStore's whole-second
+                    // rounding), but the saved text is reused only if it describes the file as it is now.
                     if (!sameFileVersion(b, m, item.bytes, item.modified)) continue
+                    if (GoalPlanner.liveMeta(item) != (b to m)) continue
                     result[path] = FileIntel(
                         path = path,
                         bytes = b,
@@ -783,9 +789,10 @@ class GoalPlanStore(
 }
 
 /**
- * Two size/time pairs describe the same file version. The catalog's MediaStore rows keep times in
+ * Two size/time pairs may describe the same file version. The catalog's MediaStore rows keep times in
  * whole seconds while saved intel and plan actions keep the file's real time, so a pair that differs
- * only by that rounding still matches.
+ * only by that rounding still matches. This is a membership check, not proof: anything that trusts saved
+ * content must also compare with the file's live metadata.
  */
 internal fun sameFileVersion(bytes: Long, modified: Long, otherBytes: Long, otherModified: Long): Boolean =
     bytes == otherBytes && (
