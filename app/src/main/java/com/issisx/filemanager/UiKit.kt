@@ -180,7 +180,7 @@ object UiKit {
         bgColor: Int = ACCENT_BG
     ): TextView = label(context, text, 11f, textColor, bold = true).apply {
         setLineSpacing(0f, 1f)
-        background = round(context, bgColor, 99)
+        background = round(context, bgColor, 4)
         setPadding(dp(context, 9), dp(context, 3), dp(context, 9), dp(context, 3))
         maxLines = 1
         ellipsize = TextUtils.TruncateAt.END
@@ -211,9 +211,9 @@ object UiKit {
             raised -> RAISED
             else -> Color.TRANSPARENT
         }
-        val inset = dp(context, 6)
+        val inset = dp(context, 7)
         val surface = if (fill == Color.TRANSPARENT) null else
-            android.graphics.drawable.InsetDrawable(round(context, fill, 8), 0, inset, 0, inset)
+            android.graphics.drawable.InsetDrawable(round(context, fill, 5), 0, inset, 0, inset)
         // setBackground() adopts the InsetDrawable's padding (0 left/right), which silently
         // erased the 12dp side padding above and left labels touching the button edges.
         val l = paddingLeft; val t = paddingTop; val r = paddingRight; val b = paddingBottom
@@ -257,14 +257,14 @@ object UiKit {
     }
 
     fun applyChipStyle(context: Context, button: Button, selected: Boolean) {
-        val insetV = dp(context, 6)
-        val fill = if (selected) ACCENT else SURFACE
+        val insetV = dp(context, 8)
+        val fill = if (selected) ACCENT_BG else SURFACE
         val stroke = if (selected) null else LINE
         val shape = android.graphics.drawable.InsetDrawable(
-            round(context, fill, 99, stroke), 0, insetV, 0, insetV
+            round(context, fill, 5, stroke), 0, insetV, 0, insetV
         )
         val mask = android.graphics.drawable.InsetDrawable(
-            round(context, Color.WHITE, 99), 0, insetV, 0, insetV
+            round(context, Color.WHITE, 5), 0, insetV, 0, insetV
         )
         // Keep the chip's own padding: the inset background would otherwise replace it with
         // 0dp sides and the inset's top/bottom, cramping and clipping the label.
@@ -276,7 +276,7 @@ object UiKit {
         )
         button.setPadding(l, t, r, b)
         button.backgroundTintList = null
-        button.setTextColor(if (selected) DARK_INK else INK)
+        button.setTextColor(if (selected) ACCENT else INK)
         button.setTypeface(null, if (selected) Typeface.BOLD else Typeface.NORMAL)
         button.isSelected = selected
     }

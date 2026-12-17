@@ -301,6 +301,9 @@ class RecoveryActivityUiTest {
             val runningRoot = running.window!!.decorView
             measureAndLayout(runningRoot, 700, 1200)
             val runningTexts = visibleTexts(runningRoot)
+            assertTrue("The automatic scan must be identified on launch", started.contains("Automatic · On device · No Claude"))
+            assertTrue("Text search must wait for discovery: $runningTexts",
+                runningTexts.contains("Starts automatically after the file scan"))
             val findingAt = runningTexts.indexOf("Finding your files")
             assertTrue("Finding row is running: $runningTexts", findingAt >= 0 && runningTexts[findingAt + 1] != "Up to date")
             collectViews(runningRoot).filterIsInstance<Button>().first { it.text == "Pause" }.performClick()
@@ -1554,6 +1557,31 @@ class RecoveryActivityUiTest {
         } finally {
             release.countDown()
             downloads.shutdownNow()
+        }
+    }
+
+    @Test
+    fun refreshWritesOnlyChangedAndUnverifiedFiles() {
+        val catalog = FileCatalog.get(ApplicationProvider.getApplicationContext<Context>())
+        catalog.populate({}, {})
+        val db = catalog.writableDatabase
+        db.execSQL("CREATE TABLE observed_inserts(path TEXT)")
+        db.execSQL("CREATE TRIGGER count_inserts AFTER INSERT ON files BEGIN INSERT INTO observed_inserts VALUES(NEW.path); END")
+        fun written() = db.rawQuery("SELECT path FROM observed_inserts ORDER BY path", null).use { cursor ->
+            buildList { while (cursor.moveToNext()) add(cursor.getString(0)) }
+        }
+        try {
+            catalog.requestRefresh()
+            catalog.populate({}, {})
+            assertTrue("Unchanged files should not be rewritten", written().isEmpty())
+            File(tempStorageRoot, "Documents/alpha_small.txt").appendText(" new")
+            db.execSQL("UPDATE files SET verified=0 WHERE path='Documents/zebra_large.bin'")
+            catalog.requestRefresh()
+            catalog.populate({}, {})
+            assertEquals(listOf("Documents/alpha_small.txt", "Documents/zebra_large.bin"), written())
+        } finally {
+            db.execSQL("DROP TRIGGER count_inserts")
+            db.execSQL("DROP TABLE observed_inserts")
         }
     }
 

@@ -14,7 +14,10 @@ import xml.etree.ElementTree as ET
 PKG = "com.issisx.filemanager"
 ACTIVITY = PKG + "/.RecoveryActivity"
 APK = Path("app/build/outputs/apk/debug/app-debug.apk")
-PROFILES = {"cover": "1080x2400", "inner": "2100x2340"}
+# Keep the intended 360x800 and 700x780 dp layouts below the hosted
+# emulator's 1920px display cap. Verify the framebuffer, not just wm size.
+PROFILES = {"cover": "864x1920", "inner": "1680x1872"}
+DENSITY = 384
 SCREENS = ("storage", "files", "files-grid", "largest", "goals", "groups", "settings", "index")
 
 
@@ -108,7 +111,7 @@ class Device:
 
     def profile(self, name):
         self.shell("wm", "size", PROFILES[name])
-        self.shell("wm", "density", "480")
+        self.shell("wm", "density", str(DENSITY))
 
     def seed(self):
         # Only generated fixtures, on an emulator. No user files or API accounts.
@@ -314,6 +317,8 @@ def suite(device, out, profile, screen="all"):
         "api": device.shell("getprop", "ro.build.version.sdk").decode().strip(),
         "profiles": [profile] if profile != "both" else list(PROFILES),
         "screens": list(SCREENS) if screen == "all" else [screen],
+        "density_dpi": DENSITY,
+        "framebuffers": {},
         "fixture_data": "synthetic; no production accounts or user files",
         "display_note": "emulated viewport sizes, not physical fold hardware",
     }
@@ -329,12 +334,22 @@ def suite(device, out, profile, screen="all"):
                 if name in selected:
                     device.capture(out / (size + "-" + name))
 
+            png = device.adb("exec-out", "screencap", "-p")
+            width = int.from_bytes(png[16:20], "big")
+            height = int.from_bytes(png[20:24], "big")
+            actual = f"{width}x{height}"
+            provenance["framebuffers"][size] = actual
+            (out / "provenance.json").write_text(json.dumps(provenance, indent=2) + "\n")
+            if actual != PROFILES[size]:
+                raise RuntimeError(f"{size}: expected {PROFILES[size]}, captured {actual}")
             capture("storage")
             if "storage" in selected:
                 device.tap("Activity")
                 device.wait("Finding your files")
                 device.capture(out / (size + "-activity"))
                 device.tap("Close")
+                device.wait("Internal storage")
+                device.capture(out / (size + "-storage-return"))
             if "files" in selected or "files-grid" in selected:
                 device.tap("Files")
                 device.tap("Download", scroll=True)

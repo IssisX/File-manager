@@ -52,11 +52,21 @@ class WorkStatusTest {
         assertEquals("Finding your files · 3,400 found", WorkStatus.finding(3400).headline)
     }
 
+    @Test fun compactProgressDistinguishesChecksFromSearchResults() {
+        val line = WorkStatus.localProgress("Indexing file 1203 of 24000 · private.pdf")
+        assertEquals("Text search · On device · 5%", line.headline)
+        assertEquals("1,203 of 24,000 checked", line.detail)
+        assertEquals("1,203 of 24,000 files checked · 5%", WorkStatus.activityDetail("Checking file 1203 of 24000"))
+        val preparing = WorkStatus.localProgress("Getting ready · 3,000 files checked")
+        assertNull(preparing.percent)
+        assertEquals("3,000 files checked", preparing.detail)
+    }
+
     @Test fun finishedWording() {
         assertEquals(WorkStatus.FINISHED, WorkStatus.finished(false))
         assertEquals("Making files searchable · continuing shortly", WorkStatus.finished(true))
-        assertEquals("Search is up to date · 1,234 files searchable", WorkStatus.finished(false, 1234))
-        assertEquals("Search is up to date · 1 file searchable", WorkStatus.finished(false, 1))
-        assertEquals("Search is up to date · no readable files found", WorkStatus.finished(false, 0))
+        assertEquals("Search pass finished · 1,234 files searchable", WorkStatus.finished(false, 1234))
+        assertEquals("Search pass finished · 1 file searchable", WorkStatus.finished(false, 1))
+        assertEquals("Search pass finished · no readable files found", WorkStatus.finished(false, 0))
     }
 }

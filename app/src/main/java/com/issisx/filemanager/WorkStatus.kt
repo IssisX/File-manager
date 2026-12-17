@@ -19,9 +19,9 @@ object WorkStatus {
     const val FINDING = "Finding your files"
     const val SEARCHABLE = "Making files searchable"
     /** Neutral: a finished pass can still leave unreadable or unsupported files without content. */
-    const val FINISHED = "Search is up to date"
-    const val PAUSED = "Paused making files searchable"
-    const val ON_DEVICE = "On this phone, free. Keep using the app."
+    const val FINISHED = "Search pass finished"
+    const val PAUSED = "Text search paused"
+    const val ON_DEVICE = "On device · Free · No Claude"
     const val RESUME = "Resume"
 
     private val progressPattern = Regex("""^(?:Indexing|Checking) file (\d+) of (\d+)""")
@@ -64,12 +64,24 @@ object WorkStatus {
             ?: return if (isSetupStep(raw)) raw.trim() else "Starting…"
         val total = match.groupValues[2].toLongOrNull() ?: return "Starting…"
         val done = (match.groupValues[1].toLongOrNull() ?: 0L).coerceIn(0L, total)
-        return "${count(done)} of ${count(total)} files with text" + (line.percent?.let { " · $it%" } ?: "")
+        return "${count(done)} of ${count(total)} files checked" + (line.percent?.let { " · $it%" } ?: "")
     }
 
-    const val ACTIVITY_FOOTNOTE = "Notes and documents are read first, then screenshots, then photos. " +
-        "Videos, music and apps have no text to read, so they are skipped. Smart search, which finds " +
-        "files by meaning, is part of this and also runs on this phone for free."
+    const val ACTIVITY_FOOTNOTE = "Names and sizes come first. Text search then reads supported documents and images on this phone. Claude is separate and costs money."
+
+    /** Fit the stage and progress on separate lines even on a narrow cover display. */
+    fun localProgress(raw: String): Line {
+        val progress = searchable(raw)
+        val step = when {
+            progress.percent != null -> progress.headline.substringAfter(" · ") + " checked"
+            raw.startsWith("Getting ready · ") -> raw.substringAfter(" · ")
+            raw.startsWith("Downloading optional") -> "Downloading search model · up to 45s"
+            raw.startsWith("Getting smart") -> "Preparing smart search"
+            else -> "Preparing files"
+        }
+        val percent = progress.percent?.let { " · $it%" }.orEmpty()
+        return Line("Text search · On device$percent", step, progress.percent)
+    }
 
     /** Why reading stopped, in plain words. Never shows exception text. */
     fun pauseReason(error: Throwable): String {

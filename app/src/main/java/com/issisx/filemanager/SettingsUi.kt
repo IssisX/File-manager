@@ -100,7 +100,7 @@ object SettingsUi {
             setOnCheckedChangeListener { _, checked -> onAutoReadChanged(checked) }
         })
         idxCard.addView(
-            UiKit.button(activity, "Open search index", primary = true) {
+            UiKit.button(activity, "Open search index", primary = false, raised = true) {
                 dialogRef[0]?.dismiss()
                 onOpenIndex()
             },
