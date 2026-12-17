@@ -32,6 +32,9 @@ class DriveOffload(
     companion object {
         const val SCOPE = "https://www.googleapis.com/auth/drive.file"
         const val OFFLOAD_ROOT_FOLDER = "File Manager Offloads"
+        private const val STATUS_FOLDER_KEY = "\u0000fm-phone-status"
+        private const val STATUS_PROP = "fm_kind"
+        private const val STATUS_VALUE = "phone_status"
         private const val FOLDER_MIME = "application/vnd.google-apps.folder"
         private const val API = "https://www.googleapis.com/drive/v3"
         private const val UPLOAD = "https://www.googleapis.com/upload/drive/v3/files"
@@ -669,6 +672,55 @@ class DriveOffload(
     fun ensureDefaultOffloadRoot(): DriveFolder {
         val folderId = ensureFolder(OFFLOAD_ROOT_FOLDER, "", null)
         return DriveFolder(id = folderId, name = OFFLOAD_ROOT_FOLDER, parentId = null)
+    }
+
+    /**
+     * Saves [text] as the one phone status file (My Drive › [PhoneStatus.FOLDER_NAME] › [PhoneStatus.FILE_NAME]),
+     * replacing its contents in place so its link and ID stay the same. Only touches files this app created.
+     * Returns the file's Drive ID.
+     */
+    fun writeStatusFile(text: String): String {
+        require(PhoneStatus.isSafe(text)) { "Status text failed the privacy check" }
+        val bytes = text.toByteArray(Charsets.UTF_8)
+        // A key no real relative path can have, so it never matches an upload folder.
+        val folderId = ensureFolder(PhoneStatus.FOLDER_NAME, STATUS_FOLDER_KEY, null)
+        val q = "trashed=false and '${id(folderId)}' in parents and " +
+            "appProperties has { key='$STATUS_PROP' and value='$STATUS_VALUE' }"
+        val found = ok(requestWithRetry(
+            "$API/files?q=${URLEncoder.encode(q, "UTF-8")}&spaces=drive&fields=files(id)&orderBy=modifiedTime%20desc&pageSize=1"
+        )).optJSONArray("files")
+        val existing = if (found != null && found.length() > 0) id(found.getJSONObject(0).getString("id")) else null
+        if (existing != null) {
+            // HttpURLConnection has no PATCH; Google APIs accept POST with a method override.
+            val r = requestWithRetry(
+                url = "$UPLOAD/$existing?uploadType=media&fields=id",
+                method = "POST",
+                headers = mapOf("X-HTTP-Method-Override" to "PATCH", "Content-Type" to "text/plain; charset=UTF-8"),
+                body = bytes,
+                acceptCodes = setOf(404)
+            )
+            if (r.code != 404) return id(ok(r).getString("id")).also { require(it == existing) { "Unexpected Drive file ID" } }
+        }
+        // Create with a generated ID so a retry after a lost response cannot make a second copy.
+        val fileId = newId()
+        val boundary = "fm_status_${fileId.takeLast(12)}"
+        val meta = JSONObject()
+            .put("id", fileId)
+            .put("name", PhoneStatus.FILE_NAME)
+            .put("mimeType", "text/plain")
+            .put("parents", JSONArray().put(folderId))
+            .put("appProperties", JSONObject().put(STATUS_PROP, STATUS_VALUE))
+        val body = ("--$boundary\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n$meta\r\n" +
+            "--$boundary\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n").toByteArray(Charsets.UTF_8) +
+            bytes + "\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8)
+        val r = requestWithRetry(
+            url = "$UPLOAD?uploadType=multipart&fields=id",
+            method = "POST",
+            headers = mapOf("Content-Type" to "multipart/related; boundary=$boundary"),
+            body = body,
+            acceptCodes = setOf(409)
+        )
+        return if (r.code == 409) fileId else id(ok(r).getString("id")).also { require(it == fileId) { "Unexpected Drive file ID" } }
     }
 
     private sealed class ExpectedPlacement {

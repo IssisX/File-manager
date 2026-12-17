@@ -33,6 +33,8 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.ProgressBar
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
@@ -211,6 +213,23 @@ class RecoveryActivity : Activity() {
     private var handledDriveResultSeq = DriveTransferService.state.resultSequence
     private var notifPermissionAsked = false
     private var inForeground = false
+    // Phone status file in the user's Drive: counts only, never names (see PhoneStatus).
+    private val phoneStatusHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val phoneStatusExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "phone-status").apply { isDaemon = true }
+    }
+    private val phoneStatusBusy = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val openedAtElapsed = android.os.SystemClock.elapsedRealtime()
+    private var lastPhoneStatusAttempt = 0L
+    private var phoneStatusSample: Pair<Long, Int>? = null
+    private val phoneStatusTick = object : Runnable {
+        override fun run() {
+            writePhoneStatus()
+            if (inForeground) phoneStatusHandler.postDelayed(this, PhoneStatus.INTERVAL_MS)
+        }
+    }
+    internal var phoneStatusTokenForTest: (() -> String?)? = null
+    internal var phoneStatusClientForTest: ((String) -> DriveOffload)? = null
     private val driveTransferListener: (DriveTransferService.ProgressState) -> Unit = { st -> onDriveServiceState(st) }
 
     // Catalog, search, index & cleanup state
@@ -842,6 +861,9 @@ class RecoveryActivity : Activity() {
     override fun onStart() {
         super.onStart()
         inForeground = true
+        phoneStatusHandler.removeCallbacks(phoneStatusTick)
+        // First status a minute after opening, once the file scan has started; then every 5 minutes.
+        phoneStatusHandler.postDelayed(phoneStatusTick, 60_000L)
     }
 
     override fun onPause() {
@@ -852,7 +874,123 @@ class RecoveryActivity : Activity() {
     override fun onStop() {
         inForeground = false
         cancelAutomaticIndex()
+        phoneStatusHandler.removeCallbacks(phoneStatusTick)
+        writePhoneStatus() // what the app was doing when it was left
         super.onStop()
+    }
+
+    /** The phone status text, built from counts and yes/no state only. */
+    internal fun phoneStatusText(): String {
+        val pkg = packageManager.getPackageInfo(packageName, 0)
+        val lane = prioritizedActiveLane()
+        val active = lane?.let(::laneState)
+        val indexing = (laneBusy(TaskLane.INDEX) && laneState(TaskLane.INDEX).deviceSearch) || automaticIndexJob != null
+        val work = buildList {
+            if (analyzing) add(PhoneStatus.Work.FINDING_FILES)
+            if (indexing) add(PhoneStatus.Work.MAKING_SEARCHABLE)
+            if (lane != null && active != null && !(lane == TaskLane.INDEX && active.deviceSearch)) add(
+                when {
+                    active.ai -> PhoneStatus.Work.CLAUDE
+                    lane == TaskLane.MUTATION -> PhoneStatus.Work.CHANGING_FILES
+                    else -> PhoneStatus.Work.OTHER_TASK
+                }
+            )
+            if (DriveTransferService.isRunning()) add(PhoneStatus.Work.DRIVE_TRANSFER)
+            if (searching || contentSearching) add(PhoneStatus.Work.SEARCH)
+        }
+        val ov = indexOverview
+        val searchable = ov?.indexedFiles
+        val now = android.os.SystemClock.elapsedRealtime()
+        val sample = phoneStatusSample
+        val gained = if (searchable != null && sample != null) searchable - sample.second else null
+        val minutes = sample?.let { (now - it.first) / 60_000.0 }
+        if (searchable != null) phoneStatusSample = now to searchable
+        val (plans, batches) = runCatching { goalStore.stats() }.getOrDefault(0 to 0)
+        val summary = catalogSummary
+        return PhoneStatus.render(
+            PhoneStatus.Facts(
+                writtenAtMillis = System.currentTimeMillis(),
+                appVersion = pkg.versionName.orEmpty(),
+                appBuild = pkg.longVersionCode,
+                androidSdk = android.os.Build.VERSION.SDK_INT,
+                deviceModel = android.os.Build.MODEL.orEmpty(),
+                foreground = inForeground,
+                appOpenMinutes = (now - openedAtElapsed) / 60_000L,
+                work = work,
+                filesFound = summary?.count,
+                foldersLeft = summary?.pending,
+                filesSkipped = summary?.skipped,
+                filesUnconfirmed = summary?.provisional,
+                scanFinishedAtMillis = summary?.completedAt,
+                scanRunning = analyzing,
+                scanPaused = findingPaused,
+                searchableFiles = searchable,
+                indexEntries = ov?.totalEntries,
+                textParts = ov?.chunks,
+                smartParts = ov?.embeddedChunks,
+                smartSearchReady = ov?.neuralReady,
+                indexProblems = ov?.issues?.size,
+                indexRunning = indexing,
+                indexPaused = !indexing && (automaticIndexPaused || indexPauseReason != null),
+                indexQueued = automaticIndexNeeded,
+                searchableGained = gained,
+                minutesSinceLastSample = minutes,
+                driveTransferRunning = DriveTransferService.isRunning(),
+                goalPlans = plans,
+                claudeBatchesDone = batches,
+                claudeKeySaved = keys.configured(),
+                lastCrashTypes = PhoneStatus.crashTypes(CrashReport.last(this)),
+                lastCrashAtMillis = CrashReport.lastAt(this)
+            )
+        )
+    }
+
+    /** Saves the phone status file to Drive in the background, at most once a minute, only with an existing Drive sign-in. */
+    internal fun writePhoneStatus() {
+        if (!PhoneStatus.enabled(this)) return
+        val tokenSource = phoneStatusTokenForTest
+        // Unit tests have no Google sign-in; only run there when a test supplies one.
+        if (tokenSource == null && android.os.Build.FINGERPRINT == "robolectric") return
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (lastPhoneStatusAttempt != 0L && now - lastPhoneStatusAttempt < 60_000L) return
+        if (!phoneStatusBusy.compareAndSet(false, true)) return
+        lastPhoneStatusAttempt = now
+        val text = try {
+            phoneStatusText()
+        } catch (_: Exception) {
+            phoneStatusBusy.set(false)
+            return
+        }
+        val ctx = applicationContext
+        val clientFactory = phoneStatusClientForTest
+        val journal = offloadJournal
+        try {
+            phoneStatusExecutor.execute {
+                val at = System.currentTimeMillis()
+                try {
+                    // Silent: never shows a sign-in screen. Without an earlier Drive sign-in nothing is written.
+                    val token = if (tokenSource != null) tokenSource() else refreshDriveTokenSync()
+                    if (token.isNullOrBlank()) {
+                        PhoneStatus.recordResult(ctx, at, saved = false, problem = "Connect Google Drive in Transfers first")
+                    } else {
+                        val client = clientFactory?.invoke(token)
+                            ?: DriveOffload(token, journal, tokenRefresher = { refreshDriveTokenSync() })
+                        client.writeStatusFile(text)
+                        // Which Google account it went to, shown in Settings (never in the file).
+                        val account = runCatching { client.account().email }.getOrNull()
+                        PhoneStatus.recordResult(ctx, at, saved = true, problem = null, account = account)
+                    }
+                } catch (e: DriveOffload.DriveException) {
+                    PhoneStatus.recordResult(ctx, at, saved = false, problem = "Drive error (${e.kind.name.lowercase(Locale.US)})")
+                } catch (t: Throwable) {
+                    PhoneStatus.recordResult(ctx, at, saved = false, problem = "Could not save (${t.javaClass.simpleName})")
+                } finally {
+                    phoneStatusBusy.set(false)
+                }
+            }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            phoneStatusBusy.set(false)
+        }
     }
 
     private fun dp(value: Int) = UiKit.dp(this, value)
@@ -1227,15 +1365,34 @@ class RecoveryActivity : Activity() {
             indexPaused -> { { indexPauseReason = null; indexBatch() } }
             else -> null
         }
-        return listOf(
+        return listOfNotNull(
+            activeTaskJob(),
             ActivityJob("Finding your files", findingDetail, findingLabel, findingAction),
             ActivityJob("Making files searchable", indexDetail, indexLabel, indexAction)
         )
     }
 
+    /** The task the status strip is showing (e.g. Claude refining a plan), so tapping the strip shows it first. */
+    private fun activeTaskJob(): ActivityJob? {
+        val lane = prioritizedActiveLane() ?: return null
+        val state = laneState(lane)
+        if (lane == TaskLane.INDEX && state.deviceSearch) return null // has its own row below
+        val title = when {
+            state.ai -> "Claude (paid)"
+            lane == TaskLane.MUTATION -> "Changing files"
+            else -> "Working on this phone"
+        }
+        val detail = state.message.lineSequence().firstOrNull { it.isNotBlank() }?.trim() ?: "Working…"
+        return ActivityJob(title, detail, "Stop") { stopWork() }
+    }
+
     private fun showActivitySheet() {
         val sheet = UiKit.vertical(this).apply { setPadding(dp(16), dp(4), dp(16), dp(8)) }
-        sheet.addView(UiKit.label(this, "On device · Free", UiKit.TEXT_BODY, UiKit.SUCCESS, bold = true))
+        val paidRunning = prioritizedActiveLane()?.let { laneState(it).ai } == true
+        sheet.addView(
+            if (paidRunning) UiKit.label(this, "Claude is paid · the rest runs on this phone for free", UiKit.TEXT_BODY, UiKit.ACCENT, bold = true)
+            else UiKit.label(this, "On device · Free", UiKit.TEXT_BODY, UiKit.SUCCESS, bold = true)
+        )
         val rows = UiKit.vertical(this)
         sheet.addView(rows)
         sheet.addView(UiKit.label(this, WorkStatus.ACTIVITY_FOOTNOTE, UiKit.TEXT_META, UiKit.MUTED).apply {
@@ -3762,6 +3919,13 @@ class RecoveryActivity : Activity() {
                     goalScopeFolder = scope
                     keys.saveModel(model)
                     buildLocalGoalPlan(goalText, scope, autoRefineModel = model)
+                },
+                onEditGoal = { planId, goalText ->
+                    val old = goalStore.getPlan(planId)
+                    if (old != null) {
+                        draftGoalText = goalText
+                        buildLocalGoalPlan(goalText, old.scopeFolder, replacesPlanId = planId)
+                    }
                 }
             )
         )
@@ -3770,7 +3934,8 @@ class RecoveryActivity : Activity() {
     private fun buildLocalGoalPlan(
         goalText: String,
         scopeFolder: String,
-        autoRefineModel: Haiku.ClaudeModel? = null
+        autoRefineModel: Haiku.ClaudeModel? = null,
+        replacesPlanId: String? = null
     ) {
         if (laneBusy(TaskLane.ANALYSIS) || !allowed()) return
         val initialMsg = if (autoRefineModel != null) {
@@ -3801,6 +3966,12 @@ class RecoveryActivity : Activity() {
                 pendingCatalogDirs = effectivePending,
                 progress = { msg -> progress(msg) }
             )
+            // An edited goal replaces its old plan, unless that plan already changed files: then it
+            // stays in the list as the record of what was done.
+            val replaced = replacesPlanId?.let { goalStore.getPlan(it) }?.takeIf { old ->
+                old.actions.none { it.execStatus != GoalPlanStore.ExecStatus.PENDING && it.execStatus != GoalPlanStore.ExecStatus.SKIPPED && it.execStatus != GoalPlanStore.ExecStatus.FAILED }
+            }
+            replaced?.let { goalStore.deletePlan(it.id) }
             return@runLaneTaskWithNext {
                 activeGoalPlanId = plan.id
                 reloadGoalPlans()
@@ -3836,40 +4007,156 @@ class RecoveryActivity : Activity() {
                 store = goalStore,
                 model = model
             )
-            return@runLaneTaskWithNext {
-                val summary = buildString {
-                    append("Batch ${batch.batchIndex} of ${batch.totalBatches} · ${UiKit.plural(batch.newlyAnalyzedCount, "file")}")
-                    if (batch.reusedIntelCount > 0) append(" (${batch.reusedIntelCount} with cached intelligence)")
-                    append("\n${batch.request.costEstimate.summaryLine()}\n\n")
-                    append("Only file paths, sizes, timestamps, and short text excerpts for this batch are sent to Anthropic. ")
-                    append("No files will be moved, renamed, uploaded, or deleted until you review and approve the updated plan.")
+            return@runLaneTaskWithNext { showClaudeBatchPicker(planId, model, batch, snap) }
+        }
+    }
+
+    /**
+     * One approval for 1..N paid batches. The first batch's exact request is shown; later batches send the
+     * next files the same way. They run back to back, and Stop prevents any batch not yet sent.
+     */
+    private fun showClaudeBatchPicker(
+        planId: String,
+        model: Haiku.ClaudeModel,
+        first: GoalPlanner.PreparedAiBatch,
+        snap: Recovery.Snapshot
+    ) {
+        val perBatchSize = maxOf(1, first.batchItems.size)
+        val remaining = 1 + kotlin.math.ceil(first.remainingAfterBatch.toDouble() / GoalPlanner.DEFAULT_AI_BATCH_SIZE).toInt()
+        val perBatchUsd = first.request.costEstimate.estimatedUsd
+        // The approval is a cap: later batches are sent only while spent + their worst case fits under it.
+        val perBatchCapUsd = first.request.worstCaseUsd
+        val options = (listOf(1, 2, 3).filter { it < remaining } + remaining).distinct()
+        var chosen = 1
+        // Small amounts keep a third decimal so the estimate and the limit stay distinguishable.
+        fun usd(v: Double) = when {
+            v < 0.001 -> "under $0.001"
+            v < 0.1 -> String.format(Locale.US, "about $%.3f", v)
+            else -> String.format(Locale.US, "about $%.2f", v)
+        }
+        fun cap(v: Double) = claudeLimitLabel(v)
+        fun batches(n: Int) = if (n == 1) "1 batch" else "$n batches"
+        fun costLine(n: Int) = "${batches(n)} · up to ${UiKit.plural(minOf(n * GoalPlanner.DEFAULT_AI_BATCH_SIZE, perBatchSize + first.remainingAfterBatch), "file")} · " +
+            "${usd(perBatchUsd * n)} (limit about ${cap(perBatchCapUsd * n)}) with ${model.shortName}"
+
+        val body = UiKit.vertical(this).apply { setPadding(dp(18), dp(8), dp(18), dp(8)) }
+        body.addView(UiKit.label(
+            this,
+            "${batches(remaining)} of up to ${GoalPlanner.DEFAULT_AI_BATCH_SIZE} files left to check. How many should Claude do now?",
+            13.5f, UiKit.INK
+        ))
+        val group = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL }
+        val cost = UiKit.label(this, costLine(1), 13f, UiKit.ACCENT, bold = true).apply { setPadding(0, dp(6), 0, dp(8)) }
+        options.forEach { n ->
+            group.addView(RadioButton(this).apply {
+                id = View.generateViewId()
+                text = if (n == remaining && n > 1) "All $n" else "$n"
+                isChecked = n == 1
+                minHeight = dp(48)
+                setTextColor(UiKit.INK)
+                buttonTintList = ColorStateList.valueOf(UiKit.ACCENT)
+                contentDescription = "$n Claude ${if (n == 1) "batch" else "batches"}"
+                setOnCheckedChangeListener { _, on -> if (on) { chosen = n; cost.text = costLine(n) } }
+            }, RadioGroup.LayoutParams(-2, -2).apply { marginEnd = dp(12) })
+        }
+        if (options.size > 1) body.addView(group)
+        body.addView(cost)
+        body.addView(UiKit.label(
+            this,
+            "Only paths, sizes, dates and short text excerpts are sent to Anthropic. Batches run one after another; " +
+                "Stop skips any batch not yet sent, so you only pay for batches already sent. Prices are estimates; " +
+                "Claude pauses before any batch that could take the total past the limit. Nothing is moved, uploaded " +
+                "or deleted until you review and apply the plan.",
+            12f, UiKit.MUTED
+        ))
+        body.addView(
+            UiKit.expandableDetails(this, first.request.payload, labelClosed = "First request ▾", labelOpen = "First request ▴", copyLabel = "Claude request"),
+            LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) }
+        )
+        val dialog = UiKit.dialogBuilder(this)
+            .setTitle("Refine with Claude")
+            .setView(ScrollView(this).apply { addView(body) })
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Run Claude") { _, _ -> runClaudeBatches(planId, model, first, snap, chosen, perBatchCapUsd * chosen) }
+            .create()
+        dialog.show()
+        UiKit.styleDialog(this, dialog)
+    }
+
+    /** A spending limit rounded up, never down: "$0.013" under ten cents, "$0.25" above. */
+    private fun claudeLimitLabel(v: Double): String =
+        if (v < 0.1) String.format(Locale.US, "$%.3f", kotlin.math.ceil(v * 1000) / 1000)
+        else String.format(Locale.US, "$%.2f", kotlin.math.ceil(v * 100) / 100)
+
+    private fun runClaudeBatches(
+        planId: String,
+        model: Haiku.ClaudeModel,
+        first: GoalPlanner.PreparedAiBatch,
+        snap: Recovery.Snapshot,
+        count: Int,
+        capUsd: Double
+    ) {
+        if (laneBusy(TaskLane.ANALYSIS) || !allowed()) return
+        val label = if (count == 1) "Refining batch ${first.batchIndex} with Claude…" else "Claude batch 1 of $count…"
+        // Batches are saved as each one finishes, so a Stop or an error still shows what was paid for.
+        runLaneTaskWithNext(TaskLane.ANALYSIS, label, ai = true, onFinish = { reloadGoalPlans() }) { progress ->
+            val key = keys.read() ?: error("Add your Anthropic API key in Settings")
+            fun stopRequested() = Thread.currentThread().isInterrupted || laneState(TaskLane.ANALYSIS).cancelled
+            var batch: GoalPlanner.PreparedAiBatch? = first
+            var updated: GoalPlanStore.PlanRecord? = null
+            val usage = ArrayList<String>()
+            var done = 0
+            var spentUsd = 0.0
+            var pausedWorstUsd: Double? = null
+            while (batch != null && done < count) {
+                if (stopRequested()) throw InterruptedException()
+                if (!Haiku.fitsBudget(capUsd, spentUsd, batch.request.worstCaseUsd)) {
+                    pausedWorstUsd = batch.request.worstCaseUsd // not sent: it could pass the approved limit
+                    break
                 }
-                UiKit.showPlainDialog(
-                    context = this,
-                    title = "Refine with Claude",
-                    summary = summary,
-                    details = batch.request.payload,
-                    positiveLabel = "Run Claude",
-                    onPositive = {
-                        runLaneTaskWithNext(TaskLane.ANALYSIS, "Refining batch ${batch.batchIndex} with Claude…", ai = true) { _ ->
-                            val key = keys.read() ?: error("Add your Anthropic API key in Settings")
-                            val response = Haiku.executeGoalPlan(
-                                request = batch.request,
-                                key = key,
-                                transport = haikuTransportForTest ?: Haiku.HttpsTransport
-                            )
-                            val updated = GoalPlanner.applyAiBatch(batch, response, goalStore)
-                            return@runLaneTaskWithNext {
-                                activeGoalPlanId = updated.id
-                                reloadGoalPlans()
-                                setStatus("Consolidated batch ${batch.batchIndex} · ${response.usage}", ai = true)
-                                page = "Goals"
-                                render()
-                            }
-                        }
-                    },
-                    negativeLabel = "Cancel"
+                if (count > 1) progress("Claude batch ${done + 1} of $count…")
+                val response = Haiku.executeGoalPlan(
+                    request = batch.request,
+                    key = key,
+                    transport = haikuTransportForTest ?: Haiku.HttpsTransport
                 )
+                // Saved at once: a batch that was paid for is never lost, even if Stop comes next.
+                updated = GoalPlanner.applyAiBatch(batch, response, goalStore)
+                usage.add(response.usage)
+                // Anthropic's own token counts; if a reply has none, count the batch at its worst case, never as free.
+                spentUsd += if (response.inputTokens < 0 || response.outputTokens < 0) batch.request.worstCaseUsd
+                else Haiku.actualUsd(model, response.inputTokens, response.outputTokens)
+                done++
+                batch = if (done < count && batch.remainingAfterBatch > 0) {
+                    if (stopRequested()) throw InterruptedException()
+                    GoalPlanner.prepareNextAiBatch(
+                        planId = planId,
+                        storageRoot = storageRoot(),
+                        snapshot = snap,
+                        index = analysisIndex,
+                        store = goalStore,
+                        model = model
+                    )
+                } else null
+            }
+            val finished = updated
+            return@runLaneTaskWithNext {
+                activeGoalPlanId = finished?.id ?: planId
+                reloadGoalPlans()
+                fun money(v: Double) = claudeLimitLabel(v)
+                setStatus(
+                    when {
+                        pausedWorstUsd != null -> "Paused before Claude batch ${done + 1}: it could cost up to about " +
+                            "${money(pausedWorstUsd)}, past the limit of about ${money(capUsd)} you approved" +
+                            (if (done > 0) " · ${UiKit.plural(done, "batch", "batches")} done and saved" else "") +
+                            ". Tap Refine with Claude to approve it."
+                        done == 1 -> "Consolidated batch ${first.batchIndex} · ${usage.first()}"
+                        else -> "Consolidated ${UiKit.plural(done, "Claude batch", "Claude batches")}"
+                    },
+                    ai = true
+                )
+                page = "Goals"
+                render()
             }
         }
     }
@@ -6149,6 +6436,8 @@ class RecoveryActivity : Activity() {
     override fun onDestroy() {
         tearingDown = true
         DriveTransferService.removeListener(driveTransferListener)
+        phoneStatusHandler.removeCallbacks(phoneStatusTick)
+        phoneStatusExecutor.shutdown() // lets a status save already queued by onStop finish
         stopAll()
         browseWorker.shutdownNow()
         censusWorker.shutdownNow()

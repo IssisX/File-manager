@@ -24,7 +24,7 @@ object CrashReport {
                         cause=current.cause?.takeIf{it!==current}
                     }
                 }
-                prefs.edit().putString("last",text.take(12000)).commit()
+                prefs.edit().putString("last",text.take(12000)).putLong("lastAt",System.currentTimeMillis()).commit()
             }catch(_:Throwable){}
             finally {
                 if(previous!=null)previous.uncaughtException(thread,error)
@@ -34,4 +34,5 @@ object CrashReport {
         installed=true
     }
     fun last(context:Context):String?=context.getSharedPreferences("local_crash",Context.MODE_PRIVATE).getString("last",null)
+    fun lastAt(context:Context):Long?=context.getSharedPreferences("local_crash",Context.MODE_PRIVATE).getLong("lastAt",0L).takeIf{it>0L}
 }

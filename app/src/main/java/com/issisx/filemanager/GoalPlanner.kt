@@ -1058,7 +1058,7 @@ object GoalPlanner {
         val alreadyAiAnalyzed = plan.actions
             .filter { it.sourceBatch >= 1 || it.execStatus == GoalPlanStore.ExecStatus.DONE || it.execStatus == GoalPlanStore.ExecStatus.QUEUED_DRIVE }
             .map { it.sourcePath }
-            .toSet()
+            .toSet() + store.claudeCheckedPaths(planId)
 
         // Priority order: (1) current local-only plan actions, (2) remaining largest/most recent scoped files
         val orderedPool = LinkedHashMap<String, Recovery.Item>()
@@ -1242,6 +1242,9 @@ object GoalPlanner {
         val coverage = buildString {
             append("Analyzed $analyzedSoFar of ${existing.totalCatalogFiles} file(s)")
             append(" · ${batch.batchIndex} of ${batch.totalBatches} Claude batch(es) consolidated")
+            if (response.coveredFiles in 0 until batch.batchItems.size) {
+                append(" · Claude named ${response.coveredFiles} of ${batch.batchItems.size} in this batch; the rest keep their earlier plan")
+            }
             if (batch.reusedIntelCount > 0) append(" · ${batch.reusedIntelCount} reused cached intelligence")
             if (batch.remainingAfterBatch > 0) append(" · ${batch.remainingAfterBatch} more candidate(s) available")
             append(".")
@@ -1258,7 +1261,11 @@ object GoalPlanner {
             aiSummary = response.summary.ifBlank { existing.aiSummary },
             aiUsageSummary = usageLine
         )
-        return store.consolidateBatch(batch.planId, newActions, updatedHeader)
+        val saved = store.consolidateBatch(batch.planId, newActions, updatedHeader)
+        // Every file sent in this batch counts as checked, named in the reply or not. Files Claude didn't
+        // name keep their earlier plan untouched (silence is not a verdict) and are not sent again.
+        store.markClaudeChecked(batch.planId, batch.batchItems.map { it.path }, batch.batchIndex)
+        return saved
     }
 
     private fun detectTopic(

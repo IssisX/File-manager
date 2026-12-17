@@ -31,7 +31,7 @@ class ApiKeyStore(context: Context) {
         }
     }
 
-    fun configured(): Boolean = prefs.contains("cipher")
+    fun configured(): Boolean = keyOverrideForTest != null || prefs.contains("cipher")
 
     fun save(value: String) {
         require(value.isNotBlank() && value.length <= 512)
@@ -47,6 +47,7 @@ class ApiKeyStore(context: Context) {
     }
 
     fun read(): String? {
+        keyOverrideForTest?.let { return it }
         val sealed = prefs.getString("cipher", null) ?: return null
         val iv = prefs.getString("iv", null) ?: error("Saved API key is incomplete")
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -64,5 +65,10 @@ class ApiKeyStore(context: Context) {
 
     fun saveModel(model: Haiku.ClaudeModel) {
         check(prefs.edit().putString("claude_model", model.id).commit()) { "Could not save model preference" }
+    }
+
+    companion object {
+        /** Robolectric has no Android keystore; tests stand in a fake key here. Never set in the app. */
+        internal var keyOverrideForTest: String? = null
     }
 }

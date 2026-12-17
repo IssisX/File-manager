@@ -318,6 +318,82 @@ class GoalDrivenManagementTest {
     }
 
     @Test
+    fun claudeReplyNamingOnlySomeFilesIsKeptAndTheRestAreNotSentAgain() {
+        // Made-up project name. On the phone, Claude named 1 of 60 files and the whole paid reply was thrown away.
+        val files = (1..9).map { writeFile("Download/zephyr_part_$it.txt", "Zephyr project notes part $it") }
+        val snap = Recovery.scan(rootDir)
+        val localPlan = GoalPlanner.buildLocalPlan(
+            goalText = "Find my old Zephyr project files and delete them",
+            scopeFolder = "",
+            storageRoot = rootDir,
+            snapshot = snap,
+            index = null,
+            store = store,
+            selectedModel = Haiku.ClaudeModel.SONNET
+        )
+        val localByPath = localPlan.actions.associateBy { it.sourcePath }
+
+        val batch1 = GoalPlanner.prepareNextAiBatch(localPlan.id, rootDir, snap, null, store, Haiku.ClaudeModel.SONNET, batchSize = 3)
+        assertEquals(3, batch1.batchItems.size)
+        val partial = object : Haiku.Transport {
+            override fun post(url: String, apiKey: String, payload: String): Pair<Int, String> = 200 to fakeClaudeEnvelope(
+                summary = "Only one file is clearly part of the project.",
+                proposals = listOf(
+                    JSONObject()
+                        .put("title", "Zephyr project")
+                        .put("action", "DELETE")
+                        .put("targetDir", "")
+                        .put("newName", "")
+                        .put("topic", "Zephyr")
+                        .put("projectTag", "zephyr")
+                        .put("evidence", "Inside-file text names the project.")
+                        .put("uncertainty", "Check before deleting.")
+                        .put("confidence", "HIGH")
+                        .put("refs", JSONArray(listOf(1)))
+                )
+            )
+        }
+        val response = Haiku.executeGoalPlan(batch1.request, "sk-ant-test", partial)
+        assertEquals(1, response.coveredFiles)
+        val after = GoalPlanner.applyAiBatch(batch1, response, store)
+
+        assertTrue("Coverage says how many Claude named: ${after.coverageSummary}", after.coverageSummary.contains("Claude named 1 of 3"))
+        // Silence is not a verdict: files Claude left out keep their earlier local plan exactly.
+        batch1.batchItems.drop(1).forEach { item ->
+            val before = localByPath[item.path]
+            val now = after.actions.firstOrNull { it.sourcePath == item.path }
+            if (before == null) {
+                assertNull("No action invented for a file Claude did not name", now)
+            } else {
+                assertNotNull(now)
+                assertEquals(before.actionType, now!!.actionType)
+                assertEquals(before.included, now.included)
+                assertEquals("Not labelled as a Claude finding", 0, now.sourceBatch)
+            }
+        }
+        // A named DELETE is never pre-checked.
+        assertFalse(after.actions.first { it.sourcePath == batch1.batchItems[0].path }.included)
+
+        // The next paid batch sends only files Claude has not seen yet.
+        val batch2 = GoalPlanner.prepareNextAiBatch(localPlan.id, rootDir, snap, null, store, Haiku.ClaudeModel.SONNET, batchSize = 3)
+        val firstPaths = batch1.batchItems.map { it.path }.toSet()
+        assertTrue("Batch 2 must not resend batch 1 files", batch2.batchItems.none { it.path in firstPaths })
+        assertEquals(3, batch2.batchItems.size)
+
+        // Saving batch 2 rewrites the plan row; what Claude already saw must survive that (3rd batch and later).
+        val silent = object : Haiku.Transport {
+            override fun post(url: String, apiKey: String, payload: String): Pair<Int, String> =
+                200 to fakeClaudeEnvelope(summary = "Nothing clearly belongs to the project.", proposals = emptyList())
+        }
+        GoalPlanner.applyAiBatch(batch2, Haiku.executeGoalPlan(batch2.request, "sk-ant-test", silent), store)
+        val batch3 = GoalPlanner.prepareNextAiBatch(localPlan.id, rootDir, snap, null, store, Haiku.ClaudeModel.SONNET, batchSize = 3)
+        val seen = firstPaths + batch2.batchItems.map { it.path }
+        assertTrue("Batch 3 must not resend batch 1 or 2 files: ${batch3.batchItems.map { it.path }}", batch3.batchItems.none { it.path in seen })
+        assertEquals(files.size - 6, batch3.batchItems.size)
+        assertEquals(6, store.claudeCheckedPaths(localPlan.id).size)
+    }
+
+    @Test
     fun multiBatchClaudeRefinementConsolidatesBatchesPreservesUserEditsAndBlocksUnsafeTargets() {
         val f1 = writeFile("Download/q1_invoice.txt", "Client Acme Q1 invoice 2026")
         val f2 = writeFile("Documents/q2_invoice.txt", "Client Acme Q2 invoice 2026")
@@ -1561,5 +1637,24 @@ class GoalDrivenManagementTest {
         val gone = Recovery.Item(java.io.File(dir, "missing.txt"), "missing.txt", 9, 1_000L)
         assertEquals(9L to 1_000L, GoalPlanner.liveMeta(gone))
         dir.deleteRecursively()
+    }
+
+    @Test
+    fun aLaterBatchMuchLargerThanTheFirstDoesNotFitTheApprovedLimit() {
+        fun batch(excerpt: String) = Haiku.prepareGoalPlan(
+            goal = "Find old Zephyr project files",
+            candidates = (1..60).map { Haiku.Candidate("Documents/zephyr_$it.txt", excerpt, 100L, 1_000L) },
+            model = Haiku.ClaudeModel.SONNET
+        )
+        val short = batch("short")
+        val long = batch("x".repeat(500))
+        assertTrue("The cap is above the estimate", short.worstCaseUsd > short.costEstimate.estimatedUsd)
+        assertTrue("Long excerpts make a materially larger request", long.worstCaseUsd > short.worstCaseUsd * 1.2)
+        val cap = short.worstCaseUsd * 2 // what the picker shows for two batches
+        val typicalSpent = Haiku.actualUsd(Haiku.ClaudeModel.SONNET, short.costEstimate.estimatedInputTokens, short.costEstimate.estimatedOutputTokens)
+        assertTrue("A same-size second batch fits", Haiku.fitsBudget(cap, typicalSpent, short.worstCaseUsd))
+        // The first batch used its whole allowance; the larger second one could pass the shown limit, so it is not sent.
+        assertFalse("A much larger second batch waits for a new approval", Haiku.fitsBudget(cap, short.worstCaseUsd, long.worstCaseUsd))
+        assertFalse("Already at the limit: nothing more is sent", Haiku.fitsBudget(cap, cap, 0.0001))
     }
 }

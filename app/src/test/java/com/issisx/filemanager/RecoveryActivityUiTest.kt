@@ -23,6 +23,7 @@ import android.widget.GridView
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.ProgressBar
+import android.widget.RadioButton
 import android.widget.TextView
 import androidx.test.core.app.ApplicationProvider
 import org.junit.After
@@ -1166,7 +1167,7 @@ class RecoveryActivityUiTest {
 
     @Test
     @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
-    fun settingsExposesSelectableClaudeModelsWithHaikuDefaultAndCostGuidance() {
+    fun settingsKeepsOnlyTheClaudeKeyAndLeavesTheModelChoiceToTheGoalPlanner() {
         val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
         try {
             val activity = controller.get()
@@ -1182,24 +1183,10 @@ class RecoveryActivityUiTest {
             measureAndLayout(dlgRoot, 700, 1600)
 
             val texts = visibleTexts(dlgRoot)
-            assertTrue("Lowest Claude chip visible: $texts", texts.contains("Haiku · $0.10"))
-            assertTrue("Middle Claude chip visible: $texts", texts.contains("Sonnet · $2.00"))
-            assertTrue("Highest Claude chip visible: $texts", texts.contains("Opus · $4.00"))
-            assertTrue("Local-first $0 guidance visible: $texts", texts.any { it.contains("$0") })
+            assertFalse("No model chips in Settings: $texts", texts.any { it.startsWith("Haiku · ") || it.startsWith("Sonnet · ") || it.startsWith("Opus · ") })
+            assertTrue("Key controls stay in Settings: $texts", texts.contains("Get API key"))
+            assertTrue("Settings points to where the model is picked: $texts", texts.any { it.contains("Goal planner") })
             assertEquals(Haiku.ClaudeModel.HAIKU, ApiKeyStore(activity).selectedModel())
-
-            // Switch to Sonnet and verify persistence + live cost guidance update
-            collectViews(dlgRoot).filterIsInstance<Button>().first { it.text == "Sonnet · $2.00" }.performClick()
-            Shadows.shadowOf(activity.mainLooper).idle()
-            measureAndLayout(dlgRoot, 700, 1600)
-            assertEquals(Haiku.ClaudeModel.SONNET, ApiKeyStore(activity).selectedModel())
-            val updatedTexts = visibleTexts(dlgRoot)
-            assertTrue("Higher Claude cost guidance updated: $updatedTexts", updatedTexts.any { it.contains("20×") })
-
-            // Switch to the highest tier and verify persistence
-            collectViews(dlgRoot).filterIsInstance<Button>().first { it.text == "Opus · $4.00" }.performClick()
-            Shadows.shadowOf(activity.mainLooper).idle()
-            assertEquals(Haiku.ClaudeModel.OPUS, ApiKeyStore(activity).selectedModel())
             dialog.dismiss()
         } finally {
             controller.pause().stop().destroy()
@@ -1305,6 +1292,280 @@ class RecoveryActivityUiTest {
         } catch (t: Throwable) {
             runCatching { controller.pause().stop().destroy() }
             throw t
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun goalPlanEditsItsGoalShowsClaudeWorkWhenTappedAndKeepsAPartialClaudeReply() {
+        // Made-up project name; nothing here comes from a real phone.
+        (1..4).forEach { n ->
+            File(tempStorageRoot, "Download/zephyr_part_$n.txt").apply {
+                parentFile?.mkdirs()
+                writeText("Zephyr project notes part $n")
+            }
+        }
+        ApiKeyStore.keyOverrideForTest = "sk-ant-test"
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        try {
+            val activity = controller.get()
+            val decor = activity.window.decorView
+            waitForText(activity, decor, 720, 1600) { it.contains("Goal planner") }
+            var row: View? = collectViews(decor).filterIsInstance<TextView>().first { it.text == "Goal planner" }
+            while (row != null && !row.isClickable) row = row.parent as? View
+            row!!.performClick()
+            waitForText(activity, decor, 720, 1600) { it.contains("Build local plan ($0)") }
+            collectViews(decor).filterIsInstance<EditText>().first { it.contentDescription == "File management goal" }
+                .setText("Find my old Zephyr project files and delete them")
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Build local plan ($0)" }.performClick()
+            val planTexts = waitForText(activity, decor, 720, 1600) { it.any { t -> t.startsWith("Proposed actions (") } && it.contains("Edit goal") }
+            assertTrue("Plan offers Edit goal: $planTexts", planTexts.contains("Edit goal"))
+            assertFalse("Delete plan never says it only finds files: $planTexts", planTexts.any { it.contains("only finds files") })
+            if (planTexts.any { it == "Delete" }) {
+                assertTrue("Unchecked deletes are called unchecked: $planTexts", planTexts.contains("Nothing checked yet"))
+            }
+
+            // 1) Edit the goal: the plan is rebuilt for the new words and the old plan is replaced.
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Edit goal" }.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            val editDlg = ShadowAlertDialog.getLatestAlertDialog()!!
+            collectViews(editDlg.window!!.decorView).filterIsInstance<EditText>().first { it.contentDescription == "Goal" }
+                .setText("Find old Zephyr project files and delete them")
+            editDlg.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+            val rebuilt = waitForText(activity, decor, 720, 1600) { it.contains("Find old Zephyr project files and delete them") }
+            assertTrue("Plan shows the edited goal: $rebuilt", rebuilt.contains("Find old Zephyr project files and delete them"))
+            val ctx = ApplicationProvider.getApplicationContext<Context>()
+            val plans = GoalPlanStore(ctx).let { st -> st.listPlans().also { st.close() } }
+            assertEquals("Edited goal replaces the old plan: ${plans.map { it.goalText }}", 1, plans.size)
+
+            // 2) A paid batch: the picker approves once; while Claude works, tapping the strip shows that work.
+            activity.haikuTransportForTest = object : Haiku.Transport {
+                override fun post(url: String, apiKey: String, payload: String): Pair<Int, String> {
+                    entered.countDown()
+                    release.await(10, TimeUnit.SECONDS)
+                    val inner = org.json.JSONObject().put("summary", "One file clearly matches.").put(
+                        "proposals", org.json.JSONArray().put(
+                            org.json.JSONObject().put("title", "Zephyr notes").put("action", "DELETE").put("targetDir", "")
+                                .put("newName", "").put("topic", "Zephyr").put("projectTag", "zephyr")
+                                .put("evidence", "Text names the project.").put("uncertainty", "Check first.")
+                                .put("confidence", "HIGH").put("refs", org.json.JSONArray().put(1))
+                        )
+                    ).toString()
+                    return 200 to org.json.JSONObject().put("stop_reason", "end_turn")
+                        .put("content", org.json.JSONArray().put(org.json.JSONObject().put("type", "text").put("text", inner)))
+                        .put("usage", org.json.JSONObject().put("input_tokens", 500).put("output_tokens", 80)).toString()
+                }
+            }
+            waitForText(activity, decor, 720, 1600) { it.contains("Refine with Claude (Batch 1)") }
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Refine with Claude (Batch 1)" }.performClick()
+            val picker = run {
+                val deadline = System.currentTimeMillis() + 5_000L
+                var d: AlertDialog? = null
+                while (System.currentTimeMillis() < deadline) {
+                    Shadows.shadowOf(activity.mainLooper).idle()
+                    d = ShadowAlertDialog.getLatestAlertDialog()
+                    if (d != null && d.isShowing && visibleTexts(d.window!!.decorView).any { it.startsWith("1 batch") }) break
+                    Thread.sleep(25)
+                }
+                d!!
+            }
+            val pickerTexts = visibleTexts(picker.window!!.decorView)
+            assertTrue("Picker shows the batch count and cost: $pickerTexts", pickerTexts.any { it.startsWith("1 batch") && it.contains("about") || it.startsWith("1 batch") && it.contains("under") })
+            picker.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+            // Dialog button clicks are delivered through the main looper.
+            var started = false
+            val startDeadline = System.currentTimeMillis() + 5_000L
+            while (!started && System.currentTimeMillis() < startDeadline) {
+                Shadows.shadowOf(activity.mainLooper).idle()
+                started = entered.await(25, TimeUnit.MILLISECONDS)
+            }
+            assertTrue("Claude request started", started)
+            waitForText(activity, decor, 720, 1600) { it.any { t -> t.startsWith("Refining batch 1") } }
+            collectViews(decor).first { it.contentDescription == "Activity" }.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            val sheet = ShadowAlertDialog.getLatestAlertDialog()!!
+            measureAndLayout(sheet.window!!.decorView, 700, 1600)
+            val sheetTexts = visibleTexts(sheet.window!!.decorView)
+            assertTrue("Tapping the strip shows the Claude work first: $sheetTexts", sheetTexts.contains("Claude (paid)"))
+            assertTrue("The Claude row can be stopped: $sheetTexts", sheetTexts.contains("Stop"))
+            sheet.dismiss()
+
+            release.countDown()
+            val done = waitForText(activity, decor, 720, 1600) { it.any { t -> t.startsWith("Consolidated batch 1") } }
+            assertTrue("Partial Claude reply is kept: $done", done.any { it.startsWith("Consolidated batch 1") })
+            assertFalse("No coverage error: $done", done.any { it.contains("Incomplete plan coverage") })
+        } finally {
+            release.countDown()
+            ApiKeyStore.keyOverrideForTest = null
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun approvingSeveralClaudeBatchesThenStoppingSendsNoMoreAndKeepsWhatWasPaidFor() {
+        (1..130).forEach { n ->
+            File(tempStorageRoot, "Download/zephyr_part_$n.txt").apply {
+                parentFile?.mkdirs()
+                writeText("Zephyr project notes part $n")
+            }
+        }
+        ApiKeyStore.keyOverrideForTest = "sk-ant-test"
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
+        val calls = java.util.concurrent.atomic.AtomicInteger(0)
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        try {
+            val activity = controller.get()
+            val decor = activity.window.decorView
+            waitForText(activity, decor, 720, 1600) { it.contains("Goal planner") }
+            var row: View? = collectViews(decor).filterIsInstance<TextView>().first { it.text == "Goal planner" }
+            while (row != null && !row.isClickable) row = row.parent as? View
+            row!!.performClick()
+            waitForText(activity, decor, 720, 1600) { it.contains("Build local plan ($0)") }
+            collectViews(decor).filterIsInstance<EditText>().first { it.contentDescription == "File management goal" }
+                .setText("Find my old Zephyr project files and delete them")
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Build local plan ($0)" }.performClick()
+            waitForText(activity, decor, 720, 1600) { it.contains("Refine with Claude (Batch 1)") }
+
+            activity.haikuTransportForTest = object : Haiku.Transport {
+                override fun post(url: String, apiKey: String, payload: String): Pair<Int, String> {
+                    calls.incrementAndGet()
+                    entered.countDown()
+                    // Like a real network read: Stop cannot cut off a request already sent.
+                    var interrupted = false
+                    while (true) {
+                        try { release.await(10, TimeUnit.SECONDS); break } catch (_: InterruptedException) { interrupted = true }
+                    }
+                    if (interrupted) Thread.currentThread().interrupt()
+                    val inner = org.json.JSONObject().put("summary", "ok").put("proposals", org.json.JSONArray()).toString()
+                    return 200 to org.json.JSONObject().put("stop_reason", "end_turn")
+                        .put("content", org.json.JSONArray().put(org.json.JSONObject().put("type", "text").put("text", inner)))
+                        .put("usage", org.json.JSONObject().put("input_tokens", 500).put("output_tokens", 20)).toString()
+                }
+            }
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Refine with Claude (Batch 1)" }.performClick()
+            var picker: AlertDialog? = null
+            val pickDeadline = System.currentTimeMillis() + 8_000L
+            while (System.currentTimeMillis() < pickDeadline) {
+                Shadows.shadowOf(activity.mainLooper).idle()
+                val d = ShadowAlertDialog.getLatestAlertDialog()
+                if (d != null && d.isShowing && collectViews(d.window!!.decorView).any { it is RadioButton }) { picker = d; break }
+                Thread.sleep(25)
+            }
+            assertNotNull("Batch picker opened", picker)
+            val radios = collectViews(picker!!.window!!.decorView).filterIsInstance<RadioButton>()
+            assertEquals("Choices 1, 2 and All: ${radios.map { it.text }}", listOf("1", "2", "All 3"), radios.map { it.text.toString() })
+            assertTrue("Starts on one batch", radios.first().isChecked)
+            radios.last().performClick()
+            measureAndLayout(picker.window!!.decorView, 700, 1600)
+            assertTrue("Cost follows the choice: ${visibleTexts(picker.window!!.decorView)}",
+                visibleTexts(picker.window!!.decorView).any { it.startsWith("3 batches") })
+            picker.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+
+            var started = false
+            val startDeadline = System.currentTimeMillis() + 5_000L
+            while (!started && System.currentTimeMillis() < startDeadline) {
+                Shadows.shadowOf(activity.mainLooper).idle()
+                started = entered.await(25, TimeUnit.MILLISECONDS)
+            }
+            assertTrue("First batch sent", started)
+            waitForText(activity, decor, 720, 1600) { it.contains("Stop") }
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Stop" }.performClick()
+            release.countDown()
+            waitForText(activity, decor, 720, 1600) { it.contains("Stopped") }
+
+            assertEquals("Stop sends no further batch", 1, calls.get())
+            val ctx = ApplicationProvider.getApplicationContext<Context>()
+            val store = GoalPlanStore(ctx)
+            try {
+                val plan = store.listPlans().single()
+                assertEquals("The batch already paid for is kept", 1, plan.batchesCompleted)
+                assertEquals(60, store.claudeCheckedPaths(plan.id).size)
+            } finally {
+                store.close()
+            }
+        } finally {
+            release.countDown()
+            ApiKeyStore.keyOverrideForTest = null
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun approvedClaudeBatchesPauseBeforeOneThatCouldPassTheShownLimit() {
+        (1..130).forEach { n ->
+            File(tempStorageRoot, "Download/zephyr_part_$n.txt").apply {
+                parentFile?.mkdirs()
+                writeText("Zephyr project notes part $n")
+            }
+        }
+        ApiKeyStore.keyOverrideForTest = "sk-ant-test"
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
+        val calls = AtomicInteger(0)
+        try {
+            val activity = controller.get()
+            val decor = activity.window.decorView
+            waitForText(activity, decor, 720, 1600) { it.contains("Goal planner") }
+            clickRow(decor, "Goal planner")
+            waitForText(activity, decor, 720, 1600) { it.contains("Build local plan ($0)") }
+            collectViews(decor).filterIsInstance<EditText>().first { it.contentDescription == "File management goal" }
+                .setText("Find my old Zephyr project files and delete them")
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Build local plan ($0)" }.performClick()
+            waitForText(activity, decor, 720, 1600) { it.contains("Refine with Claude (Batch 1)") }
+
+            // The first batch costs far more than its estimate (Anthropic counts the tokens, not the app).
+            activity.haikuTransportForTest = object : Haiku.Transport {
+                override fun post(url: String, apiKey: String, payload: String): Pair<Int, String> {
+                    calls.incrementAndGet()
+                    val inner = org.json.JSONObject().put("summary", "ok").put("proposals", org.json.JSONArray()).toString()
+                    return 200 to org.json.JSONObject().put("stop_reason", "end_turn")
+                        .put("content", org.json.JSONArray().put(org.json.JSONObject().put("type", "text").put("text", inner)))
+                        .put("usage", org.json.JSONObject().put("input_tokens", 2_000_000).put("output_tokens", 5_000)).toString()
+                }
+            }
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Refine with Claude (Batch 1)" }.performClick()
+            var picker: AlertDialog? = null
+            val pickDeadline = System.currentTimeMillis() + 8_000L
+            while (System.currentTimeMillis() < pickDeadline) {
+                Shadows.shadowOf(activity.mainLooper).idle()
+                val d = ShadowAlertDialog.getLatestAlertDialog()
+                if (d != null && d.isShowing && collectViews(d.window!!.decorView).any { it is RadioButton }) { picker = d; break }
+                Thread.sleep(25)
+            }
+            assertNotNull("Batch picker opened", picker)
+            collectViews(picker!!.window!!.decorView).filterIsInstance<RadioButton>().last().performClick()
+            measureAndLayout(picker.window!!.decorView, 700, 1600)
+            val costLine = visibleTexts(picker.window!!.decorView).first { it.startsWith("3 batches ·") }
+            assertTrue("Picker shows the estimate and its limit: $costLine", costLine.contains("(limit about $"))
+            picker.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+
+            val paused = run {
+                var texts = emptyList<String>()
+                val deadline = System.currentTimeMillis() + 10_000L
+                while (System.currentTimeMillis() < deadline) {
+                    Shadows.shadowOf(activity.mainLooper).idle()
+                    measureAndLayout(decor, 720, 1600)
+                    texts = visibleTexts(decor)
+                    if (texts.any { it.startsWith("Paused before Claude batch 2") }) break
+                    Thread.sleep(25)
+                }
+                texts
+            }
+            assertTrue("Stops before a batch that could pass the limit: $paused", paused.any { it.startsWith("Paused before Claude batch 2") })
+            assertEquals("Only the first batch was sent", 1, calls.get())
+            val store = GoalPlanStore(ApplicationProvider.getApplicationContext())
+            try {
+                assertEquals("The batch already paid for is kept", 1, store.listPlans().single().batchesCompleted)
+            } finally {
+                store.close()
+            }
+        } finally {
+            ApiKeyStore.keyOverrideForTest = null
+            controller.pause().stop().destroy()
         }
     }
 

@@ -41,7 +41,9 @@ object GoalPlanUi {
         val onToggleGroup: (planId: String, actionIds: List<String>, included: Boolean) -> Unit,
         val onApplyApproved: (planId: String) -> Unit,
         val onOpenSettings: () -> Unit,
-        val onBuildAndRefineWithClaude: ((goalText: String, scopeFolder: String, model: Haiku.ClaudeModel) -> Unit)? = null
+        val onBuildAndRefineWithClaude: ((goalText: String, scopeFolder: String, model: Haiku.ClaudeModel) -> Unit)? = null,
+        /** Rebuild this plan from an edited goal, same scope. */
+        val onEditGoal: ((planId: String, goalText: String) -> Unit)? = null
     )
 
     fun render(
@@ -358,7 +360,17 @@ object GoalPlanUi {
         val summaryCard = UiKit.card(activity)
         container.addView(summaryCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 10) })
 
-        summaryCard.addView(UiKit.label(activity, plan.goalText, 16f, UiKit.INK, bold = true))
+        val goalRow = UiKit.horizontal(activity).apply { gravity = Gravity.CENTER_VERTICAL }
+        goalRow.addView(UiKit.label(activity, plan.goalText, 16f, UiKit.INK, bold = true), LinearLayout.LayoutParams(0, -2, 1f))
+        callbacks.onEditGoal?.let { onEdit ->
+            goalRow.addView(
+                UiKit.button(activity, "Edit goal", primary = false, enabled = !busy) {
+                    showEditGoalDialog(activity, plan) { text -> onEdit(plan.id, text) }
+                }.apply { contentDescription = "Edit goal and rebuild plan" },
+                LinearLayout.LayoutParams(-2, UiKit.dp(activity, 48)).apply { marginStart = UiKit.dp(activity, 8) }
+            )
+        }
+        summaryCard.addView(goalRow, LinearLayout.LayoutParams(-1, -2))
         val scopeLabel = if (plan.scopeFolder.isEmpty()) "All of Internal storage" else "/${plan.scopeFolder}"
         summaryCard.addView(
             UiKit.label(activity, "Scope: $scopeLabel", 12f, UiKit.MUTED).apply {
@@ -385,10 +397,20 @@ object GoalPlanUi {
             setPadding(UiKit.dp(activity, 10), UiKit.dp(activity, 8), UiKit.dp(activity, 10), UiKit.dp(activity, 8))
         }
         savingsBox.addView(UiKit.label(activity, "Estimated savings", 11.5f, UiKit.MUTED))
+        // Savings count only checked actions. A delete, move or Drive plan with nothing checked yet is
+        // not a "finds files only" plan, so say what to do instead.
+        val uncheckedChanges = plan.actions.any {
+            !it.included && it.actionType != GoalPlanStore.ActionType.REVIEW_ONLY &&
+                (it.execStatus == GoalPlanStore.ExecStatus.PENDING || it.execStatus == GoalPlanStore.ExecStatus.FAILED)
+        }
         savingsBox.addView(
             UiKit.label(
                 activity,
-                if (plan.estimatedRecoverableBytes > 0L) UiKit.formatBytes(activity, plan.estimatedRecoverableBytes) else "No space freed",
+                when {
+                    plan.estimatedRecoverableBytes > 0L -> UiKit.formatBytes(activity, plan.estimatedRecoverableBytes)
+                    uncheckedChanges -> "Nothing checked yet"
+                    else -> "No space freed"
+                },
                 15f,
                 if (plan.estimatedRecoverableBytes > 0L) UiKit.ACCENT else UiKit.INK,
                 bold = true
@@ -399,7 +421,13 @@ object GoalPlanUi {
             if (plan.estimatedDirectDeleteBytes > 0L) parts.add("${UiKit.formatBytes(activity, plan.estimatedDirectDeleteBytes)} delete")
             if (plan.estimatedOffloadBytes > 0L) parts.add("${UiKit.formatBytes(activity, plan.estimatedOffloadBytes)} Drive")
             if (plan.estimatedMoveBytes > 0L) parts.add("${UiKit.formatBytes(activity, plan.estimatedMoveBytes)} to organize")
-            append(if (parts.isEmpty()) "This plan only finds files; nothing is deleted or uploaded" else parts.joinToString(" · "))
+            append(
+                when {
+                    parts.isNotEmpty() -> parts.joinToString(" · ")
+                    uncheckedChanges -> "Check files below to count them"
+                    else -> "This plan only finds files; nothing is deleted or uploaded"
+                }
+            )
         }
         savingsBox.addView(UiKit.label(activity, savingsDetail, 11f, UiKit.MUTED))
 
@@ -744,6 +772,50 @@ object GoalPlanUi {
         parent.addView(
             guidanceLabel.apply { setPadding(0, UiKit.dp(activity, 6), 0, 0) }
         )
+    }
+
+    fun showEditGoalDialog(activity: Activity, plan: GoalPlanStore.PlanRecord, onRebuild: (String) -> Unit) {
+        val input = EditText(activity).apply {
+            setText(plan.goalText)
+            setSelection(text.length)
+            setTextColor(UiKit.INK)
+            textSize = 14f
+            minLines = 2
+            maxLines = 5
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            background = UiKit.round(activity, UiKit.RAISED, 5, UiKit.LINE)
+            setPadding(UiKit.dp(activity, 12), UiKit.dp(activity, 8), UiKit.dp(activity, 12), UiKit.dp(activity, 8))
+            contentDescription = "Goal"
+        }
+        val body = UiKit.vertical(activity).apply {
+            setPadding(UiKit.dp(activity, 20), UiKit.dp(activity, 4), UiKit.dp(activity, 20), 0)
+            addView(input, LinearLayout.LayoutParams(-1, -2))
+            addView(UiKit.label(
+                activity,
+                "The plan is rebuilt on this phone for free with the same scope. Nothing is changed until you review and apply.",
+                11.5f,
+                UiKit.MUTED
+            ).apply { setPadding(0, UiKit.dp(activity, 6), 0, 0) })
+        }
+        val dialog = UiKit.dialogBuilder(activity)
+            .setTitle("Edit goal")
+            .setView(body)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Rebuild plan ($0)", null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val text = input.text.toString().trim()
+                if (text.isEmpty()) {
+                    input.error = "Describe what you want to organize or recover"
+                    return@setOnClickListener
+                }
+                dialog.dismiss()
+                onRebuild(text)
+            }
+        }
+        dialog.show()
+        UiKit.styleDialog(activity, dialog)
     }
 
     fun showEditActionDialog(

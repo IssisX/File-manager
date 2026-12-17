@@ -13,7 +13,7 @@ import java.util.UUID
 class GoalPlanStore(
     context: Context,
     databaseName: String = "goal_intelligence.db"
-) : SQLiteOpenHelper(context.applicationContext, databaseName, null, 2) {
+) : SQLiteOpenHelper(context.applicationContext, databaseName, null, 3) {
 
     init {
         setWriteAheadLoggingEnabled(true)
@@ -267,6 +267,22 @@ class GoalPlanStore(
         )
         db.execSQL("CREATE INDEX plan_actions_plan ON goal_plan_actions(plan_id, ordinal)")
         db.execSQL("CREATE UNIQUE INDEX plan_actions_unique_file ON goal_plan_actions(plan_id, source_path, source_bytes, source_modified)")
+        createClaudeCheckedTable(db)
+    }
+
+    /** Files already sent to Claude for a plan, named in its reply or not, so later paid batches skip them. */
+    private fun createClaudeCheckedTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS goal_plan_claude_checked(
+                plan_id TEXT NOT NULL,
+                path TEXT NOT NULL,
+                batch INTEGER NOT NULL,
+                PRIMARY KEY(plan_id, path),
+                FOREIGN KEY(plan_id) REFERENCES goal_plans(id) ON DELETE CASCADE
+            )
+            """.trimIndent()
+        )
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -277,7 +293,30 @@ class GoalPlanStore(
             db.execSQL("ALTER TABLE goal_plan_actions ADD COLUMN keep_modified INTEGER NOT NULL DEFAULT -1")
             db.execSQL("ALTER TABLE goal_plan_actions ADD COLUMN keep_sha256 TEXT NOT NULL DEFAULT ''")
         }
+        if (oldVersion < 3) createClaudeCheckedTable(db)
     }
+
+    fun markClaudeChecked(planId: String, paths: Collection<String>, batch: Int) {
+        if (paths.isEmpty()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            paths.forEach { path ->
+                db.execSQL(
+                    "INSERT OR REPLACE INTO goal_plan_claude_checked(plan_id, path, batch) VALUES(?,?,?)",
+                    arrayOf<Any>(planId, path, batch)
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun claudeCheckedPaths(planId: String): Set<String> =
+        readableDatabase.rawQuery("SELECT path FROM goal_plan_claude_checked WHERE plan_id=?", arrayOf(planId)).use { c ->
+            buildSet { while (c.moveToNext()) add(c.getString(0)) }
+        }
 
     // -------------------------------------------------------------------------
     // Reusable file intelligence persistence
@@ -516,7 +555,12 @@ class GoalPlanStore(
         val db = writableDatabase
         db.beginTransaction()
         try {
-            db.insertWithOnConflict("goal_plans", null, planValues(plan), SQLiteDatabase.CONFLICT_REPLACE)
+            // Update in place: a REPLACE deletes the row first, and ON DELETE CASCADE would then wipe the
+            // plan's child rows (e.g. the files Claude already checked), so later batches would resend them.
+            val values = planValues(plan)
+            if (db.update("goal_plans", values, "id=?", arrayOf(plan.id)) == 0) {
+                db.insertOrThrow("goal_plans", null, values)
+            }
             db.delete("goal_plan_actions", "plan_id=?", arrayOf(plan.id))
             plan.actions.forEachIndexed { idx, action ->
                 db.insertWithOnConflict(
@@ -650,6 +694,12 @@ class GoalPlanStore(
         ).use { c -> if (c.moveToFirst()) readPlanHeader(c) else null } ?: return null
         return header.copy(actions = readActions(db, planId))
     }
+
+    /** Plan count and Claude batches finished across all plans, for the phone status file. */
+    fun stats(): Pair<Int, Int> =
+        readableDatabase.rawQuery("SELECT count(*), coalesce(sum(batches_completed),0) FROM goal_plans", null).use { c ->
+            if (c.moveToFirst()) c.getInt(0) to c.getInt(1) else 0 to 0
+        }
 
     fun listPlans(limit: Int = 20): List<PlanRecord> {
         val db = readableDatabase
