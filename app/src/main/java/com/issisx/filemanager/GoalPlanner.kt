@@ -17,6 +17,9 @@ object GoalPlanner {
      * would stop with "File changed". Record what the file really is when the plan is made;
      * a file edited after that is still caught when the plan is applied.
      */
+    internal fun withLiveMeta(item: Recovery.Item): Recovery.Item =
+        liveMeta(item).let { (b, m) -> if (b == item.bytes && m == item.modified) item else item.copy(bytes = b, modified = m) }
+
     internal fun liveMeta(item: Recovery.Item): Pair<Long, Long> = try {
         val a = java.nio.file.Files.readAttributes(
             item.file.toPath(), java.nio.file.attribute.BasicFileAttributes::class.java, java.nio.file.LinkOption.NOFOLLOW_LINKS
@@ -689,8 +692,8 @@ object GoalPlanner {
                         newLocalIntel.add(
                             GoalPlanStore.FileIntel(
                                 path = dup.path,
-                                bytes = dup.bytes,
-                                modified = dup.modified,
+                                bytes = liveMeta(dup).first,
+                                modified = liveMeta(dup).second,
                                 topic = "Duplicate copies",
                                 projectTag = "duplicates",
                                 category = categoryFor(dup),
@@ -852,8 +855,8 @@ object GoalPlanner {
                     newLocalIntel.add(
                         GoalPlanStore.FileIntel(
                             path = item.path,
-                            bytes = item.bytes,
-                            modified = item.modified,
+                            bytes = liveMeta(item).first,
+                            modified = liveMeta(item).second,
                             topic = topic,
                             projectTag = slugTag(topic),
                             category = categoryFor(item),
@@ -952,8 +955,8 @@ object GoalPlanner {
                         newLocalIntel.add(
                             GoalPlanStore.FileIntel(
                                 path = item.path,
-                                bytes = item.bytes,
-                                modified = item.modified,
+                                bytes = liveMeta(item).first,
+                                modified = liveMeta(item).second,
                                 topic = g.title.substringBefore(" · "),
                                 projectTag = slugTag(g.title.substringBefore(" · ")),
                                 category = categoryFor(item),
@@ -1078,7 +1081,9 @@ object GoalPlanner {
         val unanalyzed = orderedPool.values.filter { it.path !in alreadyAiAnalyzed }
         require(unanalyzed.isNotEmpty()) { "All candidate files in this plan have already been analyzed." }
 
-        val slice = unanalyzed.take(clampedSize)
+        // Capture what each file is right now, together with the excerpt sent to Claude. The saved
+        // action guards with this version, so a file edited while Claude is thinking is refused later.
+        val slice = unanalyzed.take(clampedSize).map(::withLiveMeta)
         checkActive()
         val cachedIntel = store.getIntelForItems(slice)
         val cachedExcerpts = try {
@@ -1197,8 +1202,8 @@ object GoalPlanner {
                         topic = proposal.topic.ifBlank { proposal.title },
                         projectTag = proposal.projectTag.ifBlank { slugTag(proposal.topic.ifBlank { proposal.title }) },
                         sourcePath = item.path,
-                        sourceBytes = liveMeta(item).first,
-                        sourceModified = liveMeta(item).second,
+                        sourceBytes = item.bytes,
+                        sourceModified = item.modified,
                         evidence = proposal.evidence,
                         uncertainty = proposal.uncertainty,
                         confidence = conf,

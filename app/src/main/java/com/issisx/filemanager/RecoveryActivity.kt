@@ -62,6 +62,8 @@ class RecoveryActivity : Activity() {
     private val searchWorker = Executors.newSingleThreadExecutor()
     private val contentSearchWorker = Executors.newSingleThreadExecutor()
     private val censusWorker = Executors.newSingleThreadExecutor()
+    // Catalog summaries and folder sizes. Kept off browseWorker so a slow query never delays opening a folder.
+    private val catalogWorker = Executors.newSingleThreadExecutor()
 
     private val lanes = mapOf(
         TaskLane.INDEX to LaneState(),
@@ -101,7 +103,7 @@ class RecoveryActivity : Activity() {
     internal fun submitAnalysisWorkerBarrierForTest(action: () -> Unit): java.util.concurrent.Future<*> = analysisWorker.submit(action)
 
     private var queryGeneration = 0L
-    private var browseGeneration = 0L
+    @Volatile private var browseGeneration = 0L
     private var searchGeneration = 0L
     private var censusGeneration = 0L
 
@@ -112,6 +114,7 @@ class RecoveryActivity : Activity() {
     /** True until the paused scan has actually queued a catalog refresh. */
     @Volatile private var findingRefreshPending = false
     internal var beforeCensusWorkForTest: (() -> Unit)? = null
+    internal var beforeFolderTotalsForTest: (() -> Unit)? = null
     internal fun isFindingPausedForTest(): Boolean = findingPaused
     internal fun isAnalyzingForTest(): Boolean = analyzing
     @Volatile private var contentSearchNote = ""
@@ -1275,19 +1278,34 @@ class RecoveryActivity : Activity() {
                 val message = if (e is OutOfMemoryError) "This folder has too many files to open at once." else e.message
                 Result.failure(if (message.isNullOrBlank()) e else RuntimeException(message, e))
             }
-            // Folder sizes are extra; a slow or failed catalog query must not hold up the listing.
-            val totals = try {
-                files.folderTotals(path, includeCompletedZero = true).associateBy { it.path }
-            } catch (_: Throwable) {
-                emptyMap()
-            }
+            // Show the folder as soon as the disk listing is back. Folder sizes come from the catalog
+            // afterwards, on their own worker, so a slow query or a running scan never holds up the list.
             ui {
                 if (generation == browseGeneration && granted()) {
                     loadingPath = null
+                    if (listingPath != path) browseFolders = emptyMap()
                     listingPath = path
                     listing = result.getOrNull()
-                    browseFolders = totals
                     listingError = result.exceptionOrNull()?.message
+                    if (page == "Files" && folder == path) render(false)
+                }
+            }
+            if (result.isSuccess) loadFolderTotals(path, generation)
+        }
+    }
+
+    private fun loadFolderTotals(path: String, generation: Long) {
+        catalogWorker.submit {
+            if (generation != browseGeneration) return@submit
+            beforeFolderTotalsForTest?.invoke()
+            val totals = try {
+                files.folderTotals(path, includeCompletedZero = true).associateBy { it.path }
+            } catch (_: Throwable) {
+                return@submit
+            }
+            ui {
+                if (generation == browseGeneration && granted() && listingPath == path && totals != browseFolders) {
+                    browseFolders = totals
                     if (page == "Files" && folder == path) render(false)
                 }
             }
@@ -3023,7 +3041,7 @@ class RecoveryActivity : Activity() {
             return
         }
         val count = maxOf(160, limit + 80)
-        browseWorker.submit {
+        catalogWorker.submit {
             try {
                 val summary = files.summary()
                 val largest = files.largest(count)
@@ -6097,6 +6115,7 @@ class RecoveryActivity : Activity() {
         stopAll()
         browseWorker.shutdownNow()
         censusWorker.shutdownNow()
+        catalogWorker.shutdownNow()
         searchWorker.shutdownNow()
         contentSearchWorker.execute { searchIndex.dispose() }
         contentSearchWorker.shutdown()

@@ -176,7 +176,12 @@ class FileCatalog(context:Context,private val databaseName:String="file_catalog.
             db.execSQL("UPDATE dirs SET pending=0,priority=0,skipped=? WHERE path=?",arrayOf<Any>(listing.skipped,path))
         }
     }
-    @Synchronized fun populate(progress:(String)->Unit,onCommit:()->Unit) {
+    // Only one census at a time. This must be a private lock, not @Synchronized: SQLiteOpenHelper's
+    // getReadableDatabase()/getWritableDatabase() lock the helper itself, so holding `this` for the
+    // whole census froze every other catalog read (folder listing totals, search, Largest) until it ended.
+    private val populateLock=Any()
+    fun populate(progress:(String)->Unit,onCommit:()->Unit):Unit=synchronized(populateLock){populateLocked(progress,onCommit)}
+    private fun populateLocked(progress:(String)->Unit,onCommit:()->Unit) {
         active()
         // A pending user-selected folder must not wait for MediaStore enumeration.
         var seeded=false

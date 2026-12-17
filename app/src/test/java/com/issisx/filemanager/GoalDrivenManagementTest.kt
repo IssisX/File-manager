@@ -1487,6 +1487,35 @@ class GoalDrivenManagementTest {
     }
 
     @Test
+    fun claudeProposalForAFileEditedMidRequestCannotTouchTheNewVersion() {
+        val doc = writeFile("Download/tax_statement.txt", "annual tax statement")
+        doc.file.setLastModified(1_765_000_000_789L)
+        // Catalog row as Android's media index stores it: whole seconds.
+        val catalogItem = Recovery.Item(doc.file, doc.path, doc.file.length(), 1_765_000_000_000L)
+        val snap = Recovery.Snapshot(rootDir, listOf(catalogItem), 0, 0)
+        val plan = GoalPlanner.buildLocalPlan("Organize tax documents into Documents/Taxes", "", rootDir, snap, null, store, Haiku.ClaudeModel.HAIKU)
+        // Local actions guard with the real file, so applying them is not refused as "changed".
+        assertEquals(1_765_000_000_789L, plan.actions.single().sourceModified)
+
+        val batch = GoalPlanner.prepareNextAiBatch(plan.id, rootDir, snap, null, store, Haiku.ClaudeModel.SONNET, batchSize = 1)
+        val prepared = batch.batchItems.single()
+        assertEquals(1_765_000_000_789L, prepared.modified)
+        // The file is replaced while Claude is answering.
+        doc.file.writeText("a completely different document")
+        doc.file.setLastModified(1_765_000_100_000L)
+        val response = Haiku.GoalPlanResponse(
+            proposals = listOf(Haiku.GoalProposal("Taxes", "MOVE", "Documents/Taxes", "", "Taxes", "taxes", "Tax statement.", "", "HIGH", listOf(1))),
+            summary = "", usage = "", elapsedMs = 1, model = Haiku.ClaudeModel.SONNET, inputTokens = 1, outputTokens = 1
+        )
+        val applied = GoalPlanner.applyAiBatch(batch, response, store)
+        val action = applied.actions.first { it.sourcePath == doc.path && it.sourceBatch >= 1 }
+        // The action remembers the version Claude saw, so the executor refuses the new file.
+        assertEquals(prepared.bytes, action.sourceBytes)
+        assertEquals(prepared.modified, action.sourceModified)
+        assertFalse(action.sourceBytes == doc.file.length() && action.sourceModified == doc.file.lastModified())
+    }
+
+    @Test
     fun planActionsGuardWithTheFileItselfNotTheCatalogsRoundedTime() {
         val dir = java.nio.file.Files.createTempDirectory("live").toFile()
         val f = java.io.File(dir, "a.txt").apply { writeText("hello"); setLastModified(1_765_000_000_789L) }

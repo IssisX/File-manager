@@ -2982,6 +2982,56 @@ class RecoveryActivityUiTest {
     }
 
     @Test
+    fun catalogReadsKeepWorkingWhileTheScanRuns() {
+        // On a 245k-file phone the scan runs for minutes. Folder sizes, search and Largest read the same
+        // catalog and must not wait for it to finish (they did when the scan locked the whole database helper).
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val catalog = FileCatalog.get(ctx)
+        catalog.requestRefresh()
+        val inScan = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val pool = Executors.newFixedThreadPool(2)
+        try {
+            val scan = pool.submit {
+                catalog.populate({}, {
+                    inScan.countDown()
+                    release.await(10, TimeUnit.SECONDS)
+                })
+            }
+            assertTrue("Scan reached a commit point", inScan.await(5, TimeUnit.SECONDS))
+            val read = pool.submit<Int> { catalog.folderTotals("", includeCompletedZero = true).size + catalog.summary().count.toInt() }
+            val finished = try { read.get(3, TimeUnit.SECONDS); true } catch (_: java.util.concurrent.TimeoutException) { false }
+            release.countDown()
+            scan.get(10, TimeUnit.SECONDS)
+            assertTrue("Catalog reads must not wait for the running scan", finished)
+        } finally {
+            release.countDown()
+            pool.shutdownNow()
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun filesShowsTheFolderAtOnceEvenWhenFolderSizesAreSlow() {
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
+        val release = CountDownLatch(1)
+        try {
+            val activity = controller.get()
+            val decor = activity.window.decorView
+            waitForText(activity, decor, 720, 1600) { it.contains("Files") }
+            activity.beforeFolderTotalsForTest = { release.await(10, TimeUnit.SECONDS) }
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Files" }.performClick()
+            val texts = waitForText(activity, decor, 720, 1600) { it.contains("Documents") && it.contains("DCIM") }
+            assertTrue("Folder list shows while sizes are still loading: $texts", texts.contains("Documents") && texts.contains("DCIM"))
+            assertFalse("No loading placeholder once the list is shown: $texts", texts.any { it.contains("Opening folder") })
+        } finally {
+            release.countDown()
+            controller.get().beforeFolderTotalsForTest = null
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
     @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
     fun pauseTakesEffectAtOnceEvenWhenReadingIsStuckInASlowStep() {
         File(tempStorageRoot, "Documents").apply { mkdirs() }.let { File(it, "a.txt").writeText("pause_probe_token") }
