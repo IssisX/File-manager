@@ -4028,7 +4028,7 @@ class RecoveryActivity : Activity() {
         val perBatchCapUsd = first.request.worstCaseUsd
         val options = (listOf(1, 2, 3).filter { it < remaining } + remaining).distinct()
         var chosen = 1
-        // Small amounts keep a third decimal so "about" and "never over" stay distinguishable.
+        // Small amounts keep a third decimal so the estimate and the limit stay distinguishable.
         fun usd(v: Double) = when {
             v < 0.001 -> "under $0.001"
             v < 0.1 -> String.format(Locale.US, "about $%.3f", v)
@@ -4037,7 +4037,7 @@ class RecoveryActivity : Activity() {
         fun cap(v: Double) = claudeLimitLabel(v)
         fun batches(n: Int) = if (n == 1) "1 batch" else "$n batches"
         fun costLine(n: Int) = "${batches(n)} · up to ${UiKit.plural(minOf(n * GoalPlanner.DEFAULT_AI_BATCH_SIZE, perBatchSize + first.remainingAfterBatch), "file")} · " +
-            "${usd(perBatchUsd * n)}, never over ${cap(perBatchCapUsd * n)} with ${model.shortName}"
+            "${usd(perBatchUsd * n)} (limit about ${cap(perBatchCapUsd * n)}) with ${model.shortName}"
 
         val body = UiKit.vertical(this).apply { setPadding(dp(18), dp(8), dp(18), dp(8)) }
         body.addView(UiKit.label(
@@ -4064,9 +4064,9 @@ class RecoveryActivity : Activity() {
         body.addView(UiKit.label(
             this,
             "Only paths, sizes, dates and short text excerpts are sent to Anthropic. Batches run one after another; " +
-                "Stop skips any batch not yet sent, so you only pay for batches already sent. If a later batch could " +
-                "go over the limit, Claude pauses before sending it. Nothing is moved, uploaded or deleted until you " +
-                "review and apply the plan.",
+                "Stop skips any batch not yet sent, so you only pay for batches already sent. Prices are estimates; " +
+                "Claude pauses before any batch that could take the total past the limit. Nothing is moved, uploaded " +
+                "or deleted until you review and apply the plan.",
             12f, UiKit.MUTED
         ))
         body.addView(
@@ -4123,7 +4123,9 @@ class RecoveryActivity : Activity() {
                 // Saved at once: a batch that was paid for is never lost, even if Stop comes next.
                 updated = GoalPlanner.applyAiBatch(batch, response, goalStore)
                 usage.add(response.usage)
-                spentUsd += Haiku.actualUsd(model, response.inputTokens, response.outputTokens)
+                // Anthropic's own token counts; if a reply has none, count the batch at its worst case, never as free.
+                spentUsd += if (response.inputTokens < 0 || response.outputTokens < 0) batch.request.worstCaseUsd
+                else Haiku.actualUsd(model, response.inputTokens, response.outputTokens)
                 done++
                 batch = if (done < count && batch.remainingAfterBatch > 0) {
                     if (stopRequested()) throw InterruptedException()
@@ -4144,8 +4146,8 @@ class RecoveryActivity : Activity() {
                 fun money(v: Double) = claudeLimitLabel(v)
                 setStatus(
                     when {
-                        pausedWorstUsd != null -> "Paused before Claude batch ${done + 1}: it could cost up to " +
-                            "${money(pausedWorstUsd)}, over the ${money(capUsd)} limit you approved" +
+                        pausedWorstUsd != null -> "Paused before Claude batch ${done + 1}: it could cost up to about " +
+                            "${money(pausedWorstUsd)}, past the limit of about ${money(capUsd)} you approved" +
                             (if (done > 0) " · ${UiKit.plural(done, "batch", "batches")} done and saved" else "") +
                             ". Tap Refine with Claude to approve it."
                         done == 1 -> "Consolidated batch ${first.batchIndex} · ${usage.first()}"

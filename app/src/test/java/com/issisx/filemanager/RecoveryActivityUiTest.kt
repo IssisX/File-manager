@@ -1540,7 +1540,7 @@ class RecoveryActivityUiTest {
             collectViews(picker!!.window!!.decorView).filterIsInstance<RadioButton>().last().performClick()
             measureAndLayout(picker.window!!.decorView, 700, 1600)
             val costLine = visibleTexts(picker.window!!.decorView).first { it.startsWith("3 batches ·") }
-            assertTrue("Picker shows the limit it enforces: $costLine", costLine.contains("never over $"))
+            assertTrue("Picker shows the estimate and its limit: $costLine", costLine.contains("(limit about $"))
             picker.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
 
             val paused = run {
