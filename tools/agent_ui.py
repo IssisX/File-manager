@@ -330,6 +330,11 @@ def suite(device, out, profile, screen="all"):
                     device.capture(out / (size + "-" + name))
 
             capture("storage")
+            if "storage" in selected:
+                device.tap("Activity")
+                device.wait("Finding your files")
+                device.capture(out / (size + "-activity"))
+                device.tap("Close")
             if "files" in selected or "files-grid" in selected:
                 device.tap("Files")
                 device.tap("Download", scroll=True)
@@ -342,8 +347,8 @@ def suite(device, out, profile, screen="all"):
                 if "files" in selected:
                     device.capture(out / (size + "-files-selected"))
                 if "files-grid" in selected:
-                    device.tap("Grid")
-                    device.wait("List")
+                    device.tap("View, currently list. Switch to grid")
+                    device.wait("View, currently grid. Switch to list")
                     device.wait_checked("Select folder Archives", "Select folder Reports")
                     device.capture(out / (size + "-grid-selected"))
                 if "files" in selected:
@@ -355,10 +360,10 @@ def suite(device, out, profile, screen="all"):
                     device.tap("Cancel")
                 device.tap("Clear selection")
                 if "files-grid" in selected:
-                    device.wait("List")
+                    device.wait("View, currently grid. Switch to list")
                     capture("files-grid")
-                    device.tap("List")
-                    device.wait("Grid")
+                    device.tap("View, currently grid. Switch to list")
+                    device.wait("View, currently list. Switch to grid")
             if "largest" in selected:
                 device.tap("Storage")
                 device.tap("Largest files", scroll=True)
@@ -372,10 +377,11 @@ def suite(device, out, profile, screen="all"):
                 device.tap("Organize docs")
                 device.tap("Build local plan ($0)", scroll=True)
                 device.wait("‹ All plans", seconds=120)
-                device.wait("Coverage", seconds=45)
-                device.wait("Q4_2026_Tax_Invoice_Summary.pdf", seconds=30)
+                device.wait("Files checked", seconds=45)
                 device.capture(out / (size + "-goal-result"))
-                device.tap("‹ All plans")
+                device.wait("Q4_2026_Tax_Invoice_Summary.pdf", seconds=30, scroll=True)
+                device.capture(out / (size + "-goal-actions"))
+                # The bottom tabs remain available even when the result is scrolled.
             if "groups" in selected:
                 device.tap("Storage")
                 device.tap("Claude groups", scroll=True)
