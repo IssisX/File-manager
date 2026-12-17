@@ -318,6 +318,70 @@ class GoalDrivenManagementTest {
     }
 
     @Test
+    fun claudeReplyNamingOnlySomeFilesIsKeptAndTheRestAreNotSentAgain() {
+        // Made-up project name. On the phone, Claude named 1 of 60 files and the whole paid reply was thrown away.
+        val files = (1..6).map { writeFile("Download/zephyr_part_$it.txt", "Zephyr project notes part $it") }
+        val snap = Recovery.scan(rootDir)
+        val localPlan = GoalPlanner.buildLocalPlan(
+            goalText = "Find my old Zephyr project files and delete them",
+            scopeFolder = "",
+            storageRoot = rootDir,
+            snapshot = snap,
+            index = null,
+            store = store,
+            selectedModel = Haiku.ClaudeModel.SONNET
+        )
+        val localByPath = localPlan.actions.associateBy { it.sourcePath }
+
+        val batch1 = GoalPlanner.prepareNextAiBatch(localPlan.id, rootDir, snap, null, store, Haiku.ClaudeModel.SONNET, batchSize = 3)
+        assertEquals(3, batch1.batchItems.size)
+        val partial = object : Haiku.Transport {
+            override fun post(url: String, apiKey: String, payload: String): Pair<Int, String> = 200 to fakeClaudeEnvelope(
+                summary = "Only one file is clearly part of the project.",
+                proposals = listOf(
+                    JSONObject()
+                        .put("title", "Zephyr project")
+                        .put("action", "DELETE")
+                        .put("targetDir", "")
+                        .put("newName", "")
+                        .put("topic", "Zephyr")
+                        .put("projectTag", "zephyr")
+                        .put("evidence", "Inside-file text names the project.")
+                        .put("uncertainty", "Check before deleting.")
+                        .put("confidence", "HIGH")
+                        .put("refs", JSONArray(listOf(1)))
+                )
+            )
+        }
+        val response = Haiku.executeGoalPlan(batch1.request, "sk-ant-test", partial)
+        assertEquals(1, response.coveredFiles)
+        val after = GoalPlanner.applyAiBatch(batch1, response, store)
+
+        assertTrue("Coverage says how many Claude named: ${after.coverageSummary}", after.coverageSummary.contains("Claude named 1 of 3"))
+        // Silence is not a verdict: files Claude left out keep their earlier local plan exactly.
+        batch1.batchItems.drop(1).forEach { item ->
+            val before = localByPath[item.path]
+            val now = after.actions.firstOrNull { it.sourcePath == item.path }
+            if (before == null) {
+                assertNull("No action invented for a file Claude did not name", now)
+            } else {
+                assertNotNull(now)
+                assertEquals(before.actionType, now!!.actionType)
+                assertEquals(before.included, now.included)
+                assertEquals("Not labelled as a Claude finding", 0, now.sourceBatch)
+            }
+        }
+        // A named DELETE is never pre-checked.
+        assertFalse(after.actions.first { it.sourcePath == batch1.batchItems[0].path }.included)
+
+        // The next paid batch sends only files Claude has not seen yet.
+        val batch2 = GoalPlanner.prepareNextAiBatch(localPlan.id, rootDir, snap, null, store, Haiku.ClaudeModel.SONNET, batchSize = 3)
+        val firstPaths = batch1.batchItems.map { it.path }.toSet()
+        assertTrue("Batch 2 must not resend batch 1 files", batch2.batchItems.none { it.path in firstPaths })
+        assertEquals(files.size - 3, batch2.batchItems.size)
+    }
+
+    @Test
     fun multiBatchClaudeRefinementConsolidatesBatchesPreservesUserEditsAndBlocksUnsafeTargets() {
         val f1 = writeFile("Download/q1_invoice.txt", "Client Acme Q1 invoice 2026")
         val f2 = writeFile("Documents/q2_invoice.txt", "Client Acme Q2 invoice 2026")

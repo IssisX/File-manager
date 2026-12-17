@@ -9,6 +9,8 @@ import android.graphics.Color
 import android.os.Environment
 import android.view.View
 import android.view.ViewGroup
+import android.widget.EditText
+import android.widget.RadioButton
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.test.core.app.ApplicationProvider
@@ -27,6 +29,8 @@ import org.robolectric.shadows.ShadowEnvironment
 import org.robolectric.shadows.ShadowStatFs
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
  * Free local screenshots without an emulator: renders the real app screens with Robolectric
@@ -61,6 +65,9 @@ class LocalScreenshots {
             "Project_Backup_Archive.zip" to rep(byteArrayOf(0x50, 0x4b, 3, 4), 96),
             "Whiteboard_Scan.jpg" to rep(byteArrayOf(0xff.toByte(), 0xd8.toByte(), 0xff.toByte(), 0xe0.toByte()), 48),
         ).forEach { (name, data) -> File(target, name).writeBytes(data) }
+        // Made-up project notes, enough for three Claude batches in the Goal planner picker.
+        File(storage, "Documents/ZephyrDemo").mkdirs()
+        (1..130).forEach { n -> File(storage, "Documents/ZephyrDemo/zephyr_part_$n.txt").writeText("Zephyr project notes part $n") }
         // Same totals the emulator showed: 6.23 GB device, 5.31 GB free.
         val block = 4096L
         val total = (6.23e9 / block).toInt()
@@ -77,6 +84,7 @@ class LocalScreenshots {
         listOf("drive_offload.db", "file_catalog.db", "intelligence.db", "goal_intelligence.db").forEach { ctx.deleteDatabase(it) }
         ctx.getSharedPreferences("anthropic_key", Context.MODE_PRIVATE).edit().clear().apply()
         Index.downloadModelOverrideForTest = true
+        ApiKeyStore.keyOverrideForTest = null
         if (::storage.isInitialized) storage.listFiles()?.forEach { it.deleteRecursively() }
     }
 
@@ -242,8 +250,62 @@ class LocalScreenshots {
             runCatching {
                 s.waitFor("goal result", 60) { s.texts().contains("‹ All plans") && s.texts().any { it.contains("Q4_2026_Tax_Invoice_Summary.pdf") } }
                 s.shot("goals-result")
+                s.tap("Edit goal")
+                s.waitText("Rebuild plan (\$0)")
+                s.shot("goals-edit")
+                s.tap("Cancel")
                 s.tap("‹ All plans")
             }.onFailure { println("GOAL RESULT SKIPPED: ${it.message}"); s.shot("goals-result-failed") }
+
+            // A delete plan with a Claude key: unchecked deletes, the batch picker, and the Claude row in Activity.
+            val entered = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            try {
+                ApiKeyStore.keyOverrideForTest = "sk-ant-render"
+                s.activity.haikuTransportForTest = object : Haiku.Transport {
+                    override fun post(url: String, apiKey: String, payload: String): Pair<Int, String> {
+                        entered.countDown()
+                        var interrupted = false
+                        while (true) {
+                            try { release.await(30, TimeUnit.SECONDS); break } catch (_: InterruptedException) { interrupted = true }
+                        }
+                        if (interrupted) Thread.currentThread().interrupt()
+                        val inner = org.json.JSONObject().put("summary", "ok").put("proposals", org.json.JSONArray()).toString()
+                        return 200 to org.json.JSONObject().put("stop_reason", "end_turn")
+                            .put("content", org.json.JSONArray().put(org.json.JSONObject().put("type", "text").put("text", inner)))
+                            .put("usage", org.json.JSONObject().put("input_tokens", 500).put("output_tokens", 20)).toString()
+                    }
+                }
+                s.views(s.decor).filterIsInstance<EditText>().first { it.contentDescription == "File management goal" }
+                    .setText("Find old Zephyr project files and delete them")
+                s.tap("Build local plan (\$0)")
+                s.waitFor("delete plan", 60) { s.texts().contains("Refine with Claude (Batch 1)") }
+                s.shot("goals-delete-plan")
+                s.tap("Refine with Claude (Batch 1)")
+                s.waitFor("batch picker") { s.dialog()?.let { d -> s.views(d.window!!.decorView).any { it is RadioButton } } == true }
+                s.shot("goals-batch-picker")
+                s.tap("All 3")
+                s.shot("goals-batch-picker-all")
+                s.tap("Run Claude")
+                s.waitFor("Claude request") { entered.count == 0L }
+                s.waitFor("Claude status") { s.texts().any { it.startsWith("Claude batch 1") } }
+                s.shot("goals-claude-running")
+                s.tap("Activity")
+                s.waitText("Claude (paid)")
+                s.shot("activity-claude")
+                s.tap("Close")
+                // Let all three approved batches finish (Stop is covered by the UI tests; here it would pause indexing).
+                release.countDown()
+                s.waitFor("Claude done", 30) { s.texts().any { it.startsWith("Consolidated") } }
+                s.shot("goals-claude-done")
+                s.tap("‹ All plans")
+            } catch (e: Throwable) {
+                println("CLAUDE FLOW SKIPPED: ${e.message}"); s.shot("goals-claude-failed")
+            } finally {
+                release.countDown()
+                ApiKeyStore.keyOverrideForTest = null
+                s.activity.haikuTransportForTest = null
+            }
 
             s.tap("Storage")
             s.tap("Claude groups")

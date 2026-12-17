@@ -77,6 +77,26 @@ object SettingsUi {
         }
         driveCard.addView(mirrorBox)
         driveCard.addView(moveBox)
+        // Phone status file: lets Claude see what the app is doing without screenshots. Counts only, never names.
+        fun statusNote() = "Counts, speeds and error types only, never file names. " +
+            "Saved to My Drive › ${PhoneStatus.FOLDER_NAME}.\n${PhoneStatus.settingsLine(activity)}"
+        val statusNoteLabel = UiKit.label(activity, statusNote(), 12f, UiKit.MUTED).apply {
+            setPadding(UiKit.dp(activity, 32), 0, 0, UiKit.dp(activity, 4))
+        }
+        val statusBox = CheckBox(activity).apply {
+            text = "Save a phone status file for Claude"
+            isChecked = PhoneStatus.enabled(activity)
+            setTextColor(UiKit.INK)
+            textSize = 13f
+            minHeight = UiKit.dp(activity, 48)
+            buttonTintList = ColorStateList.valueOf(UiKit.ACCENT)
+            setOnCheckedChangeListener { _, checked ->
+                PhoneStatus.setEnabled(activity, checked)
+                statusNoteLabel.text = statusNote()
+            }
+        }
+        driveCard.addView(statusBox)
+        driveCard.addView(statusNoteLabel)
 
         // 2. Search inside files — single unified destination (no competing secondary indexing buttons)
         val dialogRef = arrayOfNulls<AlertDialog>(1)
@@ -113,22 +133,13 @@ object SettingsUi {
         aiCard.addView(
             UiKit.label(
                 activity,
-                if (keys.configured()) "A Claude key is saved on this phone. Claude is paid, and you approve each cost. Plans on this phone stay free."
-                else "Plans on this phone are free. Add a key only if you want paid Claude.",
+                if (keys.configured()) "A Claude key is saved on this phone. You pick the model and approve each cost in the Goal planner."
+                else "Plans on this phone are free. Add a key only if you want paid Claude. You pick the model in the Goal planner.",
                 12f,
                 UiKit.MUTED
             ).apply { setPadding(0, UiKit.dp(activity, 3), 0, UiKit.dp(activity, 10)) }
         )
-        GoalPlanUi.addModelSelector(
-            activity = activity,
-            parent = aiCard,
-            selectedModel = keys.selectedModel(),
-            disabled = false
-        ) { chosen ->
-            keys.saveModel(chosen)
-            onStatus("Paid Claude tier saved")
-            onKeyChanged()
-        }
+        // The Haiku/Sonnet/Opus choice and prices live only in the Goal planner, next to the run they price.
         val input = UiKit.styledInput(
             activity,
             if (keys.configured()) "Replace API key (optional)" else "Anthropic API key",
