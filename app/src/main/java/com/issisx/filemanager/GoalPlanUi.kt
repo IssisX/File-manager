@@ -94,7 +94,7 @@ object GoalPlanUi {
         container.addView(workspace, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 8) })
 
         val goalInput = EditText(activity).apply {
-            hint = "Describe your goal, e.g. gather tax receipts into Documents/Taxes"
+            hint = "What should change? Try “Gather tax receipts into Documents/Taxes”"
             setText(draftGoal)
             setHintTextColor(UiKit.MUTED)
             setTextColor(UiKit.INK)
@@ -179,7 +179,7 @@ object GoalPlanUi {
         localBox.addView(
             UiKit.label(
                 activity,
-                "Uses file names, exact copies and text read from your files. Nothing leaves the phone.",
+                "Uses names, duplicates and available text. Review each change before applying it.",
                 11.5f,
                 UiKit.MUTED
             ).apply { setPadding(0, UiKit.dp(activity, 3), 0, UiKit.dp(activity, 8)) }
@@ -252,44 +252,42 @@ object GoalPlanUi {
             paidButton,
             LinearLayout.LayoutParams(-2, UiKit.dp(activity, 48))
         )
-        workspace.addView(
-            paidBox,
-            if (wide) LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = UiKit.dp(activity, 8) }
-            else LinearLayout.LayoutParams(-1, -2).apply { topMargin = UiKit.dp(activity, 6) }
-        )
+        // Keep existing work within reach on the cover. The wide layout has its own paid column.
+        if (wide) workspace.addView(paidBox, LinearLayout.LayoutParams(0, -2, 1f).apply {
+            marginStart = UiKit.dp(activity, 8)
+        })
 
         if (intelCount > 0) {
             composer.addView(
                 UiKit.label(
                     activity,
-                    "${UiKit.plural(intelCount, "file")} already analyzed and remembered on this device for faster reuse.",
+                    "${UiKit.plural(intelCount, "file")} with saved analysis on this phone.",
                     11.5f,
                     UiKit.MUTED
                 ).apply { setPadding(0, UiKit.dp(activity, 8), 0, 0) }
             )
         }
 
+        val savedSection = UiKit.vertical(activity)
+        container.addView(savedSection, LinearLayout.LayoutParams(-1, -2))
+        if (!wide) container.addView(paidBox, LinearLayout.LayoutParams(-1, -2).apply {
+            topMargin = UiKit.dp(activity, 8)
+        })
+
         // Saved & resumable plans list
-        container.addView(
+        savedSection.addView(
             UiKit.label(activity, "Saved plans", 14.5f, UiKit.INK, bold = true).apply {
                 setPadding(UiKit.dp(activity, 2), UiKit.dp(activity, 6), 0, UiKit.dp(activity, 6))
             }
         )
         if (savedPlans.isEmpty()) {
-            container.addView(
-                UiKit.emptyCard(
-                    activity,
-                    R.drawable.ic_folder_outline,
-                    "No saved plans yet",
-                    "Enter a goal above to inspect files across folders, review evidence and savings, and apply only what you approve."
-                )
-            )
+            savedSection.addView(UiKit.label(activity, "No saved plans yet", UiKit.TEXT_META, UiKit.MUTED))
             return
         }
 
         for (plan in savedPlans) {
             val card = UiKit.card(activity)
-            container.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 8) })
+            savedSection.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 8) })
 
             val top = UiKit.horizontal(activity).apply { gravity = Gravity.CENTER_VERTICAL }
             top.addView(
@@ -716,7 +714,7 @@ object GoalPlanUi {
                 }
             )
         }
-        val chipRow = UiKit.horizontal(activity)
+        val chipRow = UiKit.FlowRow(activity, horizontalGapDp = 4, verticalGapDp = 0)
         val guidanceLabel = UiKit.label(activity, selectedModel.costGuidance, 11.5f, UiKit.MUTED)
         val buttons = ArrayList<Pair<Haiku.ClaudeModel, android.widget.Button>>()
 
@@ -727,7 +725,7 @@ object GoalPlanUi {
             }
         }
 
-        Haiku.ClaudeModel.entries.forEachIndexed { idx, model ->
+        Haiku.ClaudeModel.entries.forEach { model ->
             val label = model.pickerLabel()
             val chip = UiKit.chip(activity, label, selected = model == selectedModel) {
                 if (!disabled) {
@@ -740,12 +738,7 @@ object GoalPlanUi {
             }
             UiKit.applyEnabledState(chip, !disabled)
             buttons.add(model to chip)
-            chipRow.addView(
-                chip,
-                LinearLayout.LayoutParams(0, UiKit.dp(activity, 48), 1f).apply {
-                    if (idx > 0) marginStart = UiKit.dp(activity, 6)
-                }
-            )
+            chipRow.addView(chip)
         }
         parent.addView(chipRow)
         parent.addView(

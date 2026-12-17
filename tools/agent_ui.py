@@ -14,7 +14,10 @@ import xml.etree.ElementTree as ET
 PKG = "com.issisx.filemanager"
 ACTIVITY = PKG + "/.RecoveryActivity"
 APK = Path("app/build/outputs/apk/debug/app-debug.apk")
-PROFILES = {"cover": "1080x2400", "inner": "2100x2340"}
+# Keep the intended 360x800 and 700x780 dp layouts below the hosted
+# emulator's 1920px display cap. Verify the framebuffer, not just wm size.
+PROFILES = {"cover": "864x1920", "inner": "1680x1872"}
+DENSITY = 384
 SCREENS = ("storage", "files", "files-grid", "largest", "goals", "groups", "settings", "index")
 
 
@@ -93,7 +96,7 @@ class Device:
         while time.monotonic() < deadline:
             try:
                 root = ET.fromstring(self.dump())
-                checked = {n.get("content-desc") for n in root.iter("node")
+                checked = {n.get("content-desc") or n.get("text") for n in root.iter("node")
                            if n.get("checked") == "true" and self.bounds(n)}
                 if set(labels) <= checked:
                     return
@@ -108,7 +111,7 @@ class Device:
 
     def profile(self, name):
         self.shell("wm", "size", PROFILES[name])
-        self.shell("wm", "density", "480")
+        self.shell("wm", "density", str(DENSITY))
 
     def seed(self):
         # Only generated fixtures, on an emulator. No user files or API accounts.
@@ -284,7 +287,7 @@ def index_rate(device, out):
         start = time.monotonic()
         for at in (60, 120, 240, 420, 600, 900):
             time.sleep(max(0, at - (time.monotonic() - start)))
-            status = [x for x in texts() if "searchable" in x or "files" in x.lower()][:4]
+            status = [x for x in texts() if "searchable" in x or "files" in x.lower() or "Text search" in x or "checked" in x][:4]
             sample = {"t": at, "status": status, **db_counts()}
             samples.append(sample)
             print("INDEX_RATE_SAMPLE", json.dumps(sample), flush=True)
@@ -314,6 +317,8 @@ def suite(device, out, profile, screen="all"):
         "api": device.shell("getprop", "ro.build.version.sdk").decode().strip(),
         "profiles": [profile] if profile != "both" else list(PROFILES),
         "screens": list(SCREENS) if screen == "all" else [screen],
+        "density_dpi": DENSITY,
+        "framebuffers": {},
         "fixture_data": "synthetic; no production accounts or user files",
         "display_note": "emulated viewport sizes, not physical fold hardware",
     }
@@ -329,7 +334,22 @@ def suite(device, out, profile, screen="all"):
                 if name in selected:
                     device.capture(out / (size + "-" + name))
 
-            capture("storage")
+            png = device.adb("exec-out", "screencap", "-p")
+            width = int.from_bytes(png[16:20], "big")
+            height = int.from_bytes(png[20:24], "big")
+            actual = f"{width}x{height}"
+            provenance["framebuffers"][size] = actual
+            (out / "provenance.json").write_text(json.dumps(provenance, indent=2) + "\n")
+            if actual != PROFILES[size]:
+                raise RuntimeError(f"{size}: expected {PROFILES[size]}, captured {actual}")
+            if "storage" in selected or "index" in selected:
+                device.capture(out / (size + "-storage"))
+                device.tap("Activity")
+                device.wait("Finding your files")
+                device.capture(out / (size + "-activity"))
+                device.tap("Close")
+                device.wait("Internal storage")
+                device.capture(out / (size + "-storage-return"))
             if "files" in selected or "files-grid" in selected:
                 device.tap("Files")
                 device.tap("Download", scroll=True)
@@ -342,8 +362,8 @@ def suite(device, out, profile, screen="all"):
                 if "files" in selected:
                     device.capture(out / (size + "-files-selected"))
                 if "files-grid" in selected:
-                    device.tap("Grid")
-                    device.wait("List")
+                    device.tap("View, currently list. Switch to grid")
+                    device.wait("View, currently grid. Switch to list")
                     device.wait_checked("Select folder Archives", "Select folder Reports")
                     device.capture(out / (size + "-grid-selected"))
                 if "files" in selected:
@@ -355,10 +375,10 @@ def suite(device, out, profile, screen="all"):
                     device.tap("Cancel")
                 device.tap("Clear selection")
                 if "files-grid" in selected:
-                    device.wait("List")
+                    device.wait("View, currently grid. Switch to list")
                     capture("files-grid")
-                    device.tap("List")
-                    device.wait("Grid")
+                    device.tap("View, currently grid. Switch to list")
+                    device.wait("View, currently list. Switch to grid")
             if "largest" in selected:
                 device.tap("Storage")
                 device.tap("Largest files", scroll=True)
@@ -372,10 +392,11 @@ def suite(device, out, profile, screen="all"):
                 device.tap("Organize docs")
                 device.tap("Build local plan ($0)", scroll=True)
                 device.wait("‹ All plans", seconds=120)
-                device.wait("Coverage", seconds=45)
-                device.wait("Q4_2026_Tax_Invoice_Summary.pdf", seconds=30)
+                device.wait("Files checked", seconds=45)
                 device.capture(out / (size + "-goal-result"))
-                device.tap("‹ All plans")
+                device.wait("Q4_2026_Tax_Invoice_Summary.pdf", seconds=30, scroll=True)
+                device.capture(out / (size + "-goal-actions"))
+                # The bottom tabs remain available even when the result is scrolled.
             if "groups" in selected:
                 device.tap("Storage")
                 device.tap("Claude groups", scroll=True)
@@ -389,11 +410,22 @@ def suite(device, out, profile, screen="all"):
             if "settings" in selected or "index" in selected:
                 device.tap("Settings")
                 device.wait("Open search index")
-                capture("settings")
+                device.capture(out / (size + "-settings"))
                 if "index" in selected:
                     device.tap("Open search index", scroll=True)
-                    device.wait("Check for new files")
+                    device.wait("Check for new files", seconds=90)
                     capture("index")
+                    # Exercise the real preference and restore it from the index screen.
+                    # This suite only runs on a disposable emulator with synthetic files.
+                    device.tap("Settings")
+                    device.wait_checked("Read new files automatically")
+                    device.tap("Read new files automatically")
+                    device.tap("Open search index", scroll=True)
+                    device.wait("Resume indexing")
+                    device.capture(out / (size + "-index-paused"))
+                    device.tap("Resume indexing")
+                    device.wait("Check for new files", seconds=90)
+                    device.capture(out / (size + "-index-resumed"))
         print("AGENT_UI_CAPTURE_PASS", flush=True)
     except Exception:
         # Capture failures too, without converting a failed interaction into success.

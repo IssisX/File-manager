@@ -156,15 +156,27 @@ class FileCatalog(context:Context,private val databaseName:String="file_catalog.
     private fun observe(path:String,listing:Recovery.Directory,requestRevision:Long,priority:Int) {
         write {db->
             if(scalar(db,"SELECT COALESCE((SELECT revision FROM dirs WHERE path=?),-1)",arrayOf(path))!=requestRevision)return@write
-            val names=listing.items.mapTo(HashSet()){it.path}
+            // Keep verified, unchanged rows in place. REPLACE used to rewrite every file
+            // and every secondary index on each launch, even on an unchanged phone.
+            val changes=listing.items.associateByTo(HashMap()){it.path}
             val dirs=listing.folders.toHashSet()
-            listing.items.forEach{put(db,it,true)}
             listing.folders.forEach{child->
                 db.execSQL("INSERT OR IGNORE INTO dirs(path,parent,pending,priority) VALUES(?,?,1,?)",arrayOf<Any>(child,path,if(priority>=3)priority else 0))
             }
             run {
                 val missing=ArrayList<String>()
-                db.rawQuery("SELECT path FROM files WHERE parent=?",arrayOf(path)).use {c->while(c.moveToNext())if(c.getString(0) !in names && c.getString(0) !in listing.uncertain)missing.add(c.getString(0))}
+                db.rawQuery("SELECT path,bytes,modified,verified FROM files WHERE parent=?",arrayOf(path)).use { cursor ->
+                    while(cursor.moveToNext()) {
+                        val key=cursor.getString(0)
+                        val current=changes[key]
+                        if(current==null) {
+                            if(key !in listing.uncertain) missing.add(key)
+                        } else if(cursor.getInt(3)==1 && current.bytes==cursor.getLong(1) && current.modified==cursor.getLong(2)) {
+                            changes.remove(key)
+                        }
+                    }
+                }
+                changes.values.forEach{put(db,it,true)}
                 missing.forEach{db.delete("files","path=?",arrayOf(it))}
                 val children=ArrayList<String>()
                 db.rawQuery("SELECT path FROM dirs WHERE parent=? AND path!=?",arrayOf(path,path)).use {c->

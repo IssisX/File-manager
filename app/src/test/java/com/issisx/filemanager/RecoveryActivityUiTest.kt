@@ -301,6 +301,9 @@ class RecoveryActivityUiTest {
             val runningRoot = running.window!!.decorView
             measureAndLayout(runningRoot, 700, 1200)
             val runningTexts = visibleTexts(runningRoot)
+            assertTrue("The automatic scan must be identified on launch", started.contains("Automatic · On device · No Claude"))
+            assertTrue("Text search must wait for discovery: $runningTexts",
+                runningTexts.contains("Starts automatically after the file scan"))
             val findingAt = runningTexts.indexOf("Finding your files")
             assertTrue("Finding row is running: $runningTexts", findingAt >= 0 && runningTexts[findingAt + 1] != "Up to date")
             collectViews(runningRoot).filterIsInstance<Button>().first { it.text == "Pause" }.performClick()
@@ -1558,6 +1561,31 @@ class RecoveryActivityUiTest {
     }
 
     @Test
+    fun refreshWritesOnlyChangedAndUnverifiedFiles() {
+        val catalog = FileCatalog.get(ApplicationProvider.getApplicationContext<Context>())
+        catalog.populate({}, {})
+        val db = catalog.writableDatabase
+        db.execSQL("CREATE TABLE observed_inserts(path TEXT)")
+        db.execSQL("CREATE TRIGGER count_inserts AFTER INSERT ON files BEGIN INSERT INTO observed_inserts VALUES(NEW.path); END")
+        fun written() = db.rawQuery("SELECT path FROM observed_inserts ORDER BY path", null).use { cursor ->
+            buildList { while (cursor.moveToNext()) add(cursor.getString(0)) }
+        }
+        try {
+            catalog.requestRefresh()
+            catalog.populate({}, {})
+            assertTrue("Unchanged files should not be rewritten", written().isEmpty())
+            File(tempStorageRoot, "Documents/alpha_small.txt").appendText(" new")
+            db.execSQL("UPDATE files SET verified=0 WHERE path='Documents/zebra_large.bin'")
+            catalog.requestRefresh()
+            catalog.populate({}, {})
+            assertEquals(listOf("Documents/alpha_small.txt", "Documents/zebra_large.bin"), written())
+        } finally {
+            db.execSQL("DROP TRIGGER count_inserts")
+            db.execSQL("DROP TABLE observed_inserts")
+        }
+    }
+
+    @Test
     fun startupRefreshesCompletedCatalogAndIndexesContentsWithoutSettings() {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         val catalog = FileCatalog.get(ctx)
@@ -1911,8 +1939,8 @@ class RecoveryActivityUiTest {
             )
             measureAndLayout(emptyIndex, 720, 1600)
             val emptyTexts = visibleTexts(emptyIndex)
-            assertTrue("An empty index must not claim to be ready", emptyTexts.contains("No files yet"))
-            assertTrue("Zero records must not claim successful extraction", emptyTexts.contains("Starts by itself after the file scan. Nothing to set up."))
+            assertTrue("An empty index must not claim to be ready", emptyTexts.contains("0 files"))
+            assertTrue("Zero records must not claim successful extraction", emptyTexts.contains("No searchable text yet. You can still search by name."))
             assertFalse("Do not advertise complete file coverage", emptyTexts.contains("All supported files extracted cleanly."))
         } finally {
             controller.pause().stop().destroy()
@@ -2076,14 +2104,14 @@ class RecoveryActivityUiTest {
 
             // 1. Run "Check for new files" twice WITHOUT leaving Index screen.
             awaitEnabledButton("Check for new files").performClick()
-            waitForText(activity, decor, 720, 1600) { it.contains("Last check") }
+            waitForText(activity, decor, 720, 1600) { texts -> texts.any { it.startsWith("Last check") } }
             val idxNextAgain = awaitEnabledButton("Check for new files")
             assertTrue("Check for new files must re-enable after run", idxNextAgain.isEnabled)
             assertTrue("Choose folder… must re-enable after run", awaitEnabledButton("Choose folder…").isEnabled)
 
             idxNextAgain.performClick()
             waitForText(activity, decor, 720, 1600) { texts ->
-                texts.any { it.contains("Processed 0") && it.contains("reused") }
+                texts.any { it.contains("0 files read") && it.contains("unchanged") }
             }
             assertTrue("Check for new files must stay enabled after second tap", awaitEnabledButton("Check for new files").isEnabled)
 
@@ -2100,9 +2128,11 @@ class RecoveryActivityUiTest {
 
             // 3. Index the attached folder -> verify ALL external controls re-enable cleanly.
             awaitEnabledButton("Index folder").performClick()
-            waitForText(activity, decor, 720, 1600) { texts ->
-                texts.any { it.contains("Processed 1") }
+            val externalTexts = waitForText(activity, decor, 720, 1600) { texts ->
+                texts.any { it.contains("External folder · 1 file read") }
             }
+            assertTrue("Attached folder results must be identified separately: $externalTexts",
+                externalTexts.any { it.contains("External folder · 1 file read") })
             for (label in listOf("Change folder…", "Index folder", "Full rescan", "Compare modes", "Search attached folder…")) {
                 assertTrue("Button '$label' must re-enable after indexing external folder", awaitEnabledButton(label).isEnabled)
             }
@@ -3422,9 +3452,11 @@ class RecoveryActivityUiTest {
 
             // 1. Index the attached external folder while device indexing is paused -> must complete cleanly and stay paused.
             awaitEnabledButton("Index folder").performClick()
-            waitForText(activity, decor, 720, 1600) { texts ->
-                texts.any { it.contains("Processed 1") }
+            val externalTexts = waitForText(activity, decor, 720, 1600) { texts ->
+                texts.any { it.contains("External folder · 1 file read") }
             }
+            assertTrue("Attached folder results must be identified separately: $externalTexts",
+                externalTexts.any { it.contains("External folder · 1 file read") })
             assertFalse("INDEX lane must finish external folder indexing", activity.isLaneBusyForTest("INDEX"))
             assertTrue("Device indexing must remain paused after external folder index", activity.isAutomaticIndexPausedForTest())
             val searchBtn = awaitEnabledButton("Search attached folder…")
