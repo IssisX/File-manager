@@ -79,7 +79,8 @@ object PhoneStatus {
     /** Exception class names from a saved crash report. Paths, messages, operations and stack lines are dropped. */
     fun crashTypes(report: String?): List<String> {
         if (report.isNullOrBlank()) return emptyList()
-        val lines = report.lines().map { it.trim() }
+        // CrashReport keeps the first 12,000 characters; a cut-off last stack line could look like a class name.
+        val lines = (if (report.length >= 12_000) report.lines().dropLast(1) else report.lines()).map { it.trim() }
         val first = lines.firstOrNull { it.startsWith("Exception: ") }?.removePrefix("Exception: ")?.trim()
         // The report lists each cause's class name on its own line; stack lines carry ".method:line".
         val causes = lines.filter { !it.contains(':') && CLASS_NAME.matches(it) }

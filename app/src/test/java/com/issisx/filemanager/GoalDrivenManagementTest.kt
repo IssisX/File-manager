@@ -320,7 +320,7 @@ class GoalDrivenManagementTest {
     @Test
     fun claudeReplyNamingOnlySomeFilesIsKeptAndTheRestAreNotSentAgain() {
         // Made-up project name. On the phone, Claude named 1 of 60 files and the whole paid reply was thrown away.
-        val files = (1..6).map { writeFile("Download/zephyr_part_$it.txt", "Zephyr project notes part $it") }
+        val files = (1..9).map { writeFile("Download/zephyr_part_$it.txt", "Zephyr project notes part $it") }
         val snap = Recovery.scan(rootDir)
         val localPlan = GoalPlanner.buildLocalPlan(
             goalText = "Find my old Zephyr project files and delete them",
@@ -378,7 +378,19 @@ class GoalDrivenManagementTest {
         val batch2 = GoalPlanner.prepareNextAiBatch(localPlan.id, rootDir, snap, null, store, Haiku.ClaudeModel.SONNET, batchSize = 3)
         val firstPaths = batch1.batchItems.map { it.path }.toSet()
         assertTrue("Batch 2 must not resend batch 1 files", batch2.batchItems.none { it.path in firstPaths })
-        assertEquals(files.size - 3, batch2.batchItems.size)
+        assertEquals(3, batch2.batchItems.size)
+
+        // Saving batch 2 rewrites the plan row; what Claude already saw must survive that (3rd batch and later).
+        val silent = object : Haiku.Transport {
+            override fun post(url: String, apiKey: String, payload: String): Pair<Int, String> =
+                200 to fakeClaudeEnvelope(summary = "Nothing clearly belongs to the project.", proposals = emptyList())
+        }
+        GoalPlanner.applyAiBatch(batch2, Haiku.executeGoalPlan(batch2.request, "sk-ant-test", silent), store)
+        val batch3 = GoalPlanner.prepareNextAiBatch(localPlan.id, rootDir, snap, null, store, Haiku.ClaudeModel.SONNET, batchSize = 3)
+        val seen = firstPaths + batch2.batchItems.map { it.path }
+        assertTrue("Batch 3 must not resend batch 1 or 2 files: ${batch3.batchItems.map { it.path }}", batch3.batchItems.none { it.path in seen })
+        assertEquals(files.size - 6, batch3.batchItems.size)
+        assertEquals(6, store.claudeCheckedPaths(localPlan.id).size)
     }
 
     @Test

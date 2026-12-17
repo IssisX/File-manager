@@ -555,7 +555,12 @@ class GoalPlanStore(
         val db = writableDatabase
         db.beginTransaction()
         try {
-            db.insertWithOnConflict("goal_plans", null, planValues(plan), SQLiteDatabase.CONFLICT_REPLACE)
+            // Update in place: a REPLACE deletes the row first, and ON DELETE CASCADE would then wipe the
+            // plan's child rows (e.g. the files Claude already checked), so later batches would resend them.
+            val values = planValues(plan)
+            if (db.update("goal_plans", values, "id=?", arrayOf(plan.id)) == 0) {
+                db.insertOrThrow("goal_plans", null, values)
+            }
             db.delete("goal_plan_actions", "plan_id=?", arrayOf(plan.id))
             plan.actions.forEachIndexed { idx, action ->
                 db.insertWithOnConflict(

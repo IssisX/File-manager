@@ -208,6 +208,10 @@ class PhoneStatusTest {
             "java.lang.OutOfMemoryError\ncom.issisx.filemanager.Index.read:88\n"
         assertEquals(listOf("java.lang.OutOfMemoryError"), PhoneStatus.crashTypes(report))
         assertEquals(emptyList<String>(), PhoneStatus.crashTypes(null))
+        // A report cut at 12,000 characters can end mid stack line; that fragment is not a crash type.
+        val cut = (report + "com.issisx.filemanager.Index.read:88\n".repeat(400)).take(11_986) + "com.issisx.f.X"
+        assertEquals(12_000, cut.length)
+        assertEquals(listOf("java.lang.OutOfMemoryError"), PhoneStatus.crashTypes(cut))
         assertEquals("Pixel 9 Pro Fold", PhoneStatus.safeWord("Pixel 9 Pro Fold"))
         assertEquals("abc", PhoneStatus.safeWord("a/b\\c"))
     }
