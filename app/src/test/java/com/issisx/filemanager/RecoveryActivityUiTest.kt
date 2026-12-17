@@ -1496,6 +1496,81 @@ class RecoveryActivityUiTest {
 
     @Test
     @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun approvedClaudeBatchesPauseBeforeOneThatCouldPassTheShownLimit() {
+        (1..130).forEach { n ->
+            File(tempStorageRoot, "Download/zephyr_part_$n.txt").apply {
+                parentFile?.mkdirs()
+                writeText("Zephyr project notes part $n")
+            }
+        }
+        ApiKeyStore.keyOverrideForTest = "sk-ant-test"
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
+        val calls = AtomicInteger(0)
+        try {
+            val activity = controller.get()
+            val decor = activity.window.decorView
+            waitForText(activity, decor, 720, 1600) { it.contains("Goal planner") }
+            clickRow(decor, "Goal planner")
+            waitForText(activity, decor, 720, 1600) { it.contains("Build local plan ($0)") }
+            collectViews(decor).filterIsInstance<EditText>().first { it.contentDescription == "File management goal" }
+                .setText("Find my old Zephyr project files and delete them")
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Build local plan ($0)" }.performClick()
+            waitForText(activity, decor, 720, 1600) { it.contains("Refine with Claude (Batch 1)") }
+
+            // The first batch costs far more than its estimate (Anthropic counts the tokens, not the app).
+            activity.haikuTransportForTest = object : Haiku.Transport {
+                override fun post(url: String, apiKey: String, payload: String): Pair<Int, String> {
+                    calls.incrementAndGet()
+                    val inner = org.json.JSONObject().put("summary", "ok").put("proposals", org.json.JSONArray()).toString()
+                    return 200 to org.json.JSONObject().put("stop_reason", "end_turn")
+                        .put("content", org.json.JSONArray().put(org.json.JSONObject().put("type", "text").put("text", inner)))
+                        .put("usage", org.json.JSONObject().put("input_tokens", 2_000_000).put("output_tokens", 5_000)).toString()
+                }
+            }
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Refine with Claude (Batch 1)" }.performClick()
+            var picker: AlertDialog? = null
+            val pickDeadline = System.currentTimeMillis() + 8_000L
+            while (System.currentTimeMillis() < pickDeadline) {
+                Shadows.shadowOf(activity.mainLooper).idle()
+                val d = ShadowAlertDialog.getLatestAlertDialog()
+                if (d != null && d.isShowing && collectViews(d.window!!.decorView).any { it is RadioButton }) { picker = d; break }
+                Thread.sleep(25)
+            }
+            assertNotNull("Batch picker opened", picker)
+            collectViews(picker!!.window!!.decorView).filterIsInstance<RadioButton>().last().performClick()
+            measureAndLayout(picker.window!!.decorView, 700, 1600)
+            val costLine = visibleTexts(picker.window!!.decorView).first { it.startsWith("3 batches ·") }
+            assertTrue("Picker shows the limit it enforces: $costLine", costLine.contains("never over $"))
+            picker.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+
+            val paused = run {
+                var texts = emptyList<String>()
+                val deadline = System.currentTimeMillis() + 10_000L
+                while (System.currentTimeMillis() < deadline) {
+                    Shadows.shadowOf(activity.mainLooper).idle()
+                    measureAndLayout(decor, 720, 1600)
+                    texts = visibleTexts(decor)
+                    if (texts.any { it.startsWith("Paused before Claude batch 2") }) break
+                    Thread.sleep(25)
+                }
+                texts
+            }
+            assertTrue("Stops before a batch that could pass the limit: $paused", paused.any { it.startsWith("Paused before Claude batch 2") })
+            assertEquals("Only the first batch was sent", 1, calls.get())
+            val store = GoalPlanStore(ApplicationProvider.getApplicationContext())
+            try {
+                assertEquals("The batch already paid for is kept", 1, store.listPlans().single().batchesCompleted)
+            } finally {
+                store.close()
+            }
+        } finally {
+            ApiKeyStore.keyOverrideForTest = null
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
     fun goalPlanDriveHandoffStaysPendingUntilServiceCommitsQueue() {
         val clip = File(tempStorageRoot, "DCIM/archive_clip.mp4").apply {
             parentFile?.mkdirs()

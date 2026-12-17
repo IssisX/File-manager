@@ -273,7 +273,20 @@ object Haiku {
         val model: ClaudeModel,
         val payload: String,
         val costEstimate: CostEstimate
-    )
+    ) {
+        /**
+         * Highest likely cost of this request: every output token the request allows, and input counted at
+         * one token per 3 characters (the estimate uses 4). Used as a cap when several batches are approved at once.
+         */
+        val worstCaseUsd: Double
+            get() = model.usdFor((payload.length + 2) / 3, GOAL_PLAN_MAX_OUTPUT_TOKENS)
+    }
+
+    const val GOAL_PLAN_MAX_OUTPUT_TOKENS = 5500
+
+    /** Several approved batches: send the next only if what was already spent plus its worst case stays within the cap. */
+    fun fitsBudget(capUsd: Double, spentUsd: Double, nextWorstCaseUsd: Double): Boolean =
+        spentUsd + nextWorstCaseUsd <= capUsd + 1e-9
 
     data class GoalPlanResponse(
         val proposals: List<GoalProposal>,
@@ -379,7 +392,7 @@ Rules:
                 JSONObject().put("format", JSONObject().put("type", "json_schema").put("schema", schema))
             )
             .put("model", model.id)
-            .put("max_tokens", 5500)
+            .put("max_tokens", GOAL_PLAN_MAX_OUTPUT_TOKENS)
             .put("system", systemPrompt)
             .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", reqObj.toString())))
             .toString()

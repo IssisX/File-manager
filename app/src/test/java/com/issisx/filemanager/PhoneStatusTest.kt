@@ -122,8 +122,36 @@ class PhoneStatusTest {
             val settleDeadline = System.currentTimeMillis() + 5_000L
             while (!PhoneStatus.settingsLine(context).startsWith("Last saved") && System.currentTimeMillis() < settleDeadline) Thread.sleep(25)
             assertTrue(PhoneStatus.settingsLine(context), PhoneStatus.settingsLine(context).startsWith("Last saved"))
+            assertTrue("Settings shows which account it went to: ${PhoneStatus.settingsLine(context)}",
+                PhoneStatus.settingsLine(context).contains("to tester@example.com"))
+            assertFalse("The account is never in the file", saved.content.contains("example.com"))
         } finally {
             ApiKeyStore.keyOverrideForTest = null
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    fun switchedOffSendsNothingToDriveUntilTurnedOn() {
+        PhoneStatus.setEnabled(context, false)
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create()
+            .also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
+        val drive = StatusDriveTransport()
+        try {
+            val activity = controller.get()
+            activity.phoneStatusTokenForTest = { "token" }
+            activity.phoneStatusClientForTest = { token -> DriveOffload(token, journal, transport = drive, sleepMillis = {}) }
+            activity.writePhoneStatus()
+            Thread.sleep(300)
+            assertEquals("Off means no Drive calls at all", 0, drive.requestCount.get())
+            assertEquals("Off", PhoneStatus.settingsLine(context))
+
+            PhoneStatus.setEnabled(context, true)
+            activity.writePhoneStatus()
+            val deadline = System.currentTimeMillis() + 10_000L
+            while (drive.files.isEmpty() && System.currentTimeMillis() < deadline) Thread.sleep(25)
+            assertEquals("Turned on: the file is saved", 1, drive.files.size)
+        } finally {
             controller.pause().stop().destroy()
         }
     }
@@ -217,6 +245,8 @@ class PhoneStatusTest {
             val params = uri.rawQuery.orEmpty().split("&").filter { it.contains('=') }
                 .associate { it.substringBefore('=') to URLDecoder.decode(it.substringAfter('='), "UTF-8") }
             return when {
+                method == "GET" && path == "/drive/v3/about" ->
+                    json(200, JSONObject().put("user", JSONObject().put("permissionId", "acct-1").put("emailAddress", "tester@example.com")))
                 method == "GET" && path == "/drive/v3/files/generateIds" ->
                     json(200, JSONObject().put("ids", JSONArray().put("gen_${seq.getAndIncrement()}")))
                 method == "GET" && path == "/drive/v3/files" -> {

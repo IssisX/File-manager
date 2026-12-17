@@ -1626,4 +1626,23 @@ class GoalDrivenManagementTest {
         assertEquals(9L to 1_000L, GoalPlanner.liveMeta(gone))
         dir.deleteRecursively()
     }
+
+    @Test
+    fun aLaterBatchMuchLargerThanTheFirstDoesNotFitTheApprovedLimit() {
+        fun batch(excerpt: String) = Haiku.prepareGoalPlan(
+            goal = "Find old Zephyr project files",
+            candidates = (1..60).map { Haiku.Candidate("Documents/zephyr_$it.txt", excerpt, 100L, 1_000L) },
+            model = Haiku.ClaudeModel.SONNET
+        )
+        val short = batch("short")
+        val long = batch("x".repeat(500))
+        assertTrue("The cap is above the estimate", short.worstCaseUsd > short.costEstimate.estimatedUsd)
+        assertTrue("Long excerpts make a materially larger request", long.worstCaseUsd > short.worstCaseUsd * 1.2)
+        val cap = short.worstCaseUsd * 2 // what the picker shows for two batches
+        val typicalSpent = Haiku.actualUsd(Haiku.ClaudeModel.SONNET, short.costEstimate.estimatedInputTokens, short.costEstimate.estimatedOutputTokens)
+        assertTrue("A same-size second batch fits", Haiku.fitsBudget(cap, typicalSpent, short.worstCaseUsd))
+        // The first batch used its whole allowance; the larger second one could pass the shown limit, so it is not sent.
+        assertFalse("A much larger second batch waits for a new approval", Haiku.fitsBudget(cap, short.worstCaseUsd, long.worstCaseUsd))
+        assertFalse("Already at the limit: nothing more is sent", Haiku.fitsBudget(cap, cap, 0.0001))
+    }
 }

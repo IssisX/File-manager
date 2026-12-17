@@ -976,7 +976,9 @@ class RecoveryActivity : Activity() {
                         val client = clientFactory?.invoke(token)
                             ?: DriveOffload(token, journal, tokenRefresher = { refreshDriveTokenSync() })
                         client.writeStatusFile(text)
-                        PhoneStatus.recordResult(ctx, at, saved = true, problem = null)
+                        // Which Google account it went to, shown in Settings (never in the file).
+                        val account = runCatching { client.account().email }.getOrNull()
+                        PhoneStatus.recordResult(ctx, at, saved = true, problem = null, account = account)
                     }
                 } catch (e: DriveOffload.DriveException) {
                     PhoneStatus.recordResult(ctx, at, saved = false, problem = "Drive error (${e.kind.name.lowercase(Locale.US)})")
@@ -4022,11 +4024,20 @@ class RecoveryActivity : Activity() {
         val perBatchSize = maxOf(1, first.batchItems.size)
         val remaining = 1 + kotlin.math.ceil(first.remainingAfterBatch.toDouble() / GoalPlanner.DEFAULT_AI_BATCH_SIZE).toInt()
         val perBatchUsd = first.request.costEstimate.estimatedUsd
+        // The approval is a cap: later batches are sent only while spent + their worst case fits under it.
+        val perBatchCapUsd = first.request.worstCaseUsd
         val options = (listOf(1, 2, 3).filter { it < remaining } + remaining).distinct()
         var chosen = 1
-        fun usd(v: Double) = if (v < 0.01) String.format(Locale.US, "under $0.01") else String.format(Locale.US, "about $%.2f", v)
+        // Small amounts keep a third decimal so "about" and "never over" stay distinguishable.
+        fun usd(v: Double) = when {
+            v < 0.001 -> "under $0.001"
+            v < 0.1 -> String.format(Locale.US, "about $%.3f", v)
+            else -> String.format(Locale.US, "about $%.2f", v)
+        }
+        fun cap(v: Double) = claudeLimitLabel(v)
         fun batches(n: Int) = if (n == 1) "1 batch" else "$n batches"
-        fun costLine(n: Int) = "${batches(n)} · up to ${UiKit.plural(minOf(n * GoalPlanner.DEFAULT_AI_BATCH_SIZE, perBatchSize + first.remainingAfterBatch), "file")} · ${usd(perBatchUsd * n)} with ${model.shortName}"
+        fun costLine(n: Int) = "${batches(n)} · up to ${UiKit.plural(minOf(n * GoalPlanner.DEFAULT_AI_BATCH_SIZE, perBatchSize + first.remainingAfterBatch), "file")} · " +
+            "${usd(perBatchUsd * n)}, never over ${cap(perBatchCapUsd * n)} with ${model.shortName}"
 
         val body = UiKit.vertical(this).apply { setPadding(dp(18), dp(8), dp(18), dp(8)) }
         body.addView(UiKit.label(
@@ -4053,8 +4064,9 @@ class RecoveryActivity : Activity() {
         body.addView(UiKit.label(
             this,
             "Only paths, sizes, dates and short text excerpts are sent to Anthropic. Batches run one after another; " +
-                "Stop skips any batch not yet sent, so you only pay for batches already sent. Nothing is moved, " +
-                "uploaded or deleted until you review and apply the plan.",
+                "Stop skips any batch not yet sent, so you only pay for batches already sent. If a later batch could " +
+                "go over the limit, Claude pauses before sending it. Nothing is moved, uploaded or deleted until you " +
+                "review and apply the plan.",
             12f, UiKit.MUTED
         ))
         body.addView(
@@ -4065,18 +4077,24 @@ class RecoveryActivity : Activity() {
             .setTitle("Refine with Claude")
             .setView(ScrollView(this).apply { addView(body) })
             .setNegativeButton("Cancel", null)
-            .setPositiveButton("Run Claude") { _, _ -> runClaudeBatches(planId, model, first, snap, chosen) }
+            .setPositiveButton("Run Claude") { _, _ -> runClaudeBatches(planId, model, first, snap, chosen, perBatchCapUsd * chosen) }
             .create()
         dialog.show()
         UiKit.styleDialog(this, dialog)
     }
+
+    /** A spending limit rounded up, never down: "$0.013" under ten cents, "$0.25" above. */
+    private fun claudeLimitLabel(v: Double): String =
+        if (v < 0.1) String.format(Locale.US, "$%.3f", kotlin.math.ceil(v * 1000) / 1000)
+        else String.format(Locale.US, "$%.2f", kotlin.math.ceil(v * 100) / 100)
 
     private fun runClaudeBatches(
         planId: String,
         model: Haiku.ClaudeModel,
         first: GoalPlanner.PreparedAiBatch,
         snap: Recovery.Snapshot,
-        count: Int
+        count: Int,
+        capUsd: Double
     ) {
         if (laneBusy(TaskLane.ANALYSIS) || !allowed()) return
         val label = if (count == 1) "Refining batch ${first.batchIndex} with Claude…" else "Claude batch 1 of $count…"
@@ -4088,8 +4106,14 @@ class RecoveryActivity : Activity() {
             var updated: GoalPlanStore.PlanRecord? = null
             val usage = ArrayList<String>()
             var done = 0
+            var spentUsd = 0.0
+            var pausedWorstUsd: Double? = null
             while (batch != null && done < count) {
                 if (stopRequested()) throw InterruptedException()
+                if (!Haiku.fitsBudget(capUsd, spentUsd, batch.request.worstCaseUsd)) {
+                    pausedWorstUsd = batch.request.worstCaseUsd // not sent: it could pass the approved limit
+                    break
+                }
                 if (count > 1) progress("Claude batch ${done + 1} of $count…")
                 val response = Haiku.executeGoalPlan(
                     request = batch.request,
@@ -4099,6 +4123,7 @@ class RecoveryActivity : Activity() {
                 // Saved at once: a batch that was paid for is never lost, even if Stop comes next.
                 updated = GoalPlanner.applyAiBatch(batch, response, goalStore)
                 usage.add(response.usage)
+                spentUsd += Haiku.actualUsd(model, response.inputTokens, response.outputTokens)
                 done++
                 batch = if (done < count && batch.remainingAfterBatch > 0) {
                     if (stopRequested()) throw InterruptedException()
@@ -4116,9 +4141,16 @@ class RecoveryActivity : Activity() {
             return@runLaneTaskWithNext {
                 activeGoalPlanId = finished?.id ?: planId
                 reloadGoalPlans()
+                fun money(v: Double) = claudeLimitLabel(v)
                 setStatus(
-                    if (done == 1) "Consolidated batch ${first.batchIndex} · ${usage.first()}"
-                    else "Consolidated ${UiKit.plural(done, "Claude batch")}",
+                    when {
+                        pausedWorstUsd != null -> "Paused before Claude batch ${done + 1}: it could cost up to " +
+                            "${money(pausedWorstUsd)}, over the ${money(capUsd)} limit you approved" +
+                            (if (done > 0) " · ${UiKit.plural(done, "batch", "batches")} done and saved" else "") +
+                            ". Tap Refine with Claude to approve it."
+                        done == 1 -> "Consolidated batch ${first.batchIndex} · ${usage.first()}"
+                        else -> "Consolidated ${UiKit.plural(done, "Claude batch", "Claude batches")}"
+                    },
                     ai = true
                 )
                 page = "Goals"

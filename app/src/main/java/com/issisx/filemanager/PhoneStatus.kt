@@ -157,11 +157,13 @@ object PhoneStatus {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("enabled", on).apply()
     }
 
-    fun recordResult(context: Context, atMillis: Long, saved: Boolean, problem: String?) {
+    /** [account] is the Google account the file went to; kept on this phone only, to show in Settings. */
+    fun recordResult(context: Context, atMillis: Long, saved: Boolean, problem: String?, account: String? = null) {
         val edit = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putLong("lastAttemptAt", atMillis)
             .putString("lastProblem", if (saved) null else problem ?: "Not saved")
         if (saved) edit.putLong("lastSavedAt", atMillis)
+        if (saved && !account.isNullOrBlank()) edit.putString("account", account)
         edit.apply()
     }
 
@@ -171,12 +173,14 @@ object PhoneStatus {
         if (!enabled(context)) return "Off"
         val saved = prefs.getLong("lastSavedAt", 0L)
         val problem = prefs.getString("lastProblem", null)
+        val account = prefs.getString("account", null)
         val time = SimpleDateFormat("MMM d, h:mm a", Locale.US)
+        val where = account?.let { " to $it" } ?: ""
         return when {
-            problem != null && saved > 0 -> "Last saved ${time.format(Date(saved))} · latest try: $problem"
+            problem != null && saved > 0 -> "Last saved ${time.format(Date(saved))}$where · latest try: $problem"
             problem != null -> "Not saved yet · $problem"
-            saved > 0 -> "Last saved ${time.format(Date(saved))}"
-            else -> "Saved every 5 minutes while the app is open"
+            saved > 0 -> "Last saved ${time.format(Date(saved))}$where"
+            else -> "Saves every 5 minutes while the app is open, to the Google account you use for Drive uploads"
         }
     }
 }
