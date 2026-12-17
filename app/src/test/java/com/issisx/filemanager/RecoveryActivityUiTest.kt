@@ -2982,6 +2982,99 @@ class RecoveryActivityUiTest {
     }
 
     @Test
+    fun catalogReadsKeepWorkingWhileTheScanRuns() {
+        // On a 245k-file phone the scan runs for minutes. Folder sizes, search and Largest read the same
+        // catalog and must not wait for it to finish (they did when the scan locked the whole database helper).
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val catalog = FileCatalog.get(ctx)
+        catalog.requestRefresh()
+        val inScan = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val pool = Executors.newFixedThreadPool(2)
+        try {
+            val scan = pool.submit {
+                catalog.populate({}, {
+                    inScan.countDown()
+                    release.await(10, TimeUnit.SECONDS)
+                })
+            }
+            assertTrue("Scan reached a commit point", inScan.await(5, TimeUnit.SECONDS))
+            val read = pool.submit<Int> { catalog.folderTotals("", includeCompletedZero = true).size + catalog.summary().count.toInt() }
+            val finished = try { read.get(3, TimeUnit.SECONDS); true } catch (_: java.util.concurrent.TimeoutException) { false }
+            release.countDown()
+            scan.get(10, TimeUnit.SECONDS)
+            assertTrue("Catalog reads must not wait for the running scan", finished)
+        } finally {
+            release.countDown()
+            pool.shutdownNow()
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun filesShowsTheFolderAtOnceEvenWhenFolderSizesAreSlow() {
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
+        val release = CountDownLatch(1)
+        try {
+            val activity = controller.get()
+            val decor = activity.window.decorView
+            waitForText(activity, decor, 720, 1600) { it.contains("Files") }
+            activity.beforeFolderTotalsForTest = { release.await(10, TimeUnit.SECONDS) }
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Files" }.performClick()
+            val texts = waitForText(activity, decor, 720, 1600) { it.contains("Documents") && it.contains("DCIM") }
+            assertTrue("Folder list shows while sizes are still loading: $texts", texts.contains("Documents") && texts.contains("DCIM"))
+            assertFalse("No loading placeholder once the list is shown: $texts", texts.any { it.contains("Opening folder") })
+        } finally {
+            release.countDown()
+            controller.get().beforeFolderTotalsForTest = null
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun pauseTakesEffectAtOnceEvenWhenReadingIsStuckInASlowStep() {
+        File(tempStorageRoot, "Documents").apply { mkdirs() }.let { File(it, "a.txt").writeText("pause_probe_token") }
+        val release = java.util.concurrent.CountDownLatch(1)
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java)
+            .create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
+        try {
+            val activity = controller.get()
+            val decor = activity.window.decorView
+            waitForText(activity, decor, 720, 1600) { texts -> texts.any { it.startsWith(WorkStatus.FINISHED) } }
+            collectViews(decor).filterIsInstance<Button>().first { it.contentDescription == "Settings" }.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            val settingsRoot = ShadowAlertDialog.getLatestAlertDialog()!!.window!!.decorView
+            collectViews(settingsRoot).filterIsInstance<Button>().first { it.text == "Open search index" }.performClick()
+            waitForText(activity, decor, 720, 1600) { it.contains("Check for new files") }
+
+            // A step that ignores interrupts, like a slow model download on the phone.
+            activity.duringIndexBatchHookForTest = {
+                entered.countDown()
+                while (true) {
+                    try { if (release.await(50, java.util.concurrent.TimeUnit.MILLISECONDS)) break } catch (_: InterruptedException) {}
+                }
+            }
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Check for new files" }.performClick()
+            assertTrue("Reading reached the slow step", entered.await(10, java.util.concurrent.TimeUnit.SECONDS))
+            waitForText(activity, decor, 720, 1600) { it.contains("Pause indexing") }
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Pause indexing" }.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            measureAndLayout(decor, 720, 1600)
+            assertFalse("Pause must not leave the strip saying it is still running",
+                visibleTexts(decor).any { it.startsWith(WorkStatus.SEARCHABLE) && !it.contains("Paused") })
+            // Still stuck in the slow step, yet the app already shows it paused.
+            assertEquals(1L, release.count)
+            waitForText(activity, decor, 720, 1600) { it.contains("Resume indexing") }
+        } finally {
+            release.countDown()
+            controller.get().duringIndexBatchHookForTest = null
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
     @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
     fun sparseLargestFilesFilterDoesNotAutoPaginateWithoutScrolling() {
         val dl = File(tempStorageRoot, "Download").apply { mkdirs() }
@@ -3010,10 +3103,28 @@ class RecoveryActivityUiTest {
             }
 
             // Switch to sparse Audio filter (1 matching item on screen) WITHOUT scrolling in List mode.
-            collectViews(decor).filterIsInstance<Button>().first { it.text == "Audio" }.performClick()
+            // The type filter is one chip that opens a short list (no second row of chips).
+            collectViews(decor).filterIsInstance<TextView>().first { it.text == "All types ▾" }.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            val typeDialog = ShadowAlertDialog.getLatestAlertDialog()!!
+            typeDialog.listView.performItemClick(null, StorageToolkit.MediaCategory.AUDIO.ordinal, 0L)
+            Shadows.shadowOf(activity.mainLooper).idle()
             waitForText(activity, decor, 720, 1600) { texts ->
-                texts.any { it.contains("1 audio") }
+                texts.any { it.contains("1 audio") } && texts.contains("Audio ▾")
             }
+            // Largest files gives the search bar's room to the list.
+            // isShown is false for every view in this setup, so walk the parents' visibility instead.
+            fun visibleUpTree(v: View): Boolean {
+                var cur: View? = v
+                while (cur != null) {
+                    if (cur.visibility != View.VISIBLE) return false
+                    cur = cur.parent as? View
+                }
+                return true
+            }
+            val searchBars = collectViews(decor).filterIsInstance<android.widget.EditText>().filter { it.hint == "Search all files" }
+            assertTrue("The search bar exists on this screen's layout", searchBars.isNotEmpty())
+            assertTrue("Search bar hidden on Largest files", searchBars.none(::visibleUpTree))
             repeat(3) {
                 measureAndLayout(decor, 720, 1600)
                 Thread.sleep(60)

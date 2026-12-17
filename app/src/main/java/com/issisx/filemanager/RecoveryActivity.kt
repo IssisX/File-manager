@@ -62,6 +62,8 @@ class RecoveryActivity : Activity() {
     private val searchWorker = Executors.newSingleThreadExecutor()
     private val contentSearchWorker = Executors.newSingleThreadExecutor()
     private val censusWorker = Executors.newSingleThreadExecutor()
+    // Catalog summaries and folder sizes. Kept off browseWorker so a slow query never delays opening a folder.
+    private val catalogWorker = Executors.newSingleThreadExecutor()
 
     private val lanes = mapOf(
         TaskLane.INDEX to LaneState(),
@@ -101,7 +103,7 @@ class RecoveryActivity : Activity() {
     internal fun submitAnalysisWorkerBarrierForTest(action: () -> Unit): java.util.concurrent.Future<*> = analysisWorker.submit(action)
 
     private var queryGeneration = 0L
-    private var browseGeneration = 0L
+    @Volatile private var browseGeneration = 0L
     private var searchGeneration = 0L
     private var censusGeneration = 0L
 
@@ -112,6 +114,7 @@ class RecoveryActivity : Activity() {
     /** True until the paused scan has actually queued a catalog refresh. */
     @Volatile private var findingRefreshPending = false
     internal var beforeCensusWorkForTest: (() -> Unit)? = null
+    internal var beforeFolderTotalsForTest: (() -> Unit)? = null
     internal fun isFindingPausedForTest(): Boolean = findingPaused
     internal fun isAnalyzingForTest(): Boolean = analyzing
     @Volatile private var contentSearchNote = ""
@@ -979,7 +982,11 @@ class RecoveryActivity : Activity() {
             val t = state.thread
             f?.cancel(true)
             t?.interrupt()
-            clearedBeforeStart = (t == null)
+            // Reading files only adds to the search index, so a pause takes effect at once even if
+            // the worker is inside a slow step (a download, a big photo). Whatever it was doing is
+            // discarded by generation; the single index thread keeps writers in order. File moves
+            // and deletes (other lanes) still wait until they are safely finished.
+            clearedBeforeStart = (t == null) || lane == TaskLane.INDEX
             if (clearedBeforeStart) {
                 state.generation++
                 state.busy = false
@@ -1271,19 +1278,34 @@ class RecoveryActivity : Activity() {
                 val message = if (e is OutOfMemoryError) "This folder has too many files to open at once." else e.message
                 Result.failure(if (message.isNullOrBlank()) e else RuntimeException(message, e))
             }
-            // Folder sizes are extra; a slow or failed catalog query must not hold up the listing.
-            val totals = try {
-                files.folderTotals(path, includeCompletedZero = true).associateBy { it.path }
-            } catch (_: Throwable) {
-                emptyMap()
-            }
+            // Show the folder as soon as the disk listing is back. Folder sizes come from the catalog
+            // afterwards, on their own worker, so a slow query or a running scan never holds up the list.
             ui {
                 if (generation == browseGeneration && granted()) {
                     loadingPath = null
+                    if (listingPath != path) browseFolders = emptyMap()
                     listingPath = path
                     listing = result.getOrNull()
-                    browseFolders = totals
                     listingError = result.exceptionOrNull()?.message
+                    if (page == "Files" && folder == path) render(false)
+                }
+            }
+            if (result.isSuccess) loadFolderTotals(path, generation)
+        }
+    }
+
+    private fun loadFolderTotals(path: String, generation: Long) {
+        catalogWorker.submit {
+            if (generation != browseGeneration) return@submit
+            beforeFolderTotalsForTest?.invoke()
+            val totals = try {
+                files.folderTotals(path, includeCompletedZero = true).associateBy { it.path }
+            } catch (_: Throwable) {
+                return@submit
+            }
+            ui {
+                if (generation == browseGeneration && granted() && listingPath == path && totals != browseFolders) {
+                    browseFolders = totals
                     if (page == "Files" && folder == path) render(false)
                 }
             }
@@ -1347,7 +1369,8 @@ class RecoveryActivity : Activity() {
             "Goals" -> "Goal planner"
             else -> "Storage"
         }
-        searchBar.visibility = if (openedGroup == null && page !in setOf("Drive", "Index", "Goals")) View.VISIBLE else View.GONE
+        // List pages that already filter one set of files give that room to the list instead.
+        searchBar.visibility = if (openedGroup == null && page !in setOf("Drive", "Index", "Goals", "Largest", "Copies", "Cleanup")) View.VISIBLE else View.GONE
         query.hint = when {
             page == "Files" && folder.isNotEmpty() -> "Search ${folder.substringAfterLast('/')}"
             page == "Groups" -> "Describe files to organize"
@@ -2481,21 +2504,6 @@ class RecoveryActivity : Activity() {
 
     private fun largestPage() {
         val filtered = largestSort.sorted(largestItems.filter { largestCategory.matches(it) }) { it }
-        val chipScroll = HorizontalScrollView(this).apply { isHorizontalFadingEdgeEnabled = true; setFadingEdgeLength(dp(32));
-            isHorizontalScrollBarEnabled = false
-            clipToPadding = false
-        }
-        val chipRow = UiKit.horizontal(this)
-        StorageToolkit.MediaCategory.entries.forEachIndexed { idx, cat ->
-            val chip = UiKit.chip(this, cat.label, cat == largestCategory) {
-                largestCategory = cat
-                render(false)
-            }
-            chipRow.addView(chip, LinearLayout.LayoutParams(-2, dp(48)).apply { if (idx > 0) marginStart = dp(8) })
-        }
-        chipScroll.addView(chipRow)
-        content.addView(chipScroll, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
-
         val tools = HorizontalScrollView(this).apply { isHorizontalFadingEdgeEnabled = true; setFadingEdgeLength(dp(32)); isHorizontalScrollBarEnabled = false }
         val toolRow = UiKit.horizontal(this).apply { gravity = Gravity.CENTER_VERTICAL }
         toolRow.addView(
@@ -2505,6 +2513,27 @@ class RecoveryActivity : Activity() {
             }.apply {
                 contentDescription = "Sort, currently ${listSortField(largestSort)}"
             },
+            LinearLayout.LayoutParams(-2, dp(48)).apply { marginEnd = dp(8) }
+        )
+        // One row of controls: the type filter is a chip that opens a short list, so the files
+        // get the screen instead of a second row of chips.
+        val allTypes = largestCategory == StorageToolkit.MediaCategory.entries.first()
+        toolRow.addView(
+            UiKit.chip(this, (if (allTypes) "All types" else largestCategory.label) + " ▾", selected = !allTypes) {
+                val cats = StorageToolkit.MediaCategory.entries
+                val labels = cats.mapIndexed { i, c -> if (i == 0) "All types" else c.label }.toTypedArray()
+                var dlg: AlertDialog? = null
+                dlg = UiKit.dialogBuilder(this)
+                    .setTitle("Show")
+                    .setSingleChoiceItems(labels, cats.indexOf(largestCategory)) { _, which ->
+                        largestCategory = cats[which]
+                        dlg?.dismiss()
+                        render(false)
+                    }
+                    .create()
+                dlg.show()
+                UiKit.styleDialog(this, dlg)
+            }.apply { contentDescription = "Show file type, currently " + if (allTypes) "all types" else largestCategory.label },
             LinearLayout.LayoutParams(-2, dp(48)).apply { marginEnd = dp(8) }
         )
         toolRow.addView(viewModeButton(), LinearLayout.LayoutParams(-2, dp(48)).apply { marginEnd = dp(8) })
@@ -3012,7 +3041,7 @@ class RecoveryActivity : Activity() {
             return
         }
         val count = maxOf(160, limit + 80)
-        browseWorker.submit {
+        catalogWorker.submit {
             try {
                 val summary = files.summary()
                 val largest = files.largest(count)
@@ -3261,7 +3290,9 @@ class RecoveryActivity : Activity() {
                 require(subset.isNotEmpty()) { "No scanned files in /$scopeFolder yet" }
                 full.copy(items = subset)
             }
-            val batch = index.scanSharedBatch(targetSnapshot, Int.MAX_VALUE, prepareModel = true, onEmbedding = {
+            // Same time-limited, interruptible model setup as the automatic pass: a slow download
+            // must never hold the pass (or its Pause button) hostage.
+            val batch = index.scanSharedBatch(targetSnapshot, Int.MAX_VALUE, prepareModel = true, automaticModel = true, onEmbedding = {
                 ui {
                     val st = laneState(TaskLane.INDEX)
                     if (st.busy && !st.cancelled) {
@@ -6084,6 +6115,7 @@ class RecoveryActivity : Activity() {
         stopAll()
         browseWorker.shutdownNow()
         censusWorker.shutdownNow()
+        catalogWorker.shutdownNow()
         searchWorker.shutdownNow()
         contentSearchWorker.execute { searchIndex.dispose() }
         contentSearchWorker.shutdown()

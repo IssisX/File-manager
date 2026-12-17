@@ -50,6 +50,9 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
         /** Only the first chunks of a file get a neural vector; keyword search still covers all of its text. */
         internal const val EMBEDDED_CHUNKS_PER_FILE = 8
 
+        /** Progress before any file is read: which files changed since last time. */
+        internal const val GETTING_READY_PREFIX = "Getting ready · "
+
         internal val TEXT_EXTENSIONS = setOf("txt","md","kt","kts","java","py","js","ts","tsx","jsx","json","xml","html","css","csv",
             "yaml","yml","toml","ini","gradle","sh","c","cpp","h","rs","go","sql","log")
         private val DOCUMENT_EXTENSIONS = setOf("pdf","docx")
@@ -352,7 +355,7 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
     }
     private fun prepareEncoder(progress:(String)->Unit, provision:()->String = ::ensureModel):String {
         return try {
-            progress("Preparing local semantic search")
+            progress("Getting smart search ready")
             provision()
         } catch(e:InterruptedException) { throw e }
         catch(e:VirtualMachineError) { throw e }
@@ -439,8 +442,16 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
         // Use the file's own size and time, read once here.
         val ordered=readingOrder(snapshot.items)
         val queue=ArrayList<Entry>(ordered.size)
+        var lastNote=0L
         for((i,item) in ordered.withIndex()) {
-            if((i and 511)==0) checkActive()
+            if((i and 511)==0) {
+                checkActive()
+                val now=System.nanoTime()
+                if(now-lastNote>=1_000_000_000L) {
+                    lastNote=now
+                    progress(GETTING_READY_PREFIX+java.text.NumberFormat.getIntegerInstance().format(i)+" files checked")
+                }
+            }
             val f=item.file
             val len=f.length()
             if(len<=0L) continue

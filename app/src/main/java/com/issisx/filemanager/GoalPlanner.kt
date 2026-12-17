@@ -11,6 +11,24 @@ import kotlin.math.ceil
  * and persists reusable file intelligence in [GoalPlanStore].
  */
 object GoalPlanner {
+    /**
+     * The size and time a plan action guards with. The file list can hold Android's media-index
+     * values (times rounded to whole seconds), which never match the file itself, so every move
+     * would stop with "File changed". Record what the file really is when the plan is made;
+     * a file edited after that is still caught when the plan is applied.
+     */
+    internal fun withLiveMeta(item: Recovery.Item): Recovery.Item =
+        liveMeta(item).let { (b, m) -> if (b == item.bytes && m == item.modified) item else item.copy(bytes = b, modified = m) }
+
+    internal fun liveMeta(item: Recovery.Item): Pair<Long, Long> = try {
+        val a = java.nio.file.Files.readAttributes(
+            item.file.toPath(), java.nio.file.attribute.BasicFileAttributes::class.java, java.nio.file.LinkOption.NOFOLLOW_LINKS
+        )
+        if (a.isRegularFile) a.size() to a.lastModifiedTime().toMillis() else item.bytes to item.modified
+    } catch (_: Exception) {
+        item.bytes to item.modified
+    }
+
 
     const val DEFAULT_AI_BATCH_SIZE = 60
     private const val MAX_LOCAL_EXCERPT_FILES = 30
@@ -254,10 +272,18 @@ object GoalPlanner {
         CAPITALIZED_RUN.findAll(text).mapNotNull { match ->
             val words = match.value.trim().split(Regex("""[ _-]+""")).toMutableList()
             while (words.isNotEmpty() && words.first().lowercase(Locale.ROOT).let { it in STOP_WORDS || it in NAME_EDGE_WORDS }) words.removeAt(0)
-            while (words.isNotEmpty() && words.last().lowercase(Locale.ROOT).let { it in STOP_WORDS || it in NAME_EDGE_WORDS }) words.removeAt(words.lastIndex)
+            // "Financial Watchdog Documents": the trailing file kind is what to look for, not part of the name.
+            while (words.isNotEmpty() && words.last().lowercase(Locale.ROOT).let { it in STOP_WORDS || it in NAME_EDGE_WORDS || it in CATEGORY_WORDS }) words.removeAt(words.lastIndex)
+            // A run made only of file kinds ("Old Photos") names no project.
+            if (words.all { it.lowercase(Locale.ROOT) in CATEGORY_WORDS }) return@mapNotNull null
             words.joinToString(" ").takeIf { it.isNotBlank() }
         }.filterNot { it.equals("Google Drive", ignoreCase = true) || it.equals("My Drive", ignoreCase = true) || it.equals("Drive", ignoreCase = true) }
             .distinct().toList()
+
+    /** File kinds that end a capitalized run ("… Documents") without being part of the name. */
+    private val CATEGORY_WORDS = setOf("documents", "document", "docs", "doc", "pdf", "pdfs", "photo", "photos", "image", "images",
+        "picture", "pictures", "video", "videos", "movie", "movies", "audio", "music", "apk", "apks", "downloads", "download",
+        "zip", "zips", "archives", "files", "file", "folder", "folders", "media", "screenshots", "receipts", "notes")
 
     /** Verbs and container words that start or end a capitalized run without being part of the name. */
     private val NAME_EDGE_WORDS = setOf("gather", "collect", "consolidate", "review", "search", "locate", "delete", "remove",
@@ -649,8 +675,8 @@ object GoalPlanner {
                             topic = "Duplicate copies",
                             projectTag = "duplicates",
                             sourcePath = dup.path,
-                            sourceBytes = dup.bytes,
-                            sourceModified = dup.modified,
+                            sourceBytes = liveMeta(dup).first,
+                            sourceModified = liveMeta(dup).second,
                             evidence = "Exact SHA-256 content match with ${keep.path} (identical bytes).",
                             uncertainty = "Verify no app or workflow expects a separate copy in ${dup.path.substringBeforeLast('/', "Internal storage")}.",
                             confidence = GoalPlanStore.Confidence.HIGH,
@@ -666,8 +692,8 @@ object GoalPlanner {
                         newLocalIntel.add(
                             GoalPlanStore.FileIntel(
                                 path = dup.path,
-                                bytes = dup.bytes,
-                                modified = dup.modified,
+                                bytes = liveMeta(dup).first,
+                                modified = liveMeta(dup).second,
                                 topic = "Duplicate copies",
                                 projectTag = "duplicates",
                                 category = categoryFor(dup),
@@ -815,8 +841,8 @@ object GoalPlanner {
                         topic = topic,
                         projectTag = slugTag(topic),
                         sourcePath = item.path,
-                        sourceBytes = item.bytes,
-                        sourceModified = item.modified,
+                        sourceBytes = liveMeta(item).first,
+                        sourceModified = liveMeta(item).second,
                         evidence = evidence,
                         uncertainty = uncertainty,
                         confidence = conf,
@@ -829,8 +855,8 @@ object GoalPlanner {
                     newLocalIntel.add(
                         GoalPlanStore.FileIntel(
                             path = item.path,
-                            bytes = item.bytes,
-                            modified = item.modified,
+                            bytes = liveMeta(item).first,
+                            modified = liveMeta(item).second,
                             topic = topic,
                             projectTag = slugTag(topic),
                             category = categoryFor(item),
@@ -915,8 +941,8 @@ object GoalPlanner {
                             topic = g.title.substringBefore(" · "),
                             projectTag = slugTag(g.title.substringBefore(" · ")),
                             sourcePath = item.path,
-                            sourceBytes = item.bytes,
-                            sourceModified = item.modified,
+                            sourceBytes = liveMeta(item).first,
+                            sourceModified = liveMeta(item).second,
                             evidence = "Filename/folder heuristic: ${g.reason}",
                             uncertainty = unc,
                             confidence = conf,
@@ -929,8 +955,8 @@ object GoalPlanner {
                         newLocalIntel.add(
                             GoalPlanStore.FileIntel(
                                 path = item.path,
-                                bytes = item.bytes,
-                                modified = item.modified,
+                                bytes = liveMeta(item).first,
+                                modified = liveMeta(item).second,
                                 topic = g.title.substringBefore(" · "),
                                 projectTag = slugTag(g.title.substringBefore(" · ")),
                                 category = categoryFor(item),
@@ -1038,7 +1064,7 @@ object GoalPlanner {
         val orderedPool = LinkedHashMap<String, Recovery.Item>()
         for (a in plan.actions) {
             val item = byPath[a.sourcePath] ?: continue
-            if (allowedCandidate(item) && item.bytes == a.sourceBytes && item.modified == a.sourceModified) {
+            if (allowedCandidate(item) && sameFileVersion(item.bytes, item.modified, a.sourceBytes, a.sourceModified)) {
                 orderedPool.putIfAbsent(item.path, item)
             }
         }
@@ -1055,7 +1081,9 @@ object GoalPlanner {
         val unanalyzed = orderedPool.values.filter { it.path !in alreadyAiAnalyzed }
         require(unanalyzed.isNotEmpty()) { "All candidate files in this plan have already been analyzed." }
 
-        val slice = unanalyzed.take(clampedSize)
+        // Capture what each file is right now, together with the excerpt sent to Claude. The saved
+        // action guards with this version, so a file edited while Claude is thinking is refused later.
+        val slice = unanalyzed.take(clampedSize).map(::withLiveMeta)
         checkActive()
         val cachedIntel = store.getIntelForItems(slice)
         val cachedExcerpts = try {

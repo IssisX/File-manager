@@ -1479,5 +1479,87 @@ class GoalDrivenManagementTest {
         assertTrue(GoalPlanner.permitsScope(intent, item("Code/financial_watchdog_old/main.kt")))
         assertFalse(GoalPlanner.permitsScope(intent, item("Documents/Taxes/2024.pdf")))
         assertEquals(listOf("Falcon"), GoalPlanner.parseIntent("Gather Falcon Project files into Work").namedSubjects)
+        // A file kind after the name is what to look for, not part of the name.
+        assertEquals(listOf("Financial Watchdog"), GoalPlanner.parseIntent("Move ONLY my Financial Watchdog Documents to Drive").namedSubjects)
+        assertTrue(GoalPlanner.permitsScope(GoalPlanner.parseIntent("Move ONLY my Financial Watchdog Documents to Drive"),
+            item("Projects/Financial Watchdog/report.pdf")))
+        assertFalse(GoalPlanner.parseIntent("Delete ONLY Old Photos project").namedSubjects.contains("Photos"))
+    }
+
+    @Test
+    fun claudeProposalForAFileEditedMidRequestCannotTouchTheNewVersion() {
+        val doc = writeFile("Download/tax_statement.txt", "annual tax statement")
+        doc.file.setLastModified(1_765_000_000_789L)
+        // Catalog row as Android's media index stores it: whole seconds.
+        val catalogItem = Recovery.Item(doc.file, doc.path, doc.file.length(), 1_765_000_000_000L)
+        val snap = Recovery.Snapshot(rootDir, listOf(catalogItem), 0, 0)
+        val plan = GoalPlanner.buildLocalPlan("Organize tax documents into Documents/Taxes", "", rootDir, snap, null, store, Haiku.ClaudeModel.HAIKU)
+        // Local actions guard with the real file, so applying them is not refused as "changed".
+        assertEquals(1_765_000_000_789L, plan.actions.single().sourceModified)
+
+        val batch = GoalPlanner.prepareNextAiBatch(plan.id, rootDir, snap, null, store, Haiku.ClaudeModel.SONNET, batchSize = 1)
+        val prepared = batch.batchItems.single()
+        assertEquals(1_765_000_000_789L, prepared.modified)
+        // The file is replaced while Claude is answering.
+        doc.file.writeText("a completely different document")
+        doc.file.setLastModified(1_765_000_100_000L)
+        val response = Haiku.GoalPlanResponse(
+            proposals = listOf(Haiku.GoalProposal("Taxes", "MOVE", "Documents/Taxes", "", "Taxes", "taxes", "Tax statement.", "", "HIGH", listOf(1))),
+            summary = "", usage = "", elapsedMs = 1, model = Haiku.ClaudeModel.SONNET, inputTokens = 1, outputTokens = 1
+        )
+        val applied = GoalPlanner.applyAiBatch(batch, response, store)
+        val action = applied.actions.first { it.sourcePath == doc.path && it.sourceBatch >= 1 }
+        // The action remembers the version Claude saw, so the executor refuses the new file.
+        assertEquals(prepared.bytes, action.sourceBytes)
+        assertEquals(prepared.modified, action.sourceModified)
+        assertFalse(action.sourceBytes == doc.file.length() && action.sourceModified == doc.file.lastModified())
+    }
+
+    @Test
+    fun savedAnalysisStillMatchesACatalogRowWithRoundedTime() {
+        // Saved intel and actions keep the real time; MediaStore rows keep whole seconds.
+        assertTrue(sameFileVersion(10, 1_700_000_123_456, 10, 1_700_000_123_000))
+        assertTrue(sameFileVersion(10, 1_700_000_123_000, 10, 1_700_000_123_456))
+        assertTrue(sameFileVersion(10, 5_000, 10, 5_000))
+        assertFalse("A real edit a second later is a new version", sameFileVersion(10, 1_700_000_124_456, 10, 1_700_000_123_000))
+        assertFalse("Two exact times that differ are different versions", sameFileVersion(10, 1_700_000_123_456, 10, 1_700_000_123_457))
+        assertFalse("Different size is a different version", sameFileVersion(11, 1_700_000_123_456, 10, 1_700_000_123_000))
+    }
+
+    @Test
+    fun savedTextIsReusedOnlyForTheFileAsItIsNow() {
+        val dir = java.nio.file.Files.createTempDirectory("intel").toFile()
+        try {
+            val f = java.io.File(dir, "notes.txt").apply { writeText("phoenix budget"); setLastModified(1_765_000_000_789L) }
+            // The catalog's MediaStore row: whole seconds, and it stays like this until the next scan.
+            val catalogRow = Recovery.Item(f, "Download/notes.txt", f.length(), 1_765_000_000_000L)
+            store.saveIntel(listOf(GoalPlanStore.FileIntel(
+                path = "Download/notes.txt", bytes = f.length(), modified = f.lastModified(),
+                topic = "Phoenix", projectTag = "Phoenix", category = "Documents", summary = "", excerpt = "phoenix budget",
+                evidenceSource = "test", uncertainty = "", confidence = GoalPlanStore.Confidence.HIGH, modelUsed = "local"
+            )))
+            assertEquals("Unchanged file reuses its saved text", "phoenix budget",
+                store.getIntelForItems(listOf(catalogRow))["Download/notes.txt"]?.excerpt)
+
+            // Same length, same second, different contents: the old text must not vouch for it.
+            f.writeText("grocery list!!"); f.setLastModified(1_765_000_000_456L)
+            assertEquals(catalogRow.bytes, f.length())
+            assertNull("Replacement must be re-read, not judged by the old text",
+                store.getIntelForItems(listOf(catalogRow))["Download/notes.txt"])
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun planActionsGuardWithTheFileItselfNotTheCatalogsRoundedTime() {
+        val dir = java.nio.file.Files.createTempDirectory("live").toFile()
+        val f = java.io.File(dir, "a.txt").apply { writeText("hello"); setLastModified(1_765_000_000_789L) }
+        // As FileCatalog stores a MediaStore row: whole seconds.
+        val catalog = Recovery.Item(f, "a.txt", f.length(), 1_765_000_000_000L)
+        assertEquals(f.length() to f.lastModified(), GoalPlanner.liveMeta(catalog))
+        val gone = Recovery.Item(java.io.File(dir, "missing.txt"), "missing.txt", 9, 1_000L)
+        assertEquals(9L to 1_000L, GoalPlanner.liveMeta(gone))
+        dir.deleteRecursively()
     }
 }
