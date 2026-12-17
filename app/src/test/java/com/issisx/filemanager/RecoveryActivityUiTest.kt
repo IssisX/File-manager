@@ -2983,6 +2983,49 @@ class RecoveryActivityUiTest {
 
     @Test
     @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun pauseTakesEffectAtOnceEvenWhenReadingIsStuckInASlowStep() {
+        File(tempStorageRoot, "Documents").apply { mkdirs() }.let { File(it, "a.txt").writeText("pause_probe_token") }
+        val release = java.util.concurrent.CountDownLatch(1)
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java)
+            .create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
+        try {
+            val activity = controller.get()
+            val decor = activity.window.decorView
+            waitForText(activity, decor, 720, 1600) { texts -> texts.any { it.startsWith(WorkStatus.FINISHED) } }
+            collectViews(decor).filterIsInstance<Button>().first { it.contentDescription == "Settings" }.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            val settingsRoot = ShadowAlertDialog.getLatestAlertDialog()!!.window!!.decorView
+            collectViews(settingsRoot).filterIsInstance<Button>().first { it.text == "Open search index" }.performClick()
+            waitForText(activity, decor, 720, 1600) { it.contains("Check for new files") }
+
+            // A step that ignores interrupts, like a slow model download on the phone.
+            activity.duringIndexBatchHookForTest = {
+                entered.countDown()
+                while (true) {
+                    try { if (release.await(50, java.util.concurrent.TimeUnit.MILLISECONDS)) break } catch (_: InterruptedException) {}
+                }
+            }
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Check for new files" }.performClick()
+            assertTrue("Reading reached the slow step", entered.await(10, java.util.concurrent.TimeUnit.SECONDS))
+            waitForText(activity, decor, 720, 1600) { it.contains("Pause indexing") }
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Pause indexing" }.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            measureAndLayout(decor, 720, 1600)
+            assertFalse("Pause must not leave the strip saying it is still running",
+                visibleTexts(decor).any { it.startsWith(WorkStatus.SEARCHABLE) && !it.contains("Paused") })
+            // Still stuck in the slow step, yet the app already shows it paused.
+            assertEquals(1L, release.count)
+            waitForText(activity, decor, 720, 1600) { it.contains("Resume indexing") }
+        } finally {
+            release.countDown()
+            controller.get().duringIndexBatchHookForTest = null
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
     fun sparseLargestFilesFilterDoesNotAutoPaginateWithoutScrolling() {
         val dl = File(tempStorageRoot, "Download").apply { mkdirs() }
         // 1 largest audio file (guaranteed in initial 160-item page) + 199 non-audio files -> 200 total
@@ -3010,10 +3053,17 @@ class RecoveryActivityUiTest {
             }
 
             // Switch to sparse Audio filter (1 matching item on screen) WITHOUT scrolling in List mode.
-            collectViews(decor).filterIsInstance<Button>().first { it.text == "Audio" }.performClick()
+            // The type filter is one chip that opens a short list (no second row of chips).
+            collectViews(decor).filterIsInstance<TextView>().first { it.text == "All types ▾" }.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            val typeDialog = ShadowAlertDialog.getLatestAlertDialog()!!
+            typeDialog.listView.performItemClick(null, StorageToolkit.MediaCategory.AUDIO.ordinal, 0L)
+            Shadows.shadowOf(activity.mainLooper).idle()
             waitForText(activity, decor, 720, 1600) { texts ->
-                texts.any { it.contains("1 audio") }
+                texts.any { it.contains("1 audio") } && texts.contains("Audio ▾")
             }
+            // Largest files gives the search bar's room to the list.
+            assertTrue(collectViews(decor).filterIsInstance<android.widget.EditText>().none { it.isShown && it.hint == "Search all files" })
             repeat(3) {
                 measureAndLayout(decor, 720, 1600)
                 Thread.sleep(60)

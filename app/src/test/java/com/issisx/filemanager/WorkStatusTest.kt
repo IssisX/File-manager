@@ -27,10 +27,13 @@ class WorkStatusTest {
     }
 
     @Test fun modelPreparationHasNoFakePercent() {
-        for (raw in listOf("", "Preparing local semantic search", "Downloading optional search model (up to 45 seconds)…")) {
+        assertEquals("Making files searchable…", WorkStatus.searchable("").headline)
+        for (raw in listOf("Getting smart search ready", "Downloading optional search model (up to 45 seconds)…", "Getting ready · 12,000 files checked")) {
             val line = WorkStatus.searchable(raw)
-            assertEquals("Making files searchable…", line.headline)
+            assertEquals("Making files searchable · getting ready", line.headline)
             assertNull(line.percent)
+            // The Activity sheet names the step instead of a bare "Starting…".
+            assertEquals(raw, WorkStatus.activityDetail(raw))
         }
     }
 

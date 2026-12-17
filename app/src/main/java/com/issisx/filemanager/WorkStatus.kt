@@ -43,7 +43,14 @@ object WorkStatus {
                 return Line("$SEARCHABLE · ${count(clamped.toLong())} of ${count(total.toLong())}", ON_DEVICE, percent)
             }
         }
+        if (isSetupStep(raw)) return Line("$SEARCHABLE · getting ready", ON_DEVICE)
         return Line("$SEARCHABLE…", ON_DEVICE)
+    }
+
+    /** Steps before the first file is read, worth showing as they are instead of a bare "Starting…". */
+    private fun isSetupStep(raw: String): Boolean {
+        val t = raw.trim()
+        return t.startsWith("Getting ready") || t.startsWith("Getting smart search ready") || t.startsWith("Downloading optional search model")
     }
 
     /** Like [searchable], but keeps messages that carry no file count (e.g. external folders) as they are. */
@@ -53,7 +60,8 @@ object WorkStatus {
     /** One plain line for the Activity sheet while files are being read. */
     fun activityDetail(raw: String): String {
         val line = searchable(raw)
-        val match = progressPattern.find(raw.trim()) ?: return "Starting…"
+        val match = progressPattern.find(raw.trim())
+            ?: return if (isSetupStep(raw)) raw.trim() else "Starting…"
         val total = match.groupValues[2].toLongOrNull() ?: return "Starting…"
         val done = (match.groupValues[1].toLongOrNull() ?: 0L).coerceIn(0L, total)
         return "${count(done)} of ${count(total)} files with text" + (line.percent?.let { " · $it%" } ?: "")

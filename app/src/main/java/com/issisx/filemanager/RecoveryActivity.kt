@@ -979,7 +979,11 @@ class RecoveryActivity : Activity() {
             val t = state.thread
             f?.cancel(true)
             t?.interrupt()
-            clearedBeforeStart = (t == null)
+            // Reading files only adds to the search index, so a pause takes effect at once even if
+            // the worker is inside a slow step (a download, a big photo). Whatever it was doing is
+            // discarded by generation; the single index thread keeps writers in order. File moves
+            // and deletes (other lanes) still wait until they are safely finished.
+            clearedBeforeStart = (t == null) || lane == TaskLane.INDEX
             if (clearedBeforeStart) {
                 state.generation++
                 state.busy = false
@@ -1347,7 +1351,8 @@ class RecoveryActivity : Activity() {
             "Goals" -> "Goal planner"
             else -> "Storage"
         }
-        searchBar.visibility = if (openedGroup == null && page !in setOf("Drive", "Index", "Goals")) View.VISIBLE else View.GONE
+        // List pages that already filter one set of files give that room to the list instead.
+        searchBar.visibility = if (openedGroup == null && page !in setOf("Drive", "Index", "Goals", "Largest", "Copies", "Cleanup")) View.VISIBLE else View.GONE
         query.hint = when {
             page == "Files" && folder.isNotEmpty() -> "Search ${folder.substringAfterLast('/')}"
             page == "Groups" -> "Describe files to organize"
@@ -2481,21 +2486,6 @@ class RecoveryActivity : Activity() {
 
     private fun largestPage() {
         val filtered = largestSort.sorted(largestItems.filter { largestCategory.matches(it) }) { it }
-        val chipScroll = HorizontalScrollView(this).apply { isHorizontalFadingEdgeEnabled = true; setFadingEdgeLength(dp(32));
-            isHorizontalScrollBarEnabled = false
-            clipToPadding = false
-        }
-        val chipRow = UiKit.horizontal(this)
-        StorageToolkit.MediaCategory.entries.forEachIndexed { idx, cat ->
-            val chip = UiKit.chip(this, cat.label, cat == largestCategory) {
-                largestCategory = cat
-                render(false)
-            }
-            chipRow.addView(chip, LinearLayout.LayoutParams(-2, dp(48)).apply { if (idx > 0) marginStart = dp(8) })
-        }
-        chipScroll.addView(chipRow)
-        content.addView(chipScroll, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
-
         val tools = HorizontalScrollView(this).apply { isHorizontalFadingEdgeEnabled = true; setFadingEdgeLength(dp(32)); isHorizontalScrollBarEnabled = false }
         val toolRow = UiKit.horizontal(this).apply { gravity = Gravity.CENTER_VERTICAL }
         toolRow.addView(
@@ -2505,6 +2495,27 @@ class RecoveryActivity : Activity() {
             }.apply {
                 contentDescription = "Sort, currently ${listSortField(largestSort)}"
             },
+            LinearLayout.LayoutParams(-2, dp(48)).apply { marginEnd = dp(8) }
+        )
+        // One row of controls: the type filter is a chip that opens a short list, so the files
+        // get the screen instead of a second row of chips.
+        val allTypes = largestCategory == StorageToolkit.MediaCategory.entries.first()
+        toolRow.addView(
+            UiKit.chip(this, (if (allTypes) "All types" else largestCategory.label) + " ▾", selected = !allTypes) {
+                val cats = StorageToolkit.MediaCategory.entries
+                val labels = cats.mapIndexed { i, c -> if (i == 0) "All types" else c.label }.toTypedArray()
+                var dlg: AlertDialog? = null
+                dlg = UiKit.dialogBuilder(this)
+                    .setTitle("Show")
+                    .setSingleChoiceItems(labels, cats.indexOf(largestCategory)) { _, which ->
+                        largestCategory = cats[which]
+                        dlg?.dismiss()
+                        render(false)
+                    }
+                    .create()
+                dlg.show()
+                UiKit.styleDialog(this, dlg)
+            }.apply { contentDescription = "Show file type, currently " + if (allTypes) "all types" else largestCategory.label },
             LinearLayout.LayoutParams(-2, dp(48)).apply { marginEnd = dp(8) }
         )
         toolRow.addView(viewModeButton(), LinearLayout.LayoutParams(-2, dp(48)).apply { marginEnd = dp(8) })
@@ -3261,7 +3272,9 @@ class RecoveryActivity : Activity() {
                 require(subset.isNotEmpty()) { "No scanned files in /$scopeFolder yet" }
                 full.copy(items = subset)
             }
-            val batch = index.scanSharedBatch(targetSnapshot, Int.MAX_VALUE, prepareModel = true, onEmbedding = {
+            // Same time-limited, interruptible model setup as the automatic pass: a slow download
+            // must never hold the pass (or its Pause button) hostage.
+            val batch = index.scanSharedBatch(targetSnapshot, Int.MAX_VALUE, prepareModel = true, automaticModel = true, onEmbedding = {
                 ui {
                     val st = laneState(TaskLane.INDEX)
                     if (st.busy && !st.cancelled) {

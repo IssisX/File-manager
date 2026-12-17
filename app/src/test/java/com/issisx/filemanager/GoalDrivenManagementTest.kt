@@ -1479,5 +1479,22 @@ class GoalDrivenManagementTest {
         assertTrue(GoalPlanner.permitsScope(intent, item("Code/financial_watchdog_old/main.kt")))
         assertFalse(GoalPlanner.permitsScope(intent, item("Documents/Taxes/2024.pdf")))
         assertEquals(listOf("Falcon"), GoalPlanner.parseIntent("Gather Falcon Project files into Work").namedSubjects)
+        // A file kind after the name is what to look for, not part of the name.
+        assertEquals(listOf("Financial Watchdog"), GoalPlanner.parseIntent("Move ONLY my Financial Watchdog Documents to Drive").namedSubjects)
+        assertTrue(GoalPlanner.permitsScope(GoalPlanner.parseIntent("Move ONLY my Financial Watchdog Documents to Drive"),
+            item("Projects/Financial Watchdog/report.pdf")))
+        assertFalse(GoalPlanner.parseIntent("Delete ONLY Old Photos project").namedSubjects.contains("Photos"))
+    }
+
+    @Test
+    fun planActionsGuardWithTheFileItselfNotTheCatalogsRoundedTime() {
+        val dir = java.nio.file.Files.createTempDirectory("live").toFile()
+        val f = java.io.File(dir, "a.txt").apply { writeText("hello"); setLastModified(1_765_000_000_789L) }
+        // As FileCatalog stores a MediaStore row: whole seconds.
+        val catalog = Recovery.Item(f, "a.txt", f.length(), 1_765_000_000_000L)
+        assertEquals(f.length() to f.lastModified(), GoalPlanner.liveMeta(catalog))
+        val gone = Recovery.Item(java.io.File(dir, "missing.txt"), "missing.txt", 9, 1_000L)
+        assertEquals(9L to 1_000L, GoalPlanner.liveMeta(gone))
+        dir.deleteRecursively()
     }
 }
