@@ -49,6 +49,7 @@ class RecoveryActivity : Activity() {
         var generation: Long = 0L
         var message: String = ""
         var ai: Boolean = false
+        var deviceSearch: Boolean = false
         var onCleanup: (() -> Unit)? = null
         @Volatile var cancelled: Boolean = false
         @Volatile var future: java.util.concurrent.Future<*>? = null
@@ -263,7 +264,7 @@ class RecoveryActivity : Activity() {
     private var groupDetail = ""
     private var openedGroup: ReviewGroup? = null
     private var duplicates: Recovery.DuplicateScan? = null
-    private var indexStats: Index.Stats? = null
+    private var deviceIndexReport = ""
     private val selected = linkedMapOf<String, Recovery.Item>()
     private val selectedFolders = linkedSetOf<String>()
 
@@ -1053,7 +1054,7 @@ class RecoveryActivity : Activity() {
     private fun pauseDeviceIndexing() {
         setAutomaticIndexPaused(true)
         val hadAuto = automaticIndexJob != null
-        val hadLane = laneBusy(TaskLane.INDEX)
+        val hadLane = laneBusy(TaskLane.INDEX) && laneState(TaskLane.INDEX).deviceSearch
         cancelAutomaticIndex()
         if (hadLane) cancelLane(TaskLane.INDEX)
         if (hadAuto || !hadLane) {
@@ -1095,8 +1096,7 @@ class RecoveryActivity : Activity() {
             !driveRunning && automaticIndexJob != null
         val work: WorkStatus.Line = when {
             activeState != null && activeState.message.isNotBlank() ->
-                if (activeLane == TaskLane.INDEX && (activeState.message.startsWith("Indexing file ") ||
-                    activeState.message.startsWith("Checking file ") || activeState.message.startsWith(WorkStatus.SEARCHABLE)))
+                if (activeLane == TaskLane.INDEX && activeState.deviceSearch)
                     WorkStatus.localProgress(activeState.message)
                 else WorkStatus.Line(activeState.message)
             activeState != null -> WorkStatus.Line("Working…")
@@ -1143,7 +1143,7 @@ class RecoveryActivity : Activity() {
         // The Search inside files page shows indexing progress and its own Pause in its header;
         // repeating both in the strip above it read as two separate jobs.
         val indexOnly = !driveRunning && !searching && !contentSearching && !analyzing &&
-            (activeLane == TaskLane.INDEX || (activeState == null && automaticIndexJob != null))
+            ((activeLane == TaskLane.INDEX && activeState?.deviceSearch == true) || (activeState == null && automaticIndexJob != null))
         val indexPageShowsIt = page == "Index" && (indexOnly || offerResume)
         if (indexPageShowsIt && ::content.isInitialized) {
             content.findViewWithTag<TextView>(IndexUi.PROGRESS_TAG)?.text = work.text
@@ -1201,7 +1201,7 @@ class RecoveryActivity : Activity() {
             findingPaused -> { { resumeFinding() } }
             else -> null
         }
-        val indexing = laneBusy(TaskLane.INDEX) || automaticIndexJob != null
+        val indexing = (laneBusy(TaskLane.INDEX) && laneState(TaskLane.INDEX).deviceSearch) || automaticIndexJob != null
         val indexPaused = !indexing && (automaticIndexPaused || indexPauseReason != null)
         val searchable = indexOverview?.indexedFiles
         val indexDetail = when {
@@ -1209,7 +1209,7 @@ class RecoveryActivity : Activity() {
                 val raw = automaticIndexProgress.ifBlank { laneState(TaskLane.INDEX).message }
                 WorkStatus.activityDetail(raw)
             }
-            indexPaused -> "Paused" + (indexPauseReason?.let { " · $it" } ?: " · tap Resume to continue")
+            indexPaused -> "Paused" + (indexPauseReason?.let { " · $it" } ?: "")
             findingPaused -> "Waiting for file discovery to resume"
             analyzing -> "Starts automatically after the file scan"
             automaticIndexNeeded -> "Queued · starts when the app is free"
@@ -1219,7 +1219,7 @@ class RecoveryActivity : Activity() {
         }
         val indexLabel = when {
             indexing -> "Pause"
-            indexPaused -> "Resume"
+            indexPaused && !analyzing && !findingPaused && !laneBusy(TaskLane.INDEX) -> "Resume"
             else -> null
         }
         val indexAction: (() -> Unit)? = when {
@@ -1719,7 +1719,7 @@ class RecoveryActivity : Activity() {
     private fun searchToolValue(): String {
         val lane = laneState(TaskLane.INDEX)
         // Live progress is in the status strip; this row is not redrawn per file, so no stale percent here.
-        if (lane.busy || automaticIndexJob != null) return "Running"
+        if ((lane.busy && lane.deviceSearch) || automaticIndexJob != null) return "Running"
         if (automaticIndexPaused || indexPauseReason != null) return "Paused"
         if (findingPaused || analyzing || automaticIndexNeeded) return "Waiting"
         val searchable = indexOverview?.indexedFiles ?: return ""
@@ -3204,20 +3204,17 @@ class RecoveryActivity : Activity() {
         val prepareModel = !automaticIndexModelAttempted && automaticIndexDownloadModelForTest
         automaticIndexProgress = ""
         automaticIndexJob = indexWorker.submit {
-            if (generation != automaticIndexGeneration || automaticIndexPaused || Thread.currentThread().isInterrupted) {
-                return@submit
-            }
-            var lastProgress = 0L
+            if (generation != automaticIndexGeneration) return@submit
+            val updates = WorkStatus.ProgressGate()
             try {
+                if (automaticIndexPaused || Thread.currentThread().isInterrupted) throw InterruptedException()
                 val startRevision = files.revision()
                 val snapshot = files.snapshot()
                 val batch = if (snapshot.items.isEmpty()) null else
                     // A single incremental pass avoids repeatedly walking the whole catalog.
                     // Each file is committed independently; interactive work cancels this Future.
                     index.scanSharedBatch(snapshot, Int.MAX_VALUE, prepareModel, automaticModel = true) { message ->
-                        val now = System.nanoTime()
-                        if (lastProgress == 0L || now - lastProgress >= 300_000_000L) {
-                            lastProgress = now
+                        if (updates.accept(message)) {
                             ui {
                                 if (generation == automaticIndexGeneration) {
                                     automaticIndexProgress = message
@@ -3237,9 +3234,10 @@ class RecoveryActivity : Activity() {
                             catalogAdvanced
                         automaticIndexProgress = ""
                         indexOverview = ov
+                        indexOverviewError = null
                         val autoRep = batch?.report.orEmpty()
                         if (autoRep.isNotBlank() && !autoRep.startsWith("Processed 0 · reused 0 · removed 0")) {
-                            safIndexReport = autoRep
+                            deviceIndexReport = autoRep
                         }
                         // An empty file list means nothing was checked yet, so claim nothing.
                         if (batch != null || automaticIndexNeeded) {
@@ -3313,7 +3311,7 @@ class RecoveryActivity : Activity() {
         cancelAutomaticIndex()
         val requestSeqAtStart = automaticIndexRequestSeq
         val suffix = if (scopeFolder.isNullOrEmpty()) "" else " (/$scopeFolder)"
-        runLaneTaskWithNext(TaskLane.INDEX, "${WorkStatus.SEARCHABLE}$suffix…") { progress ->
+        runLaneTaskWithNext(TaskLane.INDEX, "${WorkStatus.SEARCHABLE}$suffix…", deviceSearch = true) { progress ->
             val startRevision = files.revision()
             val full = files.snapshot()
             duringIndexBatchHookForTest?.let { hook ->
@@ -3329,23 +3327,10 @@ class RecoveryActivity : Activity() {
             }
             // Same time-limited, interruptible model setup as the automatic pass: a slow download
             // must never hold the pass (or its Pause button) hostage.
-            var lastProgress = 0L
-            val batch = index.scanSharedBatch(targetSnapshot, Int.MAX_VALUE, prepareModel = true, automaticModel = true, onEmbedding = {
-                ui {
-                    val st = laneState(TaskLane.INDEX)
-                    if (st.busy && !st.cancelled) {
-                        st.message = "${WorkStatus.SEARCHABLE} · reading contents"
-                        refreshWork()
-                    }
-                }
-            }) { message ->
-                val now = System.nanoTime()
-                if (lastProgress == 0L || now - lastProgress >= 300_000_000L) {
-                    lastProgress = now
-                    progress(message)
-                }
+            val updates = WorkStatus.ProgressGate()
+            val batch = index.scanSharedBatch(targetSnapshot, Int.MAX_VALUE, prepareModel = true, automaticModel = true) { message ->
+                if (updates.accept(message)) progress(message)
             }
-            val stats = index.sharedStats(full)
             val ov = StorageToolkit.readSharedIndexOverview(index, storageRoot())
             val catalogAdvanced = files.revision() != startRevision
             return@runLaneTaskWithNext {
@@ -3355,10 +3340,9 @@ class RecoveryActivity : Activity() {
                         automaticIndexRequestSeq != requestSeqAtStart ||
                         catalogAdvanced
                 }
-                indexStats = stats
                 indexOverview = ov
                 indexOverviewError = null
-                safIndexReport = batch.report
+                deviceIndexReport = batch.report
                 setStatus(WorkStatus.finished(automaticIndexNeeded, ov.indexedFiles))
             }
         }
@@ -3366,6 +3350,7 @@ class RecoveryActivity : Activity() {
 
     private fun indexPage() {
         val indexBusy = isIndexingActive()
+        val externalBusy = laneBusy(TaskLane.INDEX) && !laneState(TaskLane.INDEX).deviceSearch
         val activeMsg = laneState(TaskLane.INDEX).message.takeIf { laneBusy(TaskLane.INDEX) && it.isNotBlank() }
             ?: automaticIndexProgress
         IndexUi.renderIndexPage(
@@ -3375,7 +3360,8 @@ class RecoveryActivity : Activity() {
             overviewLoading = indexOverviewLoading,
             overviewError = indexOverviewError,
             busy = indexBusy,
-            latestReport = safIndexReport,
+            latestReport = deviceIndexReport,
+            externalReport = safIndexReport,
             showIssues = showIndexIssues,
             safTreeUri = safTreeUri,
             safHits = safHits,
@@ -3439,6 +3425,7 @@ class RecoveryActivity : Activity() {
             },
             paused = automaticIndexPaused || indexPauseReason != null,
             activeProgress = activeMsg,
+            externalBusy = externalBusy,
             discovering = analyzing,
             discoveryPaused = findingPaused,
             onResumeDiscovery = { resumeFinding() },
@@ -4507,6 +4494,7 @@ class RecoveryActivity : Activity() {
                     } catch (_: Exception) {
                     }
                     safTreeUri = tree
+                    safIndexReport = ""
                     safHits = emptyList()
                     safSearchPerformed = false
                     setStatus("External folder attached for search")
@@ -6020,6 +6008,7 @@ class RecoveryActivity : Activity() {
         initialMessage: String = "Working…",
         ai: Boolean = false,
         onFinish: (() -> Unit)? = null,
+        deviceSearch: Boolean = false,
         action: (progress: (String) -> Unit) -> (() -> Unit)?
     ) {
         val state = laneState(lane)
@@ -6035,6 +6024,7 @@ class RecoveryActivity : Activity() {
             state.future = null
             state.message = initialMessage
             state.ai = ai
+            state.deviceSearch = deviceSearch
             state.onCleanup = onFinish
         }
         refreshWork()

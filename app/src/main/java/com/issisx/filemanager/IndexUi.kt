@@ -20,14 +20,14 @@ object IndexUi {
     const val CHECK_NEW = "Check for new files"
     const val LAST_CHECK = "Last check"
 
-    /** First line of an index report in plain words, e.g. "4 files read · 120 already up to date". */
+    /** First line of an index report in plain words, e.g. "4 files read · 120 unchanged". */
     fun plainReport(report: String): String {
         val first = report.lineSequence().firstOrNull().orEmpty()
         val read = Regex("Processed (\\d+)").find(first)?.groupValues?.get(1)?.toLongOrNull()
             ?: return first
         val reused = Regex("reused (\\d+)").find(first)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
         return UiKit.plural(read, "file") + " read" +
-            if (reused > 0) " · " + WorkStatus.count(reused) + " already up to date" else ""
+            if (reused > 0) " · " + WorkStatus.count(reused) + " unchanged" else ""
     }
 
     /** A stored index state in words a person understands. */
@@ -62,6 +62,8 @@ object IndexUi {
         onOpenExternalHit: (Uri, Retrieval.Hit) -> Unit,
         paused: Boolean = false,
         activeProgress: String = "",
+        externalReport: String = "",
+        externalBusy: Boolean = false,
         discovering: Boolean = false,
         discoveryPaused: Boolean = false,
         onResumeDiscovery: () -> Unit = {},
@@ -105,7 +107,7 @@ object IndexUi {
         )
         head.addView(headText, LinearLayout.LayoutParams(0, -2, 1f))
         when {
-            busy -> head.addView(UiKit.badge(activity, "Reading", UiKit.ACCENT, UiKit.ACCENT_BG))
+            busy && !externalBusy -> head.addView(UiKit.badge(activity, "Reading", UiKit.ACCENT, UiKit.ACCENT_BG))
             paused -> head.addView(UiKit.badge(activity, "Paused", UiKit.INK, UiKit.RAISED))
             discovering || discoveryPaused -> head.addView(UiKit.badge(activity, "Waiting", UiKit.INK, UiKit.RAISED))
             overview != null -> head.addView(UiKit.badge(activity, "On device", UiKit.SUCCESS, UiKit.SUCCESS_BG))
@@ -113,7 +115,7 @@ object IndexUi {
         hero.addView(head)
 
         val stateLine = when {
-            busy -> if (activeProgress.isBlank()) "${WorkStatus.SEARCHABLE}…" else WorkStatus.searchableOr(activeProgress).headline
+            busy && !externalBusy -> WorkStatus.localProgress(activeProgress).text
             discoveryPaused -> "File discovery is paused. Resume it to check for changes."
             paused -> "Text search is paused. Saved results are still available."
             discovering -> "Waiting for the file scan. Text search starts automatically."
@@ -134,18 +136,19 @@ object IndexUi {
                 }
             ).apply {
                 setPadding(0, UiKit.dp(activity, 8), 0, 0)
-                if (busy) tag = PROGRESS_TAG
+                if (busy && !externalBusy) tag = PROGRESS_TAG
             }
         )
         if (overview == null && overviewError == null && !overviewLoading) onRefreshOverview()
         hero.addView(
-            UiKit.label(activity, "Free on this phone · No Claude charges. Reads documents and text in images.", 12f, UiKit.MUTED).apply {
+            UiKit.label(activity, "Documents and images are read on this phone for free. Claude is separate.", 12f, UiKit.MUTED).apply {
                 setPadding(0, UiKit.dp(activity, 6), 0, UiKit.dp(activity, 10))
             }
         )
 
         val controls = UiKit.FlowRow(activity, horizontalGapDp = 8, verticalGapDp = 0)
         val primaryButton = when {
+            externalBusy -> null
             busy -> UiKit.button(activity, "Pause indexing", primary = false, raised = true, enabled = true, action = onPauseIndexing)
             discoveryPaused -> UiKit.button(activity, "Resume file scan", primary = true, action = onResumeDiscovery)
             discovering -> null
@@ -158,7 +161,7 @@ object IndexUi {
             controls.addView(
                 UiKit.button(
                     activity,
-                    if (showIssues) "Hide unreadable files" else "Couldn't read (" + (if (issueCount >= 80) "80+" else issueCount.toString()) + ")",
+                    if (showIssues) "Hide issues" else "Review issues (" + (if (issueCount >= 80) "80+" else issueCount.toString()) + ")",
                     primary = false,
                     action = onToggleIssues
                 ),
@@ -233,6 +236,10 @@ object IndexUi {
             )
         }
         extCard.addView(extRow1)
+        if (safTreeUri != null && externalReport.isNotBlank()) {
+            val report = if (externalReport.startsWith("Processed ")) plainReport(externalReport) else externalReport
+            extCard.addView(UiKit.label(activity, "External folder · $report", UiKit.TEXT_META, UiKit.MUTED))
+        }
 
         if (safTreeUri != null) {
             val extRow2 = UiKit.horizontal(activity).apply { setPadding(0, UiKit.dp(activity, 8), 0, 0) }

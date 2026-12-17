@@ -96,7 +96,7 @@ class Device:
         while time.monotonic() < deadline:
             try:
                 root = ET.fromstring(self.dump())
-                checked = {n.get("content-desc") for n in root.iter("node")
+                checked = {n.get("content-desc") or n.get("text") for n in root.iter("node")
                            if n.get("checked") == "true" and self.bounds(n)}
                 if set(labels) <= checked:
                     return
@@ -287,7 +287,7 @@ def index_rate(device, out):
         start = time.monotonic()
         for at in (60, 120, 240, 420, 600, 900):
             time.sleep(max(0, at - (time.monotonic() - start)))
-            status = [x for x in texts() if "searchable" in x or "files" in x.lower()][:4]
+            status = [x for x in texts() if "searchable" in x or "files" in x.lower() or "Text search" in x or "checked" in x][:4]
             sample = {"t": at, "status": status, **db_counts()}
             samples.append(sample)
             print("INDEX_RATE_SAMPLE", json.dumps(sample), flush=True)
@@ -342,8 +342,8 @@ def suite(device, out, profile, screen="all"):
             (out / "provenance.json").write_text(json.dumps(provenance, indent=2) + "\n")
             if actual != PROFILES[size]:
                 raise RuntimeError(f"{size}: expected {PROFILES[size]}, captured {actual}")
-            capture("storage")
-            if "storage" in selected:
+            if "storage" in selected or "index" in selected:
+                device.capture(out / (size + "-storage"))
                 device.tap("Activity")
                 device.wait("Finding your files")
                 device.capture(out / (size + "-activity"))
@@ -410,11 +410,22 @@ def suite(device, out, profile, screen="all"):
             if "settings" in selected or "index" in selected:
                 device.tap("Settings")
                 device.wait("Open search index")
-                capture("settings")
+                device.capture(out / (size + "-settings"))
                 if "index" in selected:
                     device.tap("Open search index", scroll=True)
-                    device.wait("Check for new files")
+                    device.wait("Check for new files", seconds=90)
                     capture("index")
+                    # Exercise the real preference and restore it from the index screen.
+                    # This suite only runs on a disposable emulator with synthetic files.
+                    device.tap("Settings")
+                    device.wait_checked("Read new files automatically")
+                    device.tap("Read new files automatically")
+                    device.tap("Open search index", scroll=True)
+                    device.wait("Resume indexing")
+                    device.capture(out / (size + "-index-paused"))
+                    device.tap("Resume indexing")
+                    device.wait("Check for new files", seconds=90)
+                    device.capture(out / (size + "-index-resumed"))
         print("AGENT_UI_CAPTURE_PASS", flush=True)
     except Exception:
         # Capture failures too, without converting a failed interaction into success.

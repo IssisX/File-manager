@@ -69,6 +69,20 @@ object WorkStatus {
 
     const val ACTIVITY_FOOTNOTE = "Names and sizes come first. Text search then reads supported documents and images on this phone. Claude is separate and costs money."
 
+    /** Never hide a change of stage behind the per-file update interval. One gate per pass. */
+    class ProgressGate {
+        private var lastUpdate: Long? = null
+        private var reading = false
+        fun accept(message: String, now: Long = System.nanoTime()): Boolean {
+            val file = message.startsWith("Indexing file ")
+            val previous = lastUpdate
+            if (file && reading && previous != null && now - previous < 300_000_000L) return false
+            reading = file
+            lastUpdate = now
+            return true
+        }
+    }
+
     /** Fit the stage and progress on separate lines even on a narrow cover display. */
     fun localProgress(raw: String): Line {
         val progress = searchable(raw)

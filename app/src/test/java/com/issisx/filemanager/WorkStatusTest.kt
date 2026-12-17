@@ -62,6 +62,16 @@ class WorkStatusTest {
         assertEquals("3,000 files checked", preparing.detail)
     }
 
+    @Test fun limitOnlyRepeatedFileUpdates() {
+        val gate = WorkStatus.ProgressGate()
+        assertEquals(true, gate.accept("Getting smart search ready", 0L))
+        assertEquals(true, gate.accept("Downloading optional search model", 1L))
+        assertEquals(true, gate.accept("Checking file 0 of 10", 2L))
+        assertEquals(true, gate.accept("Indexing file 1 of 10", 3L))
+        assertEquals(false, gate.accept("Indexing file 2 of 10", 4L))
+        assertEquals(true, gate.accept("Indexing file 3 of 10", 300_000_003L))
+    }
+
     @Test fun finishedWording() {
         assertEquals(WorkStatus.FINISHED, WorkStatus.finished(false))
         assertEquals("Making files searchable · continuing shortly", WorkStatus.finished(true))
