@@ -1310,28 +1310,32 @@ class DriveOffloadTest {
     }
 
     @Test
-    fun pickerGrantedExistingFolderReceivesVerifiedUploadUnderDriveFileScope() {
-        assertEquals("https://www.googleapis.com/auth/drive.file", DriveOffload.SCOPE)
+    fun existingDriveFolderIsListedSearchableAndReceivesVerifiedUploadUnderFullDriveScope() {
+        assertEquals("https://www.googleapis.com/auth/drive", DriveOffload.SCOPE)
         val note = createFile("Documents/small_note.txt", "small test payload".toByteArray())
         val client = newClient()
         val acct = client.account()
 
-        // Existing folder created outside the app in Google Drive is hidden under fresh drive.file scope.
-        val externalFolderId = transport.seedUnsharedFolder("Tax Archive")
-        assertTrue(
-            "Fresh drive.file session must not enumerate unshared Drive folders",
-            client.listFolders(null).isEmpty()
-        )
-        try {
-            client.getFolder(externalFolderId)
-            fail("Expected unshared folder lookup to fail before Picker grant")
-        } catch (e: DriveOffload.DriveException) {
-            assertEquals(DriveOffload.ErrorKind.REMOTE_INVALID, e.kind)
-        }
+        // Folders made outside the app show up in the app's own list; no Google picker step.
+        val externalFolderId = transport.seedFolder("Tax Archive")
+        val nestedParentId = transport.seedFolder("Family")
+        val nestedId = transport.seedFolder("Tax Archive 2025", nestedParentId)
+        transport.seedFolder("Photos")
+        assertEquals(listOf("Family", "Photos", "Tax Archive"), client.listFolders(null).map { it.name })
 
-        // User grants per-folder drive.file access via Google Drive Android Picker.
-        transport.grantPickerAccess(externalFolderId)
-        client.updateToken(transport.validToken)
+        // Search finds them anywhere by part of the name, case-insensitive, labelled by location.
+        val found = client.searchFolders("  tax ARCH ")
+        assertEquals(listOf(externalFolderId, nestedId), found.map { it.id })
+        assertEquals("My Drive", found[0].location)
+        assertEquals("Family", found[1].location)
+        assertNull("A top-level folder has no parent below My Drive", found[0].parentId)
+        assertEquals(nestedParentId, found[1].parentId)
+        assertTrue(client.searchFolders("nothing like this").isEmpty())
+        assertTrue(client.searchFolders("   ").isEmpty())
+        // Quotes and backslashes in the term are escaped, never break the query.
+        transport.seedFolder("Bob's \\ stuff")
+        assertEquals(listOf("Bob's \\ stuff"), client.searchFolders("bob's \\").map { it.name })
+
         val picked = client.getFolder(externalFolderId)
         assertEquals(externalFolderId, picked.id)
         assertEquals("Tax Archive", picked.name)
@@ -1444,9 +1448,7 @@ class DriveOffloadTest {
             val name: String,
             val fmPath: String,
             var parentId: String?,
-            var trashed: Boolean = false,
-            val requiresPickerGrant: Boolean = false,
-            @Volatile var pickerGranted: Boolean = false
+            var trashed: Boolean = false
         )
 
         private data class UploadSession(
@@ -1493,16 +1495,6 @@ class DriveOffloadTest {
             val id = "remote_folder_${idSeq.getAndIncrement()}"
             folders[id] = StoredFolder(id, name, "", parentId)
             return id
-        }
-
-        fun seedUnsharedFolder(name: String, parentId: String? = null): String {
-            val id = "remote_folder_${idSeq.getAndIncrement()}"
-            folders[id] = StoredFolder(id, name, "", parentId, requiresPickerGrant = true, pickerGranted = false)
-            return id
-        }
-
-        fun grantPickerAccess(folderId: String) {
-            folders.getValue(folderId).pickerGranted = true
         }
 
         fun seedFile(id: String, name: String, bytes: ByteArray, parentId: String? = null) {
@@ -1606,28 +1598,29 @@ class DriveOffloadTest {
                     val parentMatch = Regex("'([^']+)' in parents").find(decodedQ)?.groupValues?.get(1)
                     val nameMatch = Regex("name='((?:\\\\.|[^'\\\\])*)'").find(decodedQ)?.groupValues?.get(1)
                         ?.replace("\\'", "'")?.replace("\\\\", "\\")
+                    val nameContains = Regex("name contains '((?:\\\\.|[^'\\\\])*)'").find(decodedQ)?.groupValues?.get(1)
+                        ?.replace("\\'", "'")?.replace("\\\\", "\\")
                     val foldersOnly = decodedQ.contains("mimeType='application/vnd.google-apps.folder'")
                     if (foldersOnly && fmPathMatch == null) {
                         listPageRequests.incrementAndGet()
                     }
                     val allMatched: List<JSONObject> = if (foldersOnly) {
                         folders.values.filter { f ->
-                            val accessible = !f.requiresPickerGrant || f.pickerGranted
                             val parentMatches = when (parentMatch) {
                                 null -> true
                                 "root" -> f.parentId == null || f.parentId == "root" || f.parentId == rootFolderId
                                 else -> f.parentId == parentMatch
                             }
-                            accessible &&
-                                !f.trashed &&
+                            !f.trashed &&
                                 (fmPathMatch == null || f.fmPath == fmPathMatch) &&
                                 (nameMatch == null || f.name == nameMatch) &&
+                                (nameContains == null || f.name.contains(nameContains, ignoreCase = true)) &&
                                 parentMatches
                         }.sortedWith(compareBy<StoredFolder, String>(String.CASE_INSENSITIVE_ORDER) { it.name }.thenBy { it.id })
                             .map { f ->
-                                JSONObject().put("id", f.id).put("name", f.name).apply {
-                                    if (f.parentId != null) put("parents", JSONArray().put(f.parentId))
-                                }
+                                // Real Drive always names a parent; top-level folders sit in the My Drive root.
+                                JSONObject().put("id", f.id).put("name", f.name)
+                                    .put("parents", JSONArray().put(f.parentId ?: rootFolderId))
                             }
                     } else {
                         files.values.filter { f ->
@@ -1694,9 +1687,6 @@ class DriveOffloadTest {
                     val id = path.removePrefix("/drive/v3/files/")
                     val folder = folders[id]
                     if (folder != null) {
-                        if (folder.requiresPickerGrant && !folder.pickerGranted) {
-                            return DriveOffload.Response(404, """{"error":{"code":404,"message":"File not found"}}""", null, null)
-                        }
                         val meta = JSONObject().put("id", folder.id)
                             .put("name", folder.name)
                             .put("mimeType", "application/vnd.google-apps.folder")

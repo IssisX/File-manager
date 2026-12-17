@@ -30,7 +30,12 @@ class DriveOffload(
     private val cancelled = AtomicBoolean(false)
 
     companion object {
-        const val SCOPE = "https://www.googleapis.com/auth/drive.file"
+        /**
+         * Full Drive access, so the app's own folder list can show and search every folder in My Drive.
+         * The narrower drive.file scope only showed app-made folders and needed Google's Play services
+         * picker to reach any other folder; that picker could not be steered and often returned nothing.
+         */
+        const val SCOPE = "https://www.googleapis.com/auth/drive"
         const val OFFLOAD_ROOT_FOLDER = "File Manager Offloads"
         private const val STATUS_FOLDER_KEY = "\u0000fm-phone-status"
         private const val STATUS_PROP = "fm_kind"
@@ -129,7 +134,9 @@ class DriveOffload(
     data class DriveFolder(
         val id: String,
         val name: String,
-        val parentId: String? = null
+        val parentId: String? = null,
+        /** Where a search result sits, e.g. "My Drive" or the parent folder's name; null when unknown. */
+        val location: String? = null
     )
 
     data class TransferTarget(
@@ -600,6 +607,61 @@ class DriveOffload(
             pageToken = next
         }
         return collected.sortedWith(compareBy<DriveFolder, String>(String.CASE_INSENSITIVE_ORDER) { it.name }.thenBy { it.id })
+    }
+
+    /**
+     * Folders anywhere in My Drive whose name contains [rawTerm], at most [limit], each labelled with
+     * the name of the folder it sits in so same-named folders can be told apart.
+     */
+    fun searchFolders(rawTerm: String, limit: Int = 50): List<DriveFolder> {
+        checkActive()
+        val term = rawTerm.trim()
+        if (term.isEmpty()) return emptyList()
+        val escaped = term.replace("\\", "\\\\").replace("'", "\\'")
+        val q = "mimeType='$FOLDER_MIME' and trashed=false and name contains '$escaped'"
+        val url = "$API/files?q=${URLEncoder.encode(q, "UTF-8")}&spaces=drive" +
+            "&fields=files(id,name,parents)&orderBy=name&pageSize=${limit.coerceIn(1, 100)}"
+        val arr = ok(requestWithRetry(url)).optJSONArray("files")
+        val raw = ArrayList<Pair<DriveFolder, String?>>()
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val folderId = obj.optString("id").trim()
+                val folderName = obj.optString("name").trim()
+                if (folderId.isEmpty() || folderName.isEmpty() || raw.any { it.first.id == folderId }) continue
+                val pid = obj.optJSONArray("parents")?.optString(0)?.trim()?.takeIf { it.isNotEmpty() }
+                raw.add(DriveFolder(id = folderId, name = folderName, parentId = pid) to pid)
+            }
+        }
+        if (raw.isEmpty()) return emptyList()
+        val rootId = try {
+            ok(requestWithRetry("$API/files/root?fields=id", acceptCodes = setOf(404))).optString("id").trim()
+        } catch (_: Exception) {
+            ""
+        }
+        val parentNames = HashMap<String, String?>()
+        for ((_, pid) in raw) {
+            if (pid == null || pid == "root" || pid == rootId || parentNames.containsKey(pid)) continue
+            if (parentNames.size >= 25) break
+            checkActive()
+            parentNames[pid] = try {
+                val r = requestWithRetry("$API/files/${id(pid)}?fields=name", acceptCodes = setOf(403, 404))
+                if (r.code == 200) ok(r).optString("name").trim().takeIf { it.isNotEmpty() } else null
+            } catch (_: Exception) {
+                null
+            }
+        }
+        return raw.map { (folder, pid) ->
+            val location = when {
+                pid == null -> null
+                pid == "root" || pid == rootId -> "My Drive"
+                else -> parentNames[pid]
+            }
+            folder.copy(
+                parentId = folder.parentId?.takeIf { it != "root" && it != rootId },
+                location = location
+            )
+        }
     }
 
     fun createFolder(rawName: String, parentId: String? = null): DriveFolder {

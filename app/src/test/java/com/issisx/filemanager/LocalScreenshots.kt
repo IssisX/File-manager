@@ -196,6 +196,46 @@ class LocalScreenshots {
         }
     }
 
+    /** The upload window's Drive folder list and folder-name search, on a fake Drive with sample folders. */
+    private fun renderDriveFolderWindow(s: Session, profile: String) {
+        if (only != null && "drive" !in only) return
+        val transport = DriveOffloadTest.LocalDriveTransport()
+        val paperwork = transport.seedFolder("Paperwork")
+        transport.seedFolder("Taxes 2025", paperwork)
+        transport.seedFolder("Receipts", paperwork)
+        transport.seedFolder("Camera backups")
+        transport.seedFolder("Projects")
+        transport.seedFolder("Taxes archive")
+        val journal = OffloadJournal(s.activity, "shots-drive-$profile.db")
+        val exec = java.util.concurrent.Executors.newSingleThreadExecutor()
+        try {
+            val client = DriveOffload(transport.validToken, journal, transport = transport, storageAllowed = { true }, sleepMillis = {})
+            val account = client.account()
+            val sample = File(storage, "Download/AgentUiFixture/report.txt")
+            val item = Recovery.Item(sample, "Download/AgentUiFixture/report.txt", sample.length(), sample.lastModified())
+            val dlg = DriveFlowUi.showDestinationBrowserDialog(
+                activity = s.activity, account = account, items = listOf(item), extraNotes = emptyList(),
+                client = client, journal = journal, ioExecutor = exec, initialMirror = false, initialPromptDelete = true
+            ) { _, _, _, _ -> }
+            s.waitText("Paperwork")
+            s.shot("drive-folders")
+            val input = s.views(dlg.window!!.decorView).filterIsInstance<android.widget.EditText>().first { it.hint == DriveFlowUi.FIND_HINT }
+            input.setText("taxes")
+            s.tap("Find")
+            s.waitText("in Paperwork")
+            s.shot("drive-search")
+            s.tap("Taxes 2025")
+            s.waitFor("destination chosen") { s.texts().any { it.startsWith("Destination: Taxes 2025") } }
+            s.shot("drive-chosen")
+            dlg.dismiss()
+            s.idle()
+        } finally {
+            exec.shutdownNow()
+            journal.close()
+            s.activity.deleteDatabase("shots-drive-$profile.db")
+        }
+    }
+
     private fun suite(profile: String, w: Int, h: Int) {
         val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create()
             .also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
@@ -235,6 +275,8 @@ class LocalScreenshots {
             s.tap("Clear selection")
             s.shot("files-grid")
             s.tap("Grid")
+
+            renderDriveFolderWindow(s, profile)
 
             s.tap("Storage")
             s.tap("Largest files")

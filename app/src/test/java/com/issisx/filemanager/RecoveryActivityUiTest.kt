@@ -1012,14 +1012,15 @@ class RecoveryActivityUiTest {
 
     @Test
     @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
-    fun chooseExistingDriveFolderPickerSelectsPreexistingFolderAndUploadsCopy() {
+    fun findExistingDriveFolderByNameSelectsItAndUploadsCopy() {
         val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
         val dbName = "drive-picker-ui-${UUID.randomUUID()}.db"
         val journal = OffloadJournal(controller.get(), dbName)
         try {
             val activity = controller.get()
             val transport = DriveOffloadTest.LocalDriveTransport()
-            val existingFolderId = transport.seedUnsharedFolder("Taxes Preexisting")
+            val parentFolderId = transport.seedFolder("Paperwork")
+            val existingFolderId = transport.seedFolder("Taxes Preexisting", parentFolderId)
 
             DriveTransferService.clientFactory = { req, serviceJournal ->
                 DriveOffload(
@@ -1042,16 +1043,6 @@ class RecoveryActivityUiTest {
             }
             activity.driveAuthOverrideForTest = { deliver -> deliver(transport.validToken) }
 
-            val pickerAttempt = AtomicInteger(0)
-            activity.driveFolderPickerOverrideForTest = { onPicked, onCancel, _ ->
-                if (pickerAttempt.incrementAndGet() % 2 == 1) {
-                    onCancel()
-                } else {
-                    transport.grantPickerAccess(existingFolderId)
-                    onPicked(transport.validToken, listOf(existingFolderId))
-                }
-            }
-
             val decor = activity.window.decorView
             waitForText(activity, decor, 720, 1600) { it.contains("Files") }
 
@@ -1068,40 +1059,57 @@ class RecoveryActivityUiTest {
             waitForText(activity, decor, 720, 1600) { it.contains("Upload") }
             collectViews(decor).filterIsInstance<Button>().first { it.text == "Upload" }.performClick()
 
-            // Wait for folder browser to open; existing unshared Drive folder must NOT be visible yet.
+            // Wait for folder browser to open with the folder-name search box.
             var browserDlg: AlertDialog? = null
             val openDeadline = System.currentTimeMillis() + 5_000L
             while (System.currentTimeMillis() < openDeadline) {
                 Shadows.shadowOf(activity.mainLooper).idle()
                 val latest = ShadowAlertDialog.getLatestAlertDialog()
-                if (latest != null && latest.isShowing && visibleTexts(latest.window!!.decorView).contains("Choose existing Drive folder")) {
+                if (latest != null && latest.isShowing && collectViews(latest.window!!.decorView).any { it is EditText && it.hint == DriveFlowUi.FIND_HINT }) {
                     browserDlg = latest
                     break
                 }
                 Thread.sleep(25)
             }
-            assertNotNull("Expected destination browser with Choose existing Drive folder button", browserDlg)
+            assertNotNull("Expected destination browser with the Drive folder search box", browserDlg)
 
             val dlgRoot = browserDlg!!.window!!.decorView
-            waitForText(activity, dlgRoot, 700, 1400) { texts ->
-                texts.any { it.contains("Tap Choose existing Drive folder") }
-            }
-            val chooseBtn = collectViews(dlgRoot).filterIsInstance<Button>().first { it.text == "Choose existing Drive folder" }
-            assertTrue("Choose existing Drive folder button meets 48dp height (${chooseBtn.height}px)", chooseBtn.height >= 96)
-            assertFalse("Unshared Drive folder must not be visible before Picker grant", visibleTexts(dlgRoot).contains("Taxes Preexisting"))
-
-            // First click cancels Picker cleanly without wedging buttons.
-            chooseBtn.performClick()
-            Shadows.shadowOf(activity.mainLooper).idle()
-            measureAndLayout(dlgRoot, 700, 1400)
-            assertTrue("Choose button stays enabled after cancelled pick", chooseBtn.isEnabled)
-            // A picker that returns nothing must not leave any folder chosen (Cory's "Alison" upload).
+            // Folders made outside the app are listed at once (full Drive access, no Google picker).
+            waitForText(activity, dlgRoot, 700, 1400) { it.contains("Paperwork") }
             assertFalse("Upload stays off until a folder is chosen", browserDlg.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled)
-            assertTrue(visibleTexts(dlgRoot).contains(DriveFlowUi.PICKER_NOTHING_CHOSEN))
             assertTrue(visibleTexts(dlgRoot).contains("Destination: not chosen yet"))
 
-            // Second click grants access via Picker and selects Taxes Preexisting.
-            chooseBtn.performClick()
+            val findInput = collectViews(dlgRoot).filterIsInstance<EditText>().first { it.hint == DriveFlowUi.FIND_HINT }
+            val findBtn = collectViews(dlgRoot).filterIsInstance<Button>().first { it.text == "Find" }
+            assertTrue("Find button meets 48dp height (${findBtn.height}px)", findBtn.height >= 96)
+            assertTrue("Search box meets 48dp height (${findInput.height}px)", findInput.height >= 96)
+
+            // An empty search asks for a name and changes nothing.
+            findBtn.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            assertNotNull(findInput.error)
+            assertFalse(browserDlg.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled)
+
+            // Search by part of the name finds the nested folder, labelled with where it sits.
+            findInput.setText("taxes")
+            findBtn.performClick()
+            waitForText(activity, dlgRoot, 700, 1400) { it.contains("in Paperwork") }
+            assertTrue(visibleTexts(dlgRoot).contains("Folders matching \u201ctaxes\u201d"))
+            assertEquals("Back", collectViews(dlgRoot).filterIsInstance<Button>().first { it.text == "Back" }.text.toString())
+            assertFalse("Search alone chooses nothing", browserDlg.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled)
+
+            // A search with no hits says so plainly.
+            findInput.setText("zzz-none")
+            findBtn.performClick()
+            waitForText(activity, dlgRoot, 700, 1400) { texts -> texts.any { it.startsWith("No Drive folder name contains") } }
+
+            findInput.setText("taxes")
+            findBtn.performClick()
+            waitForText(activity, dlgRoot, 700, 1400) { it.contains("in Paperwork") }
+            val resultLabel = collectViews(dlgRoot).filterIsInstance<TextView>().first { it.text == "Taxes Preexisting" }
+            var resultRow: View? = resultLabel
+            while (resultRow != null && !resultRow.isClickable) resultRow = resultRow.parent as? View
+            resultRow!!.performClick()
             val pickedDeadline = System.currentTimeMillis() + 5_000L
             while (System.currentTimeMillis() < pickedDeadline) {
                 Shadows.shadowOf(activity.mainLooper).idle()
@@ -1111,24 +1119,10 @@ class RecoveryActivityUiTest {
             }
             val afterPickTexts = visibleTexts(dlgRoot)
             assertTrue("Selected destination must show Taxes Preexisting: $afterPickTexts", afterPickTexts.any { it.contains("Destination: Taxes Preexisting") })
+            assertTrue("Breadcrumb marks the unknown path above a searched folder: $afterPickTexts", afterPickTexts.contains("… › Taxes Preexisting"))
             assertEquals("Upload to Taxes Preexisting", browserDlg.getButton(AlertDialog.BUTTON_POSITIVE).text.toString())
-            assertEquals("Choose existing folder saved in recents", existingFolderId, DriveDestinationStore.lastDestination(activity, "acct-1")?.id)
-
-            // A chosen folder, then a picker that returns nothing: the earlier folder must not stay armed.
-            chooseBtn.performClick()
-            Shadows.shadowOf(activity.mainLooper).idle()
-            measureAndLayout(dlgRoot, 700, 1400)
-            assertFalse("Empty pick after a choice must turn Upload off", browserDlg.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled)
-            assertTrue(visibleTexts(dlgRoot).contains("Destination: not chosen yet"))
-            chooseBtn.performClick()
-            val repickDeadline = System.currentTimeMillis() + 5_000L
-            while (System.currentTimeMillis() < repickDeadline) {
-                Shadows.shadowOf(activity.mainLooper).idle()
-                measureAndLayout(dlgRoot, 700, 1400)
-                if (browserDlg.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled) break
-                Thread.sleep(25)
-            }
-            assertEquals("Upload to Taxes Preexisting", browserDlg.getButton(AlertDialog.BUTTON_POSITIVE).text.toString())
+            assertEquals("Search box clears once a folder is chosen", "", findInput.text.toString())
+            assertEquals("Found folder saved in recents", existingFolderId, DriveDestinationStore.lastDestination(activity, "acct-1")?.id)
 
             // Confirm Upload now -> verify DriveTransferService intent carries exact destination and runs upload cleanly.
             browserDlg.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
@@ -2105,12 +2099,11 @@ class RecoveryActivityUiTest {
                 journal = journal,
                 ioExecutor = exec,
                 initialMirror = false,
-                initialPromptDelete = true,
-                onPickExistingFolder = { _, _, _ -> }
+                initialPromptDelete = true
             ) { _, _, _, _ -> }
             val dlgRoot = dialog.window!!.decorView
             measureAndLayout(dlgRoot, 700, 1400)
-            for (label in listOf("Up", "+ New folder", "Refresh", "Choose existing Drive folder")) {
+            for (label in listOf("Up", "+ New folder", "Refresh", "Find")) {
                 val btn = collectViews(dlgRoot).filterIsInstance<Button>().first { it.text == label }
                 assertTrue("Drive browser '$label' height ${btn.height}px < 96px (48dp)", btn.height >= 96)
                 assertTrue("Drive browser '$label' must have positive width (${btn.width}px)", btn.width > 0)
