@@ -149,6 +149,10 @@ class RecoveryActivity : Activity() {
     private lateinit var root: LinearLayout
     private lateinit var header: LinearLayout
     private lateinit var searchBar: LinearLayout
+    private lateinit var searchToggle: ImageView
+    /** Narrow screens keep search behind the header's magnifier until asked for, to give rows the room. */
+    private var searchOpen = false
+    private var searchOpenPage = ""
     private lateinit var statusStrip: LinearLayout
     private lateinit var statusDivider: View
     private lateinit var statusSpinner: ProgressBar
@@ -181,6 +185,8 @@ class RecoveryActivity : Activity() {
     private lateinit var liveDriveBanner: DriveFlowUi.LiveBannerHolder
     private var liveDriveCard: DriveFlowUi.LiveCardHolder? = null
     private var lastWideLayout = false
+    private var lastHeaderSearch = false
+    private var lastTwoColumns = false
 
     private var gridMode = false
     private fun activeFileView(): AbsListView = when {
@@ -342,6 +348,8 @@ class RecoveryActivity : Activity() {
 
         val hPad = UiKit.horizontalContentPadding(this, 12)
         lastWideLayout = UiKit.isWideScreen(this)
+        lastHeaderSearch = UiKit.headerFitsSearch(this)
+        lastTwoColumns = twoColumnList()
         root = UiKit.vertical(this).apply { setBackgroundColor(UiKit.BG) }
         setContentView(root)
         root.setOnApplyWindowInsetsListener { v, insets ->
@@ -353,8 +361,9 @@ class RecoveryActivity : Activity() {
 
         // 1. Clean top header bar (48dp touch targets; file view toggle lives in the file toolbar)
         header = UiKit.horizontal(this).apply {
-            setPadding(hPad, dp(6), hPad, dp(4))
+            setPadding(hPad, 0, hPad, 0)
             gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(44)
             setBackgroundColor(UiKit.SURFACE)
         }
         backButton = UiKit.button(this, "‹", primary = false) { onBackPressed() }.apply {
@@ -362,34 +371,45 @@ class RecoveryActivity : Activity() {
             textSize = 20f
             setPadding(0, 0, 0, 0)
         }
-        header.addView(backButton, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginEnd = dp(8) })
+        header.addView(backButton, LinearLayout.LayoutParams(dp(UiKit.CONTROL), dp(UiKit.CONTROL)).apply { marginEnd = dp(4) })
 
-        title = UiKit.label(this, "Storage", 20f, UiKit.INK, bold = true).apply {
+        title = UiKit.label(this, "Storage", 17f, UiKit.INK, bold = true).apply {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             gravity = Gravity.CENTER_VERTICAL
         }
-        header.addView(title, LinearLayout.LayoutParams(0, dp(48), 1f))
+        header.addView(title, LinearLayout.LayoutParams(0, dp(UiKit.CONTROL), 1f))
+        searchToggle = ImageView(this).apply {
+            setImageResource(R.drawable.ic_search_outline)
+            setColorFilter(UiKit.INK)
+            scaleType = ImageView.ScaleType.CENTER
+            contentDescription = "Search files"
+            background = RippleDrawable(ColorStateList.valueOf(0x24ffffff), null, UiKit.round(this@RecoveryActivity, Color.WHITE, 20))
+            isClickable = true
+            visibility = View.GONE
+            setOnClickListener { openSearchField() }
+        }
+        header.addView(searchToggle, LinearLayout.LayoutParams(dp(UiKit.CONTROL), dp(UiKit.CONTROL)))
         overflowButton = UiKit.button(this, "⋮", primary = false) { showFilesOverflow() }.apply {
             contentDescription = "Folder actions"
             textSize = 20f
             setPadding(0, 0, 0, 0)
             visibility = View.GONE
         }
-        header.addView(overflowButton, LinearLayout.LayoutParams(dp(48), dp(48)))
+        header.addView(overflowButton, LinearLayout.LayoutParams(dp(UiKit.CONTROL), dp(UiKit.CONTROL)))
         header.addView(
             UiKit.button(this, "⚙", primary = false) { preferences() }.apply {
                 contentDescription = "Settings"
                 textSize = 20f
                 setPadding(0, 0, 0, 0)
             },
-            LinearLayout.LayoutParams(dp(48), dp(48))
+            LinearLayout.LayoutParams(dp(UiKit.CONTROL), dp(UiKit.CONTROL))
         )
         root.addView(header)
 
         // 2. Persistent search bar
         searchBar = UiKit.horizontal(this).apply {
-            setPadding(hPad, dp(2), hPad, dp(8))
+            setPadding(hPad, 0, hPad, dp(4))
             gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(UiKit.SURFACE)
         }
@@ -398,12 +418,12 @@ class RecoveryActivity : Activity() {
             setHintTextColor(UiKit.MUTED)
             setTextColor(UiKit.INK)
             textSize = 14f
-            minHeight = dp(48)
+            minHeight = dp(UiKit.CONTROL)
             setSingleLine(true)
             imeOptions = EditorInfo.IME_ACTION_SEARCH
             background = android.graphics.drawable.InsetDrawable(
                 UiKit.round(this@RecoveryActivity, UiKit.BG, 5, UiKit.LINE),
-                0, dp(5), 0, dp(5)
+                0, dp(3), 0, dp(3)
             )
             setPadding(dp(10), 0, dp(10), 0)
             setOnEditorActionListener { _, action, _ ->
@@ -415,10 +435,10 @@ class RecoveryActivity : Activity() {
                 }
             }
         }
-        searchBar.addView(query, LinearLayout.LayoutParams(0, dp(48), 1f))
+        searchBar.addView(query, LinearLayout.LayoutParams(0, dp(UiKit.CONTROL), 1f))
         searchBar.addView(
             UiKit.button(this, "Find", primary = false, raised = true) { find() },
-            LinearLayout.LayoutParams(-2, dp(48)).apply { marginStart = dp(8) }
+            LinearLayout.LayoutParams(-2, dp(UiKit.CONTROL)).apply { marginStart = dp(6) }
         )
         root.addView(searchBar)
         root.addView(UiKit.divider(this), LinearLayout.LayoutParams(-1, dp(1)))
@@ -438,8 +458,8 @@ class RecoveryActivity : Activity() {
         // 4. Single consolidated status strip (collapses to GONE when idle — clear active spinner when busy)
         statusStrip = UiKit.horizontal(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), 0, dp(4), 0)
-            minimumHeight = dp(48)
+            setPadding(dp(10), 0, dp(2), 0)
+            minimumHeight = dp(36)
             background = UiKit.round(this@RecoveryActivity, UiKit.SURFACE, 6)
             visibility = View.GONE
             contentDescription = "Activity"
@@ -455,12 +475,12 @@ class RecoveryActivity : Activity() {
             contentDescription = "Claude is working"
         }
         statusStrip.addView(statusIcon, LinearLayout.LayoutParams(dp(16), dp(16)).apply { marginEnd = dp(6) })
-        status = UiKit.label(this, "", 13f, UiKit.MUTED).apply {
+        status = UiKit.label(this, "", 12.5f, UiKit.MUTED).apply {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
-        statusDetail = UiKit.label(this, "", UiKit.TEXT_META, UiKit.MUTED).apply {
-            maxLines = 2
+        statusDetail = UiKit.label(this, "", 11.5f, UiKit.MUTED).apply {
+            maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
         val statusCopy = UiKit.vertical(this)
@@ -482,9 +502,9 @@ class RecoveryActivity : Activity() {
         }.apply {
             visibility = View.GONE
         }
-        statusStrip.addView(cancel, LinearLayout.LayoutParams(-2, dp(48)).apply { marginStart = dp(8) })
+        statusStrip.addView(cancel, LinearLayout.LayoutParams(-2, dp(UiKit.CONTROL)).apply { marginStart = dp(6) })
         root.addView(statusStrip, LinearLayout.LayoutParams(-1, -2).apply {
-            setMargins(hPad, dp(6), hPad, dp(2))
+            setMargins(hPad, dp(4), hPad, dp(2))
         })
         // Measurable progress (e.g. "1,203 of 24,000 files") gets a thin bar under the status line.
         statusProgress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
@@ -548,12 +568,12 @@ class RecoveryActivity : Activity() {
             override fun getView(position: Int, convertView: View?, parent: android.view.ViewGroup): View {
                 return when (val entry = getItem(position)) {
                     is ListEntry.Folder -> {
-                        val holder = (convertView?.tag as? FolderRowHolder) ?: createFolderRowHolder()
+                        val holder = (convertView?.tag as? FolderRowHolder)?.takeIf { it.table == tableRows() } ?: createFolderRowHolder()
                         bindFolderRowHolder(holder, entry.path, isHome = false, sizeFraction = null, showDivider = position < count - 1)
                         holder.outer
                     }
                     is ListEntry.Entry -> {
-                        val holder = (convertView?.tag as? FileRowHolder) ?: createFileRowHolder()
+                        val holder = (convertView?.tag as? FileRowHolder)?.takeIf { it.table == tableRows() } ?: createFileRowHolder()
                         bindFileRowHolder(holder, entry.match, entry.showPath, showDivider = position < count - 1)
                         holder.outer
                     }
@@ -632,19 +652,19 @@ class RecoveryActivity : Activity() {
                 textSize = 18f
                 setPadding(0, 0, 0, 0)
             },
-            LinearLayout.LayoutParams(dp(48), dp(48))
+            LinearLayout.LayoutParams(dp(UiKit.CONTROL), dp(UiKit.CONTROL))
         )
         selectionBar.addView(
             UiKit.button(this, "Upload", primary = true) { startOffloadSelection() }.apply {
                 contentDescription = "Upload selected items to Google Drive"
             },
-            LinearLayout.LayoutParams(-2, dp(48)).apply { marginStart = dp(6) }
+            LinearLayout.LayoutParams(-2, dp(UiKit.CONTROL)).apply { marginStart = dp(6) }
         )
         selectionBar.addView(
             UiKit.button(this, "More ▾", primary = false) { selectionActions() }.apply {
                 contentDescription = "Selected item actions"
             },
-            LinearLayout.LayoutParams(-2, dp(48)).apply { marginStart = dp(6) }
+            LinearLayout.LayoutParams(-2, dp(UiKit.CONTROL)).apply { marginStart = dp(6) }
         )
         root.addView(selectionBar)
         root.addView(UiKit.divider(this), LinearLayout.LayoutParams(-1, dp(1)))
@@ -668,7 +688,7 @@ class RecoveryActivity : Activity() {
             b.textSize = 12.5f
             navBar.addView(
                 b,
-                LinearLayout.LayoutParams(0, dp(48), 1f).apply {
+                LinearLayout.LayoutParams(0, dp(UiKit.CONTROL), 1f).apply {
                     if (name != "Files") marginStart = dp(6)
                 }
             )
@@ -727,27 +747,30 @@ class RecoveryActivity : Activity() {
         val hPad = UiKit.horizontalContentPadding(this, 12)
         val wide = UiKit.isWideScreen(this)
         header.setPadding(hPad, 0, hPad, 0)
-        if (wide && searchBar.parent !== header) {
+        // The search field joins the header once there is room for it beside the title (Fold inner
+        // screen at a large display size is ~590dp), instead of costing a row of its own.
+        val inlineSearch = UiKit.headerFitsSearch(this)
+        if (inlineSearch && searchBar.parent !== header) {
             root.removeView(searchBar)
-            header.addView(searchBar, header.childCount - 1, LinearLayout.LayoutParams(0, dp(48), 1.7f))
-        } else if (!wide && searchBar.parent === header) {
+            header.addView(searchBar, header.indexOfChild(searchToggle), LinearLayout.LayoutParams(0, dp(UiKit.CONTROL), 1.7f))
+        } else if (!inlineSearch && searchBar.parent === header) {
             header.removeView(searchBar)
             root.addView(searchBar, root.indexOfChild(header) + 1, LinearLayout.LayoutParams(-1, -2))
         }
-        searchBar.setPadding(if (wide) dp(8) else hPad, 0, if (wide) dp(4) else hPad, 0)
+        searchBar.setPadding(if (inlineSearch) dp(8) else hPad, 0, if (inlineSearch) dp(4) else hPad, if (inlineSearch) 0 else dp(4))
         (liveDriveBanner.root.layoutParams as? LinearLayout.LayoutParams)?.apply {
-            setMargins(hPad, dp(8), hPad, dp(2))
+            setMargins(hPad, dp(4), hPad, dp(2))
             liveDriveBanner.root.layoutParams = this
         }
-        statusStrip.setPadding(dp(12), 0, dp(4), 0)
+        statusStrip.setPadding(dp(10), 0, dp(2), 0)
         (statusStrip.layoutParams as? LinearLayout.LayoutParams)?.apply {
-            setMargins(hPad, dp(6), hPad, dp(2))
+            setMargins(hPad, dp(4), hPad, dp(2))
             statusStrip.layoutParams = this
         }
         normalContent.setPadding(hPad, dp(6), hPad, dp(12))
-        listControls.setPadding(hPad, dp(3), hPad, 0)
-        fileList.setPadding(hPad, dp(2), hPad, dp(8))
-        fileColumns.setPadding(hPad, dp(2), hPad, dp(8))
+        listControls.setPadding(hPad, dp(2), hPad, 0)
+        fileList.setPadding(hPad, 0, hPad, dp(8))
+        fileColumns.setPadding(hPad, 0, hPad, dp(8))
         fileGrid.columnWidth = dp(if (wide) 196 else 152)
         fileGrid.horizontalSpacing = dp(if (wide) 10 else 8)
         fileGrid.setPadding(hPad, dp(4), hPad, dp(8))
@@ -759,9 +782,14 @@ class RecoveryActivity : Activity() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         val wideNow = UiKit.isWideScreen(this)
+        val headerSearchNow = UiKit.headerFitsSearch(this)
+        val twoColumnsNow = twoColumnList()
         applyResponsiveMetrics()
-        if (uiReady && wideNow != lastWideLayout) {
+        // Each breakpoint changes the list layout; render(false) keeps the top visible row.
+        if (uiReady && (wideNow != lastWideLayout || headerSearchNow != lastHeaderSearch || twoColumnsNow != lastTwoColumns)) {
             lastWideLayout = wideNow
+            lastHeaderSearch = headerSearchNow
+            lastTwoColumns = twoColumnsNow
             render(false)
         }
     }
@@ -1430,7 +1458,7 @@ class RecoveryActivity : Activity() {
     private fun activityJobRow(job: ActivityJob, onDone: () -> Unit): LinearLayout {
         val row = UiKit.horizontal(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(48)
+            minimumHeight = dp(UiKit.CONTROL)
             setPadding(0, dp(8), 0, dp(8))
         }
         val text = UiKit.vertical(this)
@@ -1443,7 +1471,7 @@ class RecoveryActivity : Activity() {
                     job.action.invoke()
                     onDone()
                 },
-                LinearLayout.LayoutParams(-2, dp(48)).apply { marginStart = dp(8) }
+                LinearLayout.LayoutParams(-2, dp(UiKit.CONTROL)).apply { marginStart = dp(8) }
             )
         }
         return row
@@ -1538,7 +1566,8 @@ class RecoveryActivity : Activity() {
         selectionLabel.text = buildString {
             append(UiKit.plural(selectedFolders.size, "folder"))
             if (selected.isEmpty()) {
-                append(" selected")
+                // The bar already says this is a selection; the cover needs the room for the size.
+                if (UiKit.headerFitsSearch(this@RecoveryActivity)) append(" selected")
                 if (allFoldersKnown && folderBytes > 0L) append(" · ").append(bytes(folderBytes))
             } else {
                 append(", ").append(UiKit.plural(selected.size, "file"))
@@ -1547,6 +1576,16 @@ class RecoveryActivity : Activity() {
                 else if (fileBytes > 0L) append(" · ").append(bytes(fileBytes)).append("+")
             }
         }
+    }
+
+    private fun openSearchField() {
+        searchOpen = true
+        searchOpenPage = page
+        searchBar.visibility = View.VISIBLE
+        searchToggle.visibility = View.GONE
+        query.requestFocus()
+        (getSystemService(INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager)
+            ?.showSoftInput(query, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
     }
 
     private fun render(resetScroll: Boolean = true) {
@@ -1564,7 +1603,12 @@ class RecoveryActivity : Activity() {
             else -> "Storage"
         }
         // List pages that already filter one set of files give that room to the list instead.
-        searchBar.visibility = if (openedGroup == null && page !in setOf("Drive", "Index", "Goals", "Largest", "Copies", "Cleanup")) View.VISIBLE else View.GONE
+        val pageHasSearch = openedGroup == null && page !in setOf("Drive", "Index", "Goals", "Largest", "Copies", "Cleanup")
+        if (searchOpenPage != page) { searchOpen = false; searchOpenPage = page }
+        val inlineSearch = UiKit.headerFitsSearch(this)
+        val showField = pageHasSearch && (inlineSearch || searchOpen || page == "Search" || query.text.isNotEmpty())
+        searchBar.visibility = if (showField) View.VISIBLE else View.GONE
+        searchToggle.visibility = if (pageHasSearch && !showField) View.VISIBLE else View.GONE
         query.hint = when {
             page == "Files" && folder.isNotEmpty() -> "Search ${folder.substringAfterLast('/')}"
             page == "Groups" -> "Describe files to organize"
@@ -1603,7 +1647,8 @@ class RecoveryActivity : Activity() {
         }
         scroll.visibility = if (showList) View.GONE else View.VISIBLE
         listPanel.visibility = if (showList) View.VISIBLE else View.GONE
-        val wideList = showList && !gridMode && UiKit.isWideScreen(this)
+        // Two columns only on tablet widths; the Fold inner screen gets one column of table rows.
+        val wideList = showList && !gridMode && twoColumnList()
         fileList.visibility = if (gridMode || wideList) View.GONE else View.VISIBLE
         fileGrid.visibility = if (gridMode) View.VISIBLE else View.GONE
         if (::fileColumns.isInitialized) fileColumns.visibility = if (wideList) View.VISIBLE else View.GONE
@@ -1685,7 +1730,7 @@ class RecoveryActivity : Activity() {
             val b = UiKit.button(this, name, primary = primary && i == 0, action = action)
             bar.addView(
                 b,
-                LinearLayout.LayoutParams(0, dp(48), 1f).apply { if (i > 0) marginStart = dp(8) }
+                LinearLayout.LayoutParams(0, dp(UiKit.CONTROL), 1f).apply { if (i > 0) marginStart = dp(8) }
             )
         }
         content.addView(bar, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
@@ -1868,7 +1913,7 @@ class RecoveryActivity : Activity() {
                 primary = false,
                 enabled = !analyzing
             ) { scan() },
-            LinearLayout.LayoutParams(-2, dp(48))
+            LinearLayout.LayoutParams(-2, dp(UiKit.CONTROL))
         )
         rightCol.addView(rescanRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
     }
@@ -1895,7 +1940,7 @@ class RecoveryActivity : Activity() {
     ) {
         val r = UiKit.horizontal(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(48)
+            minimumHeight = dp(UiKit.CONTROL)
             setPadding(dp(4), dp(3), dp(4), dp(3))
             background = RippleDrawable(ColorStateList.valueOf(0x16ffffff), null, UiKit.round(this@RecoveryActivity, Color.WHITE, 10))
         }
@@ -1954,7 +1999,8 @@ class RecoveryActivity : Activity() {
         val countLabel: TextView,
         val sizeLabel: TextView,
         val meter: ProgressBar,
-        val divider: View
+        val divider: View,
+        val table: Boolean
     )
 
     private class FileRowHolder(
@@ -1968,7 +2014,8 @@ class RecoveryActivity : Activity() {
         val typeTag: TextView,
         val matchHeader: TextView,
         val matchBody: TextView,
-        val divider: View
+        val divider: View,
+        val table: Boolean
     )
 
     private class GridTileHolder(
@@ -1982,36 +2029,71 @@ class RecoveryActivity : Activity() {
         val matchLabel: TextView
     )
 
+    /** Name medium weight, like a desktop file list; bold everywhere read as a toy. */
+    private val rowNameFace: Typeface by lazy { Typeface.create("sans-serif-medium", Typeface.NORMAL) }
+
+    /** One-line rows with right-aligned columns once the screen has the width (Fold inner). */
+    private fun tableRows(): Boolean = UiKit.headerFitsSearch(this) && !twoColumnList()
+
+    /** Tablet widths split the list in two; each half is too narrow for table columns. */
+    private fun twoColumnList(): Boolean = resources.configuration.screenWidthDp >= 840
+
+    /**
+     * The checkbox and the icon beside it form one selection target the full height of the row,
+     * so a compact row still has a tap area (~70dp wide) that selects instead of opening.
+     */
+    private fun selectZone(checkbox: CheckBox, icon: ImageView): LinearLayout =
+        UiKit.horizontal(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(checkbox, LinearLayout.LayoutParams(dp(36), dp(36)))
+            addView(icon, LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginStart = dp(4); marginEnd = dp(10) })
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            setOnClickListener { checkbox.toggle() }
+        }
+
     private fun createFolderRowHolder(): FolderRowHolder {
-        val outer = UiKit.vertical(this).apply { setPadding(dp(2), 0, dp(2), 0) }
+        val table = tableRows()
+        val outer = UiKit.vertical(this)
         val row = UiKit.horizontal(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(48)
-            setPadding(0, 0, dp(4), 0)
+            minimumHeight = dp(if (table) 36 else 40)
+            setPadding(0, if (table) 0 else dp(2), dp(6), if (table) 0 else dp(2))
         }
         val checkbox = CheckBox(this).apply {
             buttonTintList = ColorStateList.valueOf(UiKit.ACCENT)
         }
-        row.addView(checkbox, LinearLayout.LayoutParams(dp(48), dp(48)))
         row.addView(
-            UiKit.icon(this, R.drawable.ic_folder_outline, UiKit.FOLDER_TINT).apply {
-                background = UiKit.round(this@RecoveryActivity, UiKit.FOLDER_BG, 10)
-                setPadding(dp(9), dp(9), dp(9), dp(9))
-            },
-            LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(8) }
+            selectZone(checkbox, UiKit.icon(this, R.drawable.ic_folder_outline, UiKit.FOLDER_TINT)),
+            LinearLayout.LayoutParams(-2, -1)
         )
-        val details = UiKit.vertical(this)
-        val nameLabel = UiKit.label(this, "", 14.5f, UiKit.INK, bold = true).apply {
+        val nameLabel = UiKit.label(this, "", 14f, UiKit.INK).apply {
+            typeface = rowNameFace
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
+            setLineSpacing(0f, 1f)
         }
-        val countLabel = UiKit.label(this, "", 11.5f, UiKit.MUTED)
-        details.addView(nameLabel)
-        details.addView(countLabel)
-        row.addView(details, LinearLayout.LayoutParams(0, -2, 1f))
-        val sizeLabel = UiKit.label(this, "", 12.5f, UiKit.INK, bold = true)
-        row.addView(sizeLabel, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8); marginEnd = dp(10) })
-        row.addView(UiKit.label(this, "›", 18f, UiKit.MUTED))
+        val countLabel = UiKit.label(this, "", if (table) 12f else 11.5f, UiKit.MUTED).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setLineSpacing(0f, 1f)
+        }
+        val sizeLabel = UiKit.label(this, "", 12.5f, UiKit.INK).apply {
+            maxLines = 1
+            gravity = Gravity.END
+            setLineSpacing(0f, 1f)
+        }
+        if (table) {
+            row.addView(nameLabel, LinearLayout.LayoutParams(0, -2, 1f))
+            countLabel.gravity = Gravity.END
+            row.addView(countLabel, LinearLayout.LayoutParams(dp(88), -2).apply { marginStart = dp(8) })
+            row.addView(sizeLabel, LinearLayout.LayoutParams(dp(80), -2).apply { marginStart = dp(8) })
+        } else {
+            val details = UiKit.vertical(this)
+            details.addView(nameLabel)
+            details.addView(countLabel)
+            row.addView(details, LinearLayout.LayoutParams(0, -2, 1f))
+            row.addView(sizeLabel, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
+        }
         outer.addView(row)
         val meter = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 1000
@@ -2020,14 +2102,14 @@ class RecoveryActivity : Activity() {
             contentDescription = "Relative folder size"
             visibility = View.GONE
         }
-        outer.addView(meter, LinearLayout.LayoutParams(-1, dp(4)).apply {
-            marginStart = dp(33)
-            marginEnd = dp(12)
-            bottomMargin = dp(8)
+        outer.addView(meter, LinearLayout.LayoutParams(-1, dp(3)).apply {
+            marginStart = dp(34)
+            marginEnd = dp(6)
+            bottomMargin = dp(6)
         })
-        val divider = UiKit.divider(this)
-        outer.addView(divider, LinearLayout.LayoutParams(-1, dp(1)))
-        val holder = FolderRowHolder(outer, row, checkbox, nameLabel, countLabel, sizeLabel, meter, divider)
+        val divider = UiKit.divider(this).apply { alpha = 0.6f }
+        outer.addView(divider, LinearLayout.LayoutParams(-1, dp(1)).apply { marginStart = dp(40) })
+        val holder = FolderRowHolder(outer, row, checkbox, nameLabel, countLabel, sizeLabel, meter, divider, table)
         outer.tag = holder
         return holder
     }
@@ -2043,6 +2125,15 @@ class RecoveryActivity : Activity() {
         val isChosen = !isHome && path in selectedFolders
         holder.row.background = UiKit.rippleRound(this, if (isHome) UiKit.SURFACE else if (isChosen) UiKit.RAISED else UiKit.BG, 8)
         holder.checkbox.setOnCheckedChangeListener(null)
+        // Home lists folders to open, not to select: there the icon is part of the row's tap.
+        (holder.checkbox.parent as? View)?.let { zone ->
+            if (isHome) {
+                zone.setOnClickListener(null)
+                zone.isClickable = false
+            } else {
+                zone.setOnClickListener { holder.checkbox.toggle() }
+            }
+        }
         if (isHome) {
             holder.checkbox.visibility = View.GONE
             holder.checkbox.isChecked = false
@@ -2068,7 +2159,7 @@ class RecoveryActivity : Activity() {
             holder.sizeLabel.visibility = View.VISIBLE
         } else {
             holder.sizeLabel.text = ""
-            holder.sizeLabel.visibility = View.GONE
+            holder.sizeLabel.visibility = if (holder.table) View.INVISIBLE else View.GONE
         }
         if (sizeFraction != null) {
             holder.meter.progress = (sizeFraction * 1000).toInt().coerceIn(0, 1000)
@@ -2100,71 +2191,75 @@ class RecoveryActivity : Activity() {
     }
 
     private fun createFileRowHolder(): FileRowHolder {
-        val outer = UiKit.vertical(this).apply { setPadding(dp(2), 0, dp(2), 0) }
+        val table = tableRows()
+        val outer = UiKit.vertical(this)
         val row = UiKit.horizontal(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(64)
-            setPadding(0, dp(8), dp(4), dp(8))
+            minimumHeight = dp(if (table) 36 else 40)
+            setPadding(0, if (table) 0 else dp(3), dp(6), if (table) 0 else dp(3))
         }
         val checkbox = CheckBox(this).apply {
             buttonTintList = ColorStateList.valueOf(UiKit.ACCENT)
         }
-        row.addView(checkbox, LinearLayout.LayoutParams(dp(48), dp(48)))
-        val iconBadge = UiKit.icon(this, R.drawable.ic_file_outline, UiKit.FILE_TINT).apply {
-            background = UiKit.round(this@RecoveryActivity, UiKit.RAISED, 10)
-            setPadding(dp(9), dp(9), dp(9), dp(9))
-        }
-        row.addView(
-            iconBadge,
-            LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(8) }
-        )
-        val details = UiKit.vertical(this).apply { setPadding(0, dp(3), 0, dp(3)) }
-        // Let the filename use the full remaining row width. Keep size and type
-        // on the metadata line so longer names are readable on the cover display.
-        val nameLabel = UiKit.label(this, "", 14f, UiKit.INK, bold = true).apply {
-            maxLines = 2
-            ellipsize = TextUtils.TruncateAt.END
+        val iconBadge = UiKit.icon(this, R.drawable.ic_file_outline, UiKit.FILE_TINT)
+        row.addView(selectZone(checkbox, iconBadge), LinearLayout.LayoutParams(-2, -1))
+        // Narrow (cover): name may take two lines, details below. Wide: one line, details in
+        // right-aligned columns like a desktop file list.
+        val nameLabel = UiKit.label(this, "", 14f, UiKit.INK).apply {
+            typeface = rowNameFace
+            maxLines = if (table) 1 else 2
+            ellipsize = if (table) TextUtils.TruncateAt.MIDDLE else TextUtils.TruncateAt.END
+            setLineSpacing(0f, 1f)
             breakStrategy = android.text.Layout.BREAK_STRATEGY_BALANCED
             hyphenationFrequency = android.text.Layout.HYPHENATION_FREQUENCY_NONE
         }
-        details.addView(nameLabel, LinearLayout.LayoutParams(-1, -2))
-        val metaRow = UiKit.horizontal(this).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(1), 0, 0)
-        }
-        val pathLabel = UiKit.label(this, "", 11.5f, UiKit.MUTED).apply {
+        val metaRow = UiKit.horizontal(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        val pathLabel = UiKit.label(this, "", if (table) 12f else 11.5f, UiKit.MUTED).apply {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.MIDDLE
+            setLineSpacing(0f, 1f)
+            if (table) gravity = Gravity.END
         }
-        val sizeLabel = UiKit.label(this, "", 11.5f, UiKit.INK, bold = true).apply {
+        val sizeLabel = UiKit.label(this, "", if (table) 12.5f else 11.5f, UiKit.INK).apply {
             maxLines = 1
             gravity = Gravity.END
+            setLineSpacing(0f, 1f)
         }
         val typeTag = UiKit.label(this, "", 10.5f, UiKit.MUTED, bold = true).apply {
             gravity = Gravity.END
             maxLines = 1
+            setLineSpacing(0f, 1f)
         }
         metaRow.addView(pathLabel, LinearLayout.LayoutParams(0, -2, 1f))
-        metaRow.addView(sizeLabel, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
-        metaRow.addView(typeTag, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(6) })
-        details.addView(metaRow, LinearLayout.LayoutParams(-1, -2))
-        row.addView(details, LinearLayout.LayoutParams(0, -2, 1f))
+        if (table) {
+            metaRow.addView(sizeLabel, LinearLayout.LayoutParams(dp(80), -2).apply { marginStart = dp(8) })
+            metaRow.addView(typeTag, LinearLayout.LayoutParams(dp(44), -2).apply { marginStart = dp(6) })
+            row.addView(nameLabel, LinearLayout.LayoutParams(0, -2, 1.1f))
+            row.addView(metaRow, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(8) })
+        } else {
+            metaRow.addView(sizeLabel, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
+            metaRow.addView(typeTag, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(6) })
+            val details = UiKit.vertical(this)
+            details.addView(nameLabel, LinearLayout.LayoutParams(-1, -2))
+            details.addView(metaRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(1) })
+            row.addView(details, LinearLayout.LayoutParams(0, -2, 1f))
+        }
         outer.addView(row)
         val matchHeader = UiKit.label(this, "", 11f, UiKit.ACCENT, bold = true).apply {
-            setPadding(dp(8), dp(4), 0, 0)
+            setPadding(dp(40), dp(2), 0, 0)
             visibility = View.GONE
         }
         val matchBody = UiKit.label(this, "", 12f, UiKit.MUTED).apply {
-            setPadding(dp(8), dp(2), dp(8), dp(6))
+            setPadding(dp(40), dp(2), dp(8), dp(6))
             maxLines = 4
             ellipsize = TextUtils.TruncateAt.END
             visibility = View.GONE
         }
         outer.addView(matchHeader)
         outer.addView(matchBody)
-        val divider = UiKit.divider(this)
-        outer.addView(divider, LinearLayout.LayoutParams(-1, dp(1)))
-        val holder = FileRowHolder(outer, row, checkbox, iconBadge, nameLabel, pathLabel, sizeLabel, typeTag, matchHeader, matchBody, divider)
+        val divider = UiKit.divider(this).apply { alpha = 0.6f }
+        outer.addView(divider, LinearLayout.LayoutParams(-1, dp(1)).apply { marginStart = dp(40) })
+        val holder = FileRowHolder(outer, row, checkbox, iconBadge, nameLabel, pathLabel, sizeLabel, typeTag, matchHeader, matchBody, divider, table)
         outer.tag = holder
         return holder
     }
@@ -2195,7 +2290,10 @@ class RecoveryActivity : Activity() {
         if (page == "Files") {
             bindFilesSortValue(holder, item, vis, datePart)
         } else {
+            holder.pathLabel.ellipsize = if (holder.table && showPath) TextUtils.TruncateAt.START else TextUtils.TruncateAt.MIDDLE
             holder.pathLabel.text = when {
+                // Table column is narrow: the folder path alone, its end (the nearest folder) kept.
+                holder.table && showPath -> parentFolder
                 showPath && datePart.isNotEmpty() -> "$parentFolder · $datePart"
                 showPath -> parentFolder
                 datePart.isNotEmpty() -> datePart
@@ -2236,7 +2334,7 @@ class RecoveryActivity : Activity() {
         }
         val top = UiKit.horizontal(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(48)
+            minimumHeight = dp(UiKit.CONTROL)
         }
         val iconView = ImageView(this)
         top.addView(iconView, LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(6) })
@@ -2265,7 +2363,7 @@ class RecoveryActivity : Activity() {
         val checkbox = CheckBox(this).apply {
             buttonTintList = ColorStateList.valueOf(UiKit.ACCENT)
         }
-        top.addView(checkbox, LinearLayout.LayoutParams(dp(48), dp(48)))
+        top.addView(checkbox, LinearLayout.LayoutParams(dp(UiKit.CONTROL), dp(UiKit.CONTROL)))
         tile.addView(top, LinearLayout.LayoutParams(-1, -2))
 
         val nameLabel = UiKit.label(this, "", 13f, UiKit.INK, bold = true).apply {
@@ -2523,7 +2621,7 @@ class RecoveryActivity : Activity() {
         fields.forEachIndexed { index, field ->
             row.addView(
                 UiKit.chip(this, field, selected = field == active) { onPick(field) },
-                LinearLayout.LayoutParams(-2, dp(48)).apply { if (index > 0) marginStart = dp(8) }
+                LinearLayout.LayoutParams(-2, dp(UiKit.CONTROL)).apply { if (index > 0) marginStart = dp(8) }
             )
         }
         scroll.addView(row)
@@ -2560,6 +2658,7 @@ class RecoveryActivity : Activity() {
 
     private fun bindFilesSortValue(holder: FileRowHolder, item: Recovery.Item, vis: UiKit.FileVisual, datePart: String) {
         val sizeText = bytes(item.bytes)
+        holder.pathLabel.ellipsize = TextUtils.TruncateAt.MIDDLE
         when (folderSort) {
             Recovery.SortOrder.SIZE_ASC, Recovery.SortOrder.SIZE_DESC -> {
                 holder.sizeLabel.text = sizeText
@@ -2600,32 +2699,36 @@ class RecoveryActivity : Activity() {
 
     private fun browse() {
         val loadedDir = if (listingPath == folder) listing else null
-        val bar = UiKit.horizontal(this).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(2), 0, 0)
+        // One toolbar row: where you are (current folder kept visible) with its counts, then the
+        // view controls. Two stacked rows here cost the list two of its rows.
+        val bar = UiKit.horizontal(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        val place = UiKit.vertical(this)
+        // Narrow: the current folder's name (Back goes up). Wide: the whole path.
+        val pathText = when {
+            folder.isEmpty() -> "Internal storage"
+            !tableRows() -> folder.substringAfterLast('/')
+            else -> "Internal storage / " + folder.replace("/", " / ")
         }
-        val pathText = if (folder.isEmpty()) "Internal storage" else "Internal storage / " + folder.replace("/", " / ")
-        bar.addView(UiKit.label(this, pathText, UiKit.TEXT_BODY, UiKit.INK, bold = true).apply {
+        place.addView(UiKit.label(this, pathText, 13f, UiKit.INK, bold = true).apply {
             maxLines = 1
-            ellipsize = TextUtils.TruncateAt.MIDDLE
-        }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) })
+            ellipsize = TextUtils.TruncateAt.START
+        })
         if (loadedDir != null) {
-            val counts = buildString {
+            val counts = if (!tableRows()) {
+                counted(loadedDir.folders.size + loadedDir.items.size, "item") +
+                    if (loadedDir.skipped > 0) " · " + WorkStatus.count(loadedDir.skipped.toLong()) + " restricted" else ""
+            } else buildString {
                 append(counted(loadedDir.folders.size, "folder"))
                 append(" · ").append(counted(loadedDir.items.size, "file"))
                 if (loadedDir.skipped > 0) append(" · ").append(WorkStatus.count(loadedDir.skipped.toLong())).append(" restricted")
             }
-            bar.addView(UiKit.label(this, counts, UiKit.TEXT_META, UiKit.MUTED).apply {
+            place.addView(UiKit.label(this, counts, 11f, UiKit.MUTED).apply {
                 maxLines = 1
-                gravity = Gravity.END
+                ellipsize = TextUtils.TruncateAt.END
             })
         }
-        content.addView(bar)
+        bar.addView(place, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(6) })
 
-        val chipScroll = HorizontalScrollView(this).apply { isHorizontalFadingEdgeEnabled = true; setFadingEdgeLength(dp(32));
-            isHorizontalScrollBarEnabled = false
-            clipToPadding = false
-        }
         val chips = UiKit.horizontal(this).apply { gravity = Gravity.CENTER_VERTICAL }
         val sortChip = UiKit.chip(this, filesSortChipText(folderSort), selected = true) {
             folderSortMenuOpen = !folderSortMenuOpen
@@ -2634,14 +2737,18 @@ class RecoveryActivity : Activity() {
             contentDescription = "Sort, currently ${filesSortField(folderSort)}, " +
                 if (filesSortPointsUp(folderSort)) "ascending" else "descending"
         }
-        chips.addView(sortChip, LinearLayout.LayoutParams(-2, dp(48)).apply { marginEnd = dp(8) })
-        chips.addView(filesViewChip(), LinearLayout.LayoutParams(-2, dp(48)).apply { marginEnd = dp(8) })
-        chips.addView(
-            UiKit.chip(this, "Select", selected = false) { selectListed() },
-            LinearLayout.LayoutParams(-2, dp(48))
-        )
-        chipScroll.addView(chips)
-        content.addView(chipScroll, LinearLayout.LayoutParams(-1, -2))
+        val selectChip = UiKit.chip(this, "Select", selected = false) { selectListed() }
+        val chipGap = if (tableRows()) 6 else 4
+        for (c in listOf(sortChip, filesViewChip(), selectChip)) {
+            if (!tableRows()) {
+                // Cover screen: slimmer chips so the folder name keeps its room.
+                c.textSize = 12f
+                c.setPadding(dp(7), 0, dp(7), 0)
+            }
+            chips.addView(c, LinearLayout.LayoutParams(-2, dp(UiKit.CONTROL)).apply { if (c !== selectChip) marginEnd = dp(chipGap) })
+        }
+        bar.addView(chips, LinearLayout.LayoutParams(-2, -2))
+        content.addView(bar, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(2) })
 
         val panel = UiKit.vertical(this).apply {
             background = UiKit.round(this@RecoveryActivity, UiKit.SURFACE, 16, UiKit.LINE)
@@ -2656,7 +2763,7 @@ class RecoveryActivity : Activity() {
         fields.forEachIndexed { index, field ->
             val active = filesSortField(folderSort) == field
             val choice = UiKit.chip(this, field, selected = active) { applyFilesSort(folderSortForField(field)) }
-            fieldRow.addView(choice, LinearLayout.LayoutParams(0, dp(48), 1f).apply { if (index > 0) marginStart = dp(8) })
+            fieldRow.addView(choice, LinearLayout.LayoutParams(0, dp(UiKit.CONTROL), 1f).apply { if (index > 0) marginStart = dp(8) })
         }
         panel.addView(fieldRow)
         content.addView(panel, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
@@ -2713,7 +2820,7 @@ class RecoveryActivity : Activity() {
             }.apply {
                 contentDescription = "Sort, currently ${listSortField(largestSort)}"
             },
-            LinearLayout.LayoutParams(-2, dp(48)).apply { marginEnd = dp(8) }
+            LinearLayout.LayoutParams(-2, dp(UiKit.CONTROL)).apply { marginEnd = dp(8) }
         )
         // One row of controls: the type filter is a chip that opens a short list, so the files
         // get the screen instead of a second row of chips.
@@ -2734,12 +2841,12 @@ class RecoveryActivity : Activity() {
                 dlg.show()
                 UiKit.styleDialog(this, dlg)
             }.apply { contentDescription = "Show file type, currently " + if (allTypes) "all types" else largestCategory.label },
-            LinearLayout.LayoutParams(-2, dp(48)).apply { marginEnd = dp(8) }
+            LinearLayout.LayoutParams(-2, dp(UiKit.CONTROL)).apply { marginEnd = dp(8) }
         )
-        toolRow.addView(viewModeButton(), LinearLayout.LayoutParams(-2, dp(48)).apply { marginEnd = dp(8) })
+        toolRow.addView(viewModeButton(), LinearLayout.LayoutParams(-2, dp(UiKit.CONTROL)).apply { marginEnd = dp(8) })
         toolRow.addView(
             UiKit.chip(this, "Select", selected = false) { selectListed() },
-            LinearLayout.LayoutParams(-2, dp(48)).apply { marginEnd = dp(8) }
+            LinearLayout.LayoutParams(-2, dp(UiKit.CONTROL)).apply { marginEnd = dp(8) }
         )
         toolRow.addView(
             UiKit.chip(this, "More ▾", selected = false) {
@@ -2758,7 +2865,7 @@ class RecoveryActivity : Activity() {
                 d.show()
                 UiKit.styleDialog(this, d)
             },
-            LinearLayout.LayoutParams(-2, dp(48))
+            LinearLayout.LayoutParams(-2, dp(UiKit.CONTROL))
         )
         tools.addView(toolRow)
         content.addView(tools, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
@@ -2793,7 +2900,7 @@ class RecoveryActivity : Activity() {
             ) {
                 requestMoreLargestFiles()
             }
-            listFooterBar.addView(moreBtn, LinearLayout.LayoutParams(-1, dp(48)))
+            listFooterBar.addView(moreBtn, LinearLayout.LayoutParams(-1, dp(UiKit.CONTROL)))
             listFooterBar.visibility = View.VISIBLE
         }
 
@@ -2949,10 +3056,10 @@ class RecoveryActivity : Activity() {
                     isSelected = order == current
                 }
                 optionButtons[order] = choice
-                row.addView(choice, LinearLayout.LayoutParams(0, dp(48), 1f).apply { if (index > 0) marginStart = dp(6) })
+                row.addView(choice, LinearLayout.LayoutParams(0, dp(UiKit.CONTROL), 1f).apply { if (index > 0) marginStart = dp(6) })
             }
             repeat(cols - chunk.size) {
-                row.addView(View(this), LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginStart = dp(6) })
+                row.addView(View(this), LinearLayout.LayoutParams(0, dp(UiKit.CONTROL), 1f).apply { marginStart = dp(6) })
             }
             panel.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
         }
@@ -2979,13 +3086,13 @@ class RecoveryActivity : Activity() {
     private fun searchPage() {
         val scopeBar = UiKit.horizontal(this)
         val locationChip = UiKit.chip(this, "Location: ${if (searchScope.folder.isEmpty()) "Storage" else searchScope.folder.substringAfterLast('/')}", selected = false) { chooseScope() }
-        scopeBar.addView(locationChip, LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(8) })
+        scopeBar.addView(locationChip, LinearLayout.LayoutParams(0, dp(UiKit.CONTROL), 1f).apply { marginEnd = dp(8) })
         scopeBar.addView(
             UiKit.chip(this, if (searchScope.recursive) "Subfolders: on" else "Subfolders: off", selected = searchScope.recursive) {
                 searchScope = searchScope.copy(recursive = !searchScope.recursive)
                 if (query.text.isNotBlank()) find() else render()
             },
-            LinearLayout.LayoutParams(-2, dp(48))
+            LinearLayout.LayoutParams(-2, dp(UiKit.CONTROL))
         )
         content.addView(scopeBar, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
 
@@ -2997,12 +3104,12 @@ class RecoveryActivity : Activity() {
             }.apply {
                 contentDescription = "Sort, currently ${listSortField(searchSort)}"
             },
-            LinearLayout.LayoutParams(-2, dp(48)).apply { marginEnd = dp(8) }
+            LinearLayout.LayoutParams(-2, dp(UiKit.CONTROL)).apply { marginEnd = dp(8) }
         )
-        toolbar.addView(viewModeButton(), LinearLayout.LayoutParams(-2, dp(48)).apply { marginEnd = dp(8) })
+        toolbar.addView(viewModeButton(), LinearLayout.LayoutParams(-2, dp(UiKit.CONTROL)).apply { marginEnd = dp(8) })
         toolbar.addView(
             UiKit.chip(this, "Select", selected = false) { selectListed() },
-            LinearLayout.LayoutParams(-2, dp(48)).apply { marginEnd = dp(8) }
+            LinearLayout.LayoutParams(-2, dp(UiKit.CONTROL)).apply { marginEnd = dp(8) }
         )
         toolbar.addView(
             UiKit.chip(this, "More", selected = false) {
@@ -3019,7 +3126,7 @@ class RecoveryActivity : Activity() {
                 d.show()
                 UiKit.styleDialog(this, d)
             },
-            LinearLayout.LayoutParams(-2, dp(48))
+            LinearLayout.LayoutParams(-2, dp(UiKit.CONTROL))
         )
         content.addView(toolbar, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
         if (sortMenuOpen) {
@@ -3072,7 +3179,7 @@ class RecoveryActivity : Activity() {
         val g = openedGroup
         if (g != null) {
             val bar = UiKit.horizontal(this).apply { gravity = Gravity.CENTER_VERTICAL }
-            bar.addView(viewModeButton(), LinearLayout.LayoutParams(0, dp(48), 0.72f))
+            bar.addView(viewModeButton(), LinearLayout.LayoutParams(0, dp(UiKit.CONTROL), 0.72f))
             if (g.duplicate && g.members.size > 1) {
                 val targets = duplicateOffloadTargets(g.members, selected.keys)
                 val uploadLabel = if (g.members.any { selected.containsKey(it.path) }) "Upload selected (${targets.size})" else "Upload extras (${targets.size})"
@@ -3084,22 +3191,22 @@ class RecoveryActivity : Activity() {
                         setStatus("Selected ${extras.size} duplicate ${if (extras.size == 1) "copy" else "copies"} · keeping ${g.members.first().file.name}")
                         render(false)
                     }.apply { setPadding(dp(6), 0, dp(6), 0); textSize = 12f },
-                    LinearLayout.LayoutParams(0, dp(48), 1.35f).apply { marginStart = dp(6) }
+                    LinearLayout.LayoutParams(0, dp(UiKit.CONTROL), 1.35f).apply { marginStart = dp(6) }
                 )
                 bar.addView(
                     UiKit.button(this, uploadLabel, primary = false) {
                         startOffload(duplicateOffloadTargets(g.members, selected.keys))
                     }.apply { setPadding(dp(6), 0, dp(6), 0); textSize = 12f },
-                    LinearLayout.LayoutParams(0, dp(48), 1.25f).apply { marginStart = dp(6) }
+                    LinearLayout.LayoutParams(0, dp(UiKit.CONTROL), 1.25f).apply { marginStart = dp(6) }
                 )
             } else {
                 bar.addView(
                     UiKit.button(this, "Select ▾", primary = false) { selectListed() }.apply { setPadding(dp(6), 0, dp(6), 0); textSize = 12.5f },
-                    LinearLayout.LayoutParams(0, dp(48), 0.95f).apply { marginStart = dp(6) }
+                    LinearLayout.LayoutParams(0, dp(UiKit.CONTROL), 0.95f).apply { marginStart = dp(6) }
                 )
                 bar.addView(
                     UiKit.button(this, "Upload to Drive", primary = false) { startOffload(g.members) }.apply { setPadding(dp(6), 0, dp(6), 0); textSize = 12.5f },
-                    LinearLayout.LayoutParams(0, dp(48), 1.25f).apply { marginStart = dp(6) }
+                    LinearLayout.LayoutParams(0, dp(UiKit.CONTROL), 1.25f).apply { marginStart = dp(6) }
                 )
             }
             content.addView(bar, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
@@ -3138,11 +3245,11 @@ class RecoveryActivity : Activity() {
         val actions = UiKit.FlowRow(this)
         actions.addView(
             UiKit.button(this, "Organize with Claude", primary = false, raised = true) { group() },
-            LinearLayout.LayoutParams(-2, dp(48))
+            LinearLayout.LayoutParams(-2, dp(UiKit.CONTROL))
         )
         actions.addView(
             UiKit.button(this, "Free Goals plan", primary = true) { reloadGoalPlans(); switch("Goals") },
-            LinearLayout.LayoutParams(-2, dp(48)).apply { marginStart = dp(8) }
+            LinearLayout.LayoutParams(-2, dp(UiKit.CONTROL)).apply { marginStart = dp(8) }
         )
         content.addView(actions, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
         if (aiGroups.isEmpty()) {
@@ -3188,7 +3295,7 @@ class RecoveryActivity : Activity() {
             primary = duplicates == null && !copiesScanning,
             enabled = !copiesScanning && !laneBusy(TaskLane.ANALYSIS)
         ) { scanCopies() }
-        content.addView(scanBtn, LinearLayout.LayoutParams(-1, dp(48)).apply { bottomMargin = dp(8) })
+        content.addView(scanBtn, LinearLayout.LayoutParams(-1, dp(UiKit.CONTROL)).apply { bottomMargin = dp(8) })
         val result = duplicates
         if (copiesScanning && result == null) {
             val loadingCard = card()
@@ -4049,7 +4156,7 @@ class RecoveryActivity : Activity() {
                 id = View.generateViewId()
                 text = if (n == remaining && n > 1) "All $n" else "$n"
                 isChecked = n == 1
-                minHeight = dp(48)
+                minHeight = dp(UiKit.CONTROL)
                 setTextColor(UiKit.INK)
                 buttonTintList = ColorStateList.valueOf(UiKit.ACCENT)
                 contentDescription = "$n Claude ${if (n == 1) "batch" else "batches"}"
@@ -4342,11 +4449,11 @@ class RecoveryActivity : Activity() {
         val bar = UiKit.horizontal(this)
         bar.addView(
             UiKit.button(this, if (cleanupAnalyzing) "Reviewing…" else "Refresh", primary = false, enabled = !cleanupAnalyzing && !analysisBusy) { analyzeCleanup() },
-            LinearLayout.LayoutParams(0, dp(48), 1f)
+            LinearLayout.LayoutParams(0, dp(UiKit.CONTROL), 1f)
         )
         bar.addView(
             UiKit.button(this, "Find duplicates", primary = false, enabled = !analysisBusy) { scanCopies() },
-            LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginStart = dp(8) }
+            LinearLayout.LayoutParams(0, dp(UiKit.CONTROL), 1f).apply { marginStart = dp(8) }
         )
         content.addView(bar, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
         section("Suggested files to review", cleanupCoverage)
@@ -5404,7 +5511,7 @@ class RecoveryActivity : Activity() {
                 if (sha != null) UiKit.copyToClipboard(this, "SHA-256", sha, "SHA-256 copied")
                 else Toast.makeText(this, "Still calculating…", Toast.LENGTH_SHORT).show()
             },
-            LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(8) }
+            LinearLayout.LayoutParams(-1, dp(UiKit.CONTROL)).apply { topMargin = dp(8) }
         )
 
         val toggle = UiKit.button(this, "Details ▾", primary = false) {}
@@ -5415,7 +5522,7 @@ class RecoveryActivity : Activity() {
             techBox.visibility = if (open) View.VISIBLE else View.GONE
             toggle.text = if (open) "Details ▴" else "Details ▾"
         }
-        box.addView(toggle, LinearLayout.LayoutParams(-2, dp(48)).apply { topMargin = dp(10) })
+        box.addView(toggle, LinearLayout.LayoutParams(-2, dp(UiKit.CONTROL)).apply { topMargin = dp(10) })
         box.addView(techBox, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
 
         var cancelledHash = false

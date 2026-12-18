@@ -65,6 +65,15 @@ class LocalScreenshots {
             "Project_Backup_Archive.zip" to rep(byteArrayOf(0x50, 0x4b, 3, 4), 96),
             "Whiteboard_Scan.jpg" to rep(byteArrayOf(0xff.toByte(), 0xd8.toByte(), 0xff.toByte(), 0xe0.toByte()), 48),
         ).forEach { (name, data) -> File(target, name).writeBytes(data) }
+        // A busy folder (made-up names) so list density shows at phone scale: 60 folders, 60 files.
+        val busy = File(storage, "Download/BusyFolder").apply { mkdirs() }
+        val words = listOf("Camera", "Backups", "Projects", "Exports", "Scans", "Recordings", "Builds", "Archive", "Notes", "Screens")
+        (1..60).forEach { n ->
+            val sub = File(busy, "${words[n % words.size]}_${2000 + n}").apply { mkdirs() }
+            (0..(n % 4)).forEach { k -> File(sub, "part_$k.bin").writeBytes(ByteArray(1024 * ((n * 37 + k * 11) % 900 + 50))) }
+            File(busy, "${words[(n + 3) % words.size]}_export_${n}_final_version.${listOf("mp4", "jpg", "pdf", "zip", "apk")[n % 5]}")
+                .writeBytes(ByteArray(1024 * ((n * 53) % 700 + 20)))
+        }
         // Made-up project notes, enough for three Claude batches in the Goal planner picker.
         File(storage, "Documents/ZephyrDemo").mkdirs()
         (1..130).forEach { n -> File(storage, "Documents/ZephyrDemo/zephyr_part_$n.txt").writeText("Zephyr project notes part $n") }
@@ -95,6 +104,15 @@ class LocalScreenshots {
     @Test
     @Config(qualifiers = "w700dp-h780dp-xxhdpi")
     fun inner() = suite("inner", 2100, 2340)
+
+    /** Cory's Fold at his display and text size (density ~3.1, text ~110%): cover ~310dp wide, inner ~594dp. */
+    @Test
+    @Config(qualifiers = "w310dp-h760dp-500dpi")
+    fun phoneCover() { org.robolectric.RuntimeEnvironment.setFontScale(1.1f); suite("phone-cover", 968, 2133) }
+
+    @Test
+    @Config(qualifiers = "w594dp-h691dp-500dpi")
+    fun phoneInner() { org.robolectric.RuntimeEnvironment.setFontScale(1.1f); suite("phone-inner", 1856, 1917) }
 
     private inner class Session(val activity: RecoveryActivity, val w: Int, val h: Int, val profile: String) {
         val decor: View = activity.window.decorView
@@ -260,6 +278,18 @@ class LocalScreenshots {
 
             s.tap("Files")
             s.tap("Download")
+            s.tap("BusyFolder")
+            s.waitFor("busy folder sizes", 30) { s.texts().any { it.startsWith("60 folders") || it == "120 items" } }
+            Thread.sleep(800)
+            s.shot("files-busy")
+            s.tap("Select folder Archive_2007")
+            s.shot("files-busy-selected")
+            // Same state as Cory's Dec 17 phone screenshot: a finished-result line under the header.
+            RecoveryActivity::class.java.getDeclaredMethod("setStatus", String::class.java, Boolean::class.javaPrimitiveType)
+                .apply { isAccessible = true }.invoke(s.activity, "Deleted 12 of 12 folders (40 nested files) · 2.10 GB", false)
+            s.shot("files-busy-selected-result")
+            s.tap("Clear selection")
+            s.tap("Back")
             s.tap("AgentUiFixture")
             s.waitText("Archives")
             s.shot("files")
@@ -380,6 +410,9 @@ class LocalScreenshots {
                 }
             }
             s.shot("index")
+
+            s.tap("Transfers")
+            s.shot("transfers")
 
             s.tap("Settings")
             s.waitText("Open search index")

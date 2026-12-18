@@ -174,7 +174,8 @@ class RecoveryActivityUiTest {
             assertTrue("Files nav tab required", texts.contains("Files"))
             assertTrue("Storage nav tab required", texts.contains("Storage"))
             assertTrue("Transfers nav tab required", texts.contains("Transfers"))
-            assertTrue("Find button required", texts.contains("Find"))
+            // Narrow screens keep the search field behind the header's magnifier.
+            assertTrue("Search entry required", texts.contains("Find") || collectViews(decor).any { it.visibility == View.VISIBLE && it.contentDescription == "Search files" })
 
             // Verify zero dev jargon leaks onto the visible Storage surface.
             val forbidden = listOf("logical bytes", "logical size", "cataloged", "provisional", "SAF", "Android Drive Picker", "DEVELOPER_ERROR")
@@ -359,6 +360,129 @@ class RecoveryActivityUiTest {
         }
     }
 
+    /** Taps (real touch events) on the compact rows: the icon/checkbox zone selects, the name opens. */
+    private fun tapSelectsAndNameOpens(widthPx: Int, heightPx: Int) {
+        val dir = File(tempStorageRoot, "TapFixture")
+        File(dir, "TapPack/inner_note.txt").apply { parentFile!!.mkdirs(); writeText("inside") }
+        File(dir, "tap_me.txt").writeText("row")
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also {
+            it.get().automaticIndexDownloadModelForTest = false
+        }.start().resume().visible()
+        try {
+            val activity = controller.get()
+            val decor = activity.window.decorView
+            waitForText(activity, decor, widthPx, heightPx) { it.contains("Files") }
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Files" }.performClick()
+            waitForText(activity, decor, widthPx, heightPx) { it.contains("TapFixture") }
+            clickRow(decor, "TapFixture")
+            waitForText(activity, decor, widthPx, heightPx) { it.contains("TapPack") && it.contains("tap_me.txt") }
+
+            fun tapAt(v: View, fx: Float) {
+                // Position within the decor, from the layout itself (no window is attached here).
+                var x = v.width * fx
+                var y = v.height / 2f
+                var cur: View = v
+                while (cur !== decor) {
+                    x += cur.left - (cur.parent as View).scrollX
+                    y += cur.top - (cur.parent as View).scrollY
+                    cur = cur.parent as View
+                }
+                val t = android.os.SystemClock.uptimeMillis()
+                decor.dispatchTouchEvent(android.view.MotionEvent.obtain(t, t, android.view.MotionEvent.ACTION_DOWN, x, y, 0))
+                decor.dispatchTouchEvent(android.view.MotionEvent.obtain(t, t + 40, android.view.MotionEvent.ACTION_UP, x, y, 0))
+                Shadows.shadowOf(activity.mainLooper).idle()
+                measureAndLayout(decor, widthPx, heightPx)
+            }
+
+            // Tap the folder icon (not the drawn checkbox): it selects and stays in this folder.
+            val folderBox = collectViews(decor).filterIsInstance<CheckBox>().first { it.contentDescription == "Select folder TapPack" }
+            val zone = folderBox.parent as View
+            val folderIcon = (zone as ViewGroup).getChildAt(1)
+            assertTrue("Selection zone must be at least 48dp wide (${zone.width}px)", zone.width >= 96)
+            tapAt(folderIcon, 0.5f)
+            assertTrue("Tapping the folder icon must select it", folderBox.isChecked)
+            assertTrue("Selecting must not open the folder", visibleTexts(decor).contains("tap_me.txt"))
+            // Tap the gap between checkbox and icon: still selection, so it toggles back off.
+            tapAt(zone, 0.55f)
+            assertFalse("Tapping the selection zone again must clear it", folderBox.isChecked)
+
+            // Tap the file's icon: selects the file.
+            val fileBox = collectViews(decor).filterIsInstance<CheckBox>().first { it.contentDescription == "Select tap_me.txt" }
+            tapAt((fileBox.parent as ViewGroup).getChildAt(1), 0.5f)
+            assertTrue("Tapping the file icon must select it", fileBox.isChecked)
+            tapAt(fileBox, 0.5f)
+            assertFalse("Tapping the checkbox clears it", fileBox.isChecked)
+
+            // With nothing selected, tapping the folder name opens it.
+            val name = collectViews(decor).filterIsInstance<TextView>().first { it.text == "TapPack" }
+            tapAt(name, 0.3f)
+            waitForText(activity, decor, widthPx, heightPx) { it.contains("inner_note.txt") }
+            assertTrue("Tapping the name must open the folder", visibleTexts(decor).contains("inner_note.txt"))
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    /** Resizing an open Files list across 840dp switches one/two columns at once and keeps the place. */
+    @Test
+    @Config(sdk = [35], qualifiers = "w700dp-h780dp-xhdpi")
+    fun resizingAcross840dpSwitchesListLayoutInPlace() {
+        val dir = File(tempStorageRoot, "ResizeList")
+        dir.mkdirs()
+        repeat(60) { i -> File(dir, "item_%02d.txt".format(i)).writeText("row") }
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also {
+            it.get().automaticIndexDownloadModelForTest = false
+        }.start().resume().visible()
+        try {
+            val activity = controller.get()
+            val decor = activity.window.decorView
+            var w = 1400
+            waitForText(activity, decor, w, 1560) { it.contains("Files") }
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Files" }.performClick()
+            waitForText(activity, decor, w, 1560) { it.contains("ResizeList") }
+            clickRow(decor, "ResizeList")
+            waitForText(activity, decor, w, 1560) { it.contains("item_00.txt") }
+
+            fun shown() = collectViews(decor).filterIsInstance<android.widget.AbsListView>().single { it.visibility == View.VISIBLE }
+            fun resize(qualifiers: String, px: Int) {
+                org.robolectric.RuntimeEnvironment.setQualifiers(qualifiers)
+                controller.configurationChange(activity.resources.configuration)
+                w = px
+                Shadows.shadowOf(activity.mainLooper).idle()
+                measureAndLayout(decor, w, 1560)
+            }
+            assertTrue("700dp: one column", shown() is ListView)
+            shown().setSelection(30)
+            Shadows.shadowOf(activity.mainLooper).idle()
+            measureAndLayout(decor, w, 1560)
+            val before = shown().firstVisiblePosition
+            assertTrue("List scrolled before resizing (first=$before)", before > 0)
+
+            resize("w900dp-h780dp-xhdpi", 1800)
+            val wide = shown()
+            assertTrue("900dp: two columns without another action (got ${wide.javaClass.simpleName})", wide is android.widget.GridView && wide.numColumns == 2)
+            Shadows.shadowOf(activity.mainLooper).idle()
+            measureAndLayout(decor, w, 1560)
+            assertTrue("Place kept at 900dp (${wide.firstVisiblePosition} vs $before)", kotlin.math.abs(wide.firstVisiblePosition - before) <= 2)
+
+            resize("w700dp-h780dp-xhdpi", 1400)
+            assertTrue("Back at 700dp: one column again", shown() is ListView)
+            Shadows.shadowOf(activity.mainLooper).idle()
+            measureAndLayout(decor, w, 1560)
+            assertTrue("Place kept back at 700dp (${shown().firstVisiblePosition} vs $before)", kotlin.math.abs(shown().firstVisiblePosition - before) <= 2)
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w310dp-h760dp-xhdpi")
+    fun coverRowsTapIconToSelectAndNameToOpen() = tapSelectsAndNameOpens(620, 1520)
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w594dp-h700dp-xhdpi")
+    fun innerTableRowsTapIconToSelectAndNameToOpen() = tapSelectsAndNameOpens(1188, 1400)
+
     @Test
     @Config(sdk = [35], qualifiers = "w700dp-h780dp-xhdpi")
     fun wideListRestoresScrollAfterLeavingAndReturning() {
@@ -380,7 +504,7 @@ class RecoveryActivityUiTest {
             row!!.performClick()
             waitForText(activity, decor, 1400, 1560) { it.contains("item_39.txt") }
             measureAndLayout(decor, 1400, 1560)
-            val columns = collectViews(decor).filterIsInstance<GridView>().first { it.visibility == View.VISIBLE }
+            val columns = collectViews(decor).filterIsInstance<android.widget.AbsListView>().first { it.visibility == View.VISIBLE }
             columns.setSelection(24)
             Shadows.shadowOf(activity.mainLooper).idle()
             measureAndLayout(decor, 1400, 1560)
@@ -399,7 +523,7 @@ class RecoveryActivityUiTest {
                 waitForText(again.get(), decor2, 1400, 1560) { it.contains("item_39.txt") }
                 Shadows.shadowOf(again.get().mainLooper).idle()
                 measureAndLayout(decor2, 1400, 1560)
-                val after = collectViews(decor2).filterIsInstance<GridView>().first { it.visibility == View.VISIBLE }
+                val after = collectViews(decor2).filterIsInstance<android.widget.AbsListView>().first { it.visibility == View.VISIBLE }
                 val shown = visibleTexts(decor2)
                 assertTrue("Recreated Files should still show the scrolled folder: $shown", shown.contains("item_39.txt"))
                 val restored = after.firstVisiblePosition
@@ -1201,8 +1325,8 @@ class RecoveryActivityUiTest {
 
             val findInput = collectViews(dlgRoot).filterIsInstance<EditText>().first { it.hint == DriveFlowUi.FIND_HINT }
             val findBtn = collectViews(dlgRoot).filterIsInstance<Button>().first { it.text == "Find" }
-            assertTrue("Find button meets 48dp height (${findBtn.height}px)", findBtn.height >= 96)
-            assertTrue("Search box meets 48dp height (${findInput.height}px)", findInput.height >= 96)
+            assertTrue("Find button meets 40dp height (${findBtn.height}px)", findBtn.height >= 80)
+            assertTrue("Search box meets 40dp height (${findInput.height}px)", findInput.height >= 80)
 
             // An empty search asks for a name and changes nothing.
             findBtn.performClick()
@@ -2214,9 +2338,10 @@ class RecoveryActivityUiTest {
             while (lr != null && !lr.isClickable) lr = lr.parent as? View
             lr!!.performClick()
             waitForText(activity, decor, 720, 1600) { it.contains("More ▾") }
-            val largestButtons = collectViews(decor).filterIsInstance<Button>().filter { it.visibility == View.VISIBLE && it.width > 0 }
+            // Row checkboxes are excluded: their tap target is the wider icon zone (tapped in the row tests).
+            val largestButtons = collectViews(decor).filterIsInstance<Button>().filter { it.visibility == View.VISIBLE && it.width > 0 && it !is CheckBox }
             for (b in largestButtons) {
-                assertTrue("Button '${b.text}' height ${b.height}px < 96px (48dp)", b.height >= 96)
+                assertTrue("Button '${b.text}' height ${b.height}px < 80px (40dp)", b.height >= 80)
                 assertTrue("Button '${b.text}' must preserve RippleDrawable", b.background is RippleDrawable)
             }
 
@@ -2241,7 +2366,7 @@ class RecoveryActivityUiTest {
             measureAndLayout(dlgRoot, 700, 1400)
             for (label in listOf("Up", "+ New folder", "Refresh", "Find")) {
                 val btn = collectViews(dlgRoot).filterIsInstance<Button>().first { it.text == label }
-                assertTrue("Drive browser '$label' height ${btn.height}px < 96px (48dp)", btn.height >= 96)
+                assertTrue("Drive browser '$label' height ${btn.height}px < 80px (40dp)", btn.height >= 80)
                 assertTrue("Drive browser '$label' must have positive width (${btn.width}px)", btn.width > 0)
             }
             dialog.dismiss()
@@ -2876,7 +3001,7 @@ class RecoveryActivityUiTest {
             measureAndLayout(decor, 720, 1600)
             assertTrue(
                 "Selection bar must report 2 folders selected: ${visibleTexts(decor)}",
-                visibleTexts(decor).any { it.startsWith("2 folders selected") }
+                visibleTexts(decor).any { it.startsWith("2 folders selected") || it.startsWith("2 folders · ") }
             )
 
             collectViews(decor).filterIsInstance<Button>().last { it.visibility == View.VISIBLE && it.text == "More ▾" }.performClick()

@@ -156,7 +156,7 @@ object IndexUi {
             overview == null && overviewError != null -> UiKit.button(activity, "Retry", primary = false, action = onRefreshOverview)
             else -> UiKit.button(activity, CHECK_NEW, primary = false, raised = true, enabled = true, action = onIndexDeviceFiles)
         }
-        if (primaryButton != null) controls.addView(primaryButton, LinearLayout.LayoutParams(-2, UiKit.dp(activity, 48)))
+        if (primaryButton != null) controls.addView(primaryButton, LinearLayout.LayoutParams(-2, UiKit.dp(activity, UiKit.CONTROL)))
         if (issueCount > 0) {
             controls.addView(
                 UiKit.button(
@@ -165,7 +165,7 @@ object IndexUi {
                     primary = false,
                     action = onToggleIssues
                 ),
-                LinearLayout.LayoutParams(-2, UiKit.dp(activity, 48)).apply { marginStart = UiKit.dp(activity, 8) }
+                LinearLayout.LayoutParams(-2, UiKit.dp(activity, UiKit.CONTROL)).apply { marginStart = UiKit.dp(activity, 8) }
             )
         }
         hero.addView(controls)
@@ -227,12 +227,12 @@ object IndexUi {
         val extRow1 = UiKit.horizontal(activity)
         extRow1.addView(
             UiKit.button(activity, if (safTreeUri == null) "Choose folder…" else "Change folder…", primary = false, enabled = !busy, action = onChooseExternalFolder),
-            LinearLayout.LayoutParams(0, UiKit.dp(activity, 48), 1f)
+            LinearLayout.LayoutParams(0, UiKit.dp(activity, UiKit.CONTROL), 1f)
         )
         if (safTreeUri != null) {
             extRow1.addView(
                 UiKit.button(activity, "Index folder", primary = true, enabled = !busy) { onIndexExternalFolder(safTreeUri, false) },
-                LinearLayout.LayoutParams(0, UiKit.dp(activity, 48), 1f).apply { marginStart = UiKit.dp(activity, 8) }
+                LinearLayout.LayoutParams(0, UiKit.dp(activity, UiKit.CONTROL), 1f).apply { marginStart = UiKit.dp(activity, 8) }
             )
         }
         extCard.addView(extRow1)
@@ -245,16 +245,16 @@ object IndexUi {
             val extRow2 = UiKit.horizontal(activity).apply { setPadding(0, UiKit.dp(activity, 8), 0, 0) }
             extRow2.addView(
                 UiKit.button(activity, "Full rescan", primary = false, enabled = !busy) { onIndexExternalFolder(safTreeUri, true) },
-                LinearLayout.LayoutParams(0, UiKit.dp(activity, 48), 1f)
+                LinearLayout.LayoutParams(0, UiKit.dp(activity, UiKit.CONTROL), 1f)
             )
             extRow2.addView(
                 UiKit.button(activity, "Compare modes", primary = false, enabled = !busy) { onCompareExternalModes(safTreeUri) },
-                LinearLayout.LayoutParams(0, UiKit.dp(activity, 48), 1f).apply { marginStart = UiKit.dp(activity, 8) }
+                LinearLayout.LayoutParams(0, UiKit.dp(activity, UiKit.CONTROL), 1f).apply { marginStart = UiKit.dp(activity, 8) }
             )
             extCard.addView(extRow2)
             extCard.addView(
                 UiKit.button(activity, "Search attached folder…", primary = true, enabled = !busy) { onSearchExternalFolder(safTreeUri) },
-                LinearLayout.LayoutParams(-1, UiKit.dp(activity, 48)).apply { topMargin = UiKit.dp(activity, 8) }
+                LinearLayout.LayoutParams(-1, UiKit.dp(activity, UiKit.CONTROL)).apply { topMargin = UiKit.dp(activity, 8) }
             )
             if (safSearchPerformed) {
                 extCard.addView(
@@ -269,7 +269,7 @@ object IndexUi {
                 safHits.forEachIndexed { idx, hit ->
                     val result = UiKit.vertical(activity).apply {
                         setPadding(UiKit.dp(activity, 8), UiKit.dp(activity, 10), UiKit.dp(activity, 8), UiKit.dp(activity, 10))
-                        minimumHeight = UiKit.dp(activity, 48)
+                        minimumHeight = UiKit.dp(activity, UiKit.CONTROL)
                         background = UiKit.rippleRound(activity, UiKit.SURFACE, 8)
                     }
                     result.addView(UiKit.label(activity, hit.path, 14f, UiKit.INK, bold = true))
@@ -299,7 +299,7 @@ object IndexUi {
             text = "Include meaning-based matches"
             isChecked = true
             setTextColor(UiKit.INK)
-            minHeight = UiKit.dp(activity, 48)
+            minHeight = UiKit.dp(activity, UiKit.CONTROL)
             buttonTintList = android.content.res.ColorStateList.valueOf(UiKit.ACCENT)
         }
         body.addView(input)
