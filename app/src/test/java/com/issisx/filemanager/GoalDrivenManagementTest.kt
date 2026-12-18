@@ -1675,6 +1675,12 @@ class GoalDrivenManagementTest {
         assertFalse(folders("Delete old screenshots from my WhatsApp folder"))
         assertFalse(folders("Delete old screenshots from my WhatsApp folders"))
         assertFalse(folders("Find my old Phoenix Ledger project files in the Download folder"))
+        assertFalse(folders("Delete screenshots in all my folders"))
+        assertFalse(folders("Move tax receipts from all my folders into Taxes"))
+        assertFalse(folders("Delete old receipts in all of my folders"))
+        assertFalse(folders("Delete the photos in my Camera and Screenshots folders"))
+        assertFalse(folders("Move my notes to the project folder"))
+        assertTrue(folders("Delete the Phoenix Ledger project folder"))
         // Typed on a phone: curly apostrophe.
         assertTrue(folders("Find my Phoenix Ledger project folders, don\u2019t show the files"))
         assertTrue(folders("Phoenix Ledger: just the folders please"))
