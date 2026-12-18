@@ -805,6 +805,54 @@ class RecoveryActivityUiTest {
     }
 
     @Test
+    @Config(sdk = [35], qualifiers = "w310dp-h760dp-xhdpi")
+    fun uploadBannerIsOneSlimLineOnOtherPages() {
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
+        try {
+            val activity = controller.get()
+            var opened = 0
+            var paused = 0
+            val banner = DriveFlowUi.LiveBannerHolder(activity).apply { attachActions({ opened++ }, { paused++ }) }
+            val state = DriveTransferService.ProgressState(
+                running = true,
+                accountEmail = "tester@example.com",
+                destinationLabel = "Videos (device) · keep subfolders",
+                currentIndex = 1,
+                totalItems = 1,
+                currentFileName = "clip.mp4",
+                stage = "Uploading clip.mp4",
+                itemSent = 424L * 1024 * 1024,
+                itemTotal = 1340L * 1024 * 1024,
+                batchSent = 424L * 1024 * 1024,
+                batchTotal = 1340L * 1024 * 1024,
+                bytesPerSecond = 3_310_000L,
+                etaSeconds = 277L
+            )
+            banner.bind(state, visibleOnCurrentPage = true)
+            measureAndLayout(banner.root, 580, 400)
+            banner.root.measure(
+                View.MeasureSpec.makeMeasureSpec(580, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+            )
+            val texts = visibleTexts(banner.root)
+            assertTrue("Percent shown: $texts", texts.any { it.contains("31%") })
+            // The cover keeps time left; the speed shows where there is room (inner screen).
+            assertTrue("Time left shown: $texts", texts.any { it.contains("4m 37s left") })
+            assertFalse("Account and file details live on Transfers, not here: $texts", texts.any { it.contains("tester@example.com") || it.contains("clip.mp4") })
+            // One 36dp control line plus a 3dp bar and padding: well under the old ~170dp card.
+            assertTrue("Banner height ${banner.root.measuredHeight}px must stay under 52dp (104px)", banner.root.measuredHeight <= 104)
+            collectViews(banner.root).filterIsInstance<Button>().first { it.text == "Pause" }.performClick()
+            banner.root.performClick()
+            assertEquals(1, paused)
+            assertEquals(1, opened)
+            banner.bind(state, visibleOnCurrentPage = false)
+            assertEquals(View.GONE, banner.root.visibility)
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
     @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
     fun integratedDriveFolderBrowserNavigatesCreatesFoldersAndConfirmsSelection() {
         val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
@@ -1482,8 +1530,14 @@ class RecoveryActivityUiTest {
             assertTrue("Actual proposed actions must appear before optional paid refinement: $planTexts",
                 proposedIdx >= 0 && refinementIdx > proposedIdx)
             assertTrue("Target folder shown: $planTexts", planTexts.any { it.contains("Documents/Taxes 2026") })
-            assertTrue("Evidence shown: $planTexts", planTexts.any { it.startsWith("Why:") })
-            assertTrue("Uncertainty shown: $planTexts", planTexts.any { it.startsWith("Note:") })
+            // Rows are compact: Why and Note open with a tap on the row.
+            assertFalse("Why stays folded until asked: $planTexts", planTexts.any { it.startsWith("Why:") })
+            var whyRow: View? = collectViews(decor).first { it.contentDescription?.startsWith("Show why for") == true }
+            while (whyRow != null && !whyRow.isClickable) whyRow = whyRow.parent as? View
+            whyRow!!.performClick()
+            val openTexts = waitForText(activity, decor, 720, 1600) { texts -> texts.any { it.startsWith("Why:") } }
+            assertTrue("Evidence shown: $openTexts", openTexts.any { it.startsWith("Why:") })
+            assertTrue("Uncertainty shown: $openTexts", openTexts.any { it.startsWith("Note:") })
 
             // Edit the first action's destination folder inline and verify it updates
             collectViews(decor).filterIsInstance<Button>().first { it.text == "Edit action" }.performClick()

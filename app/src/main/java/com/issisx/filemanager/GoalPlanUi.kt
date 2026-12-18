@@ -521,15 +521,24 @@ object GoalPlanUi {
                         LinearLayout.LayoutParams(-2, UiKit.dp(activity, UiKit.CONTROL))
                     )
                 }
-                gCard.addView(gHead, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 8) })
+                gCard.addView(gHead, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 4) })
+                if (groupActions.any { it.actionType == GoalPlanStore.ActionType.DELETE }) {
+                    gCard.addView(
+                        UiKit.label(
+                            activity,
+                            "Check each file: a name or content match is not proof it is safe to delete.",
+                            11.5f,
+                            UiKit.DANGER
+                        ).apply { setPadding(0, 0, 0, UiKit.dp(activity, 4)) }
+                    )
+                }
 
                 groupActions.forEachIndexed { idx, action ->
                     if (idx > 0) {
                         gCard.addView(
                             UiKit.divider(activity),
                             LinearLayout.LayoutParams(-1, UiKit.dp(activity, 1)).apply {
-                                topMargin = UiKit.dp(activity, 6)
-                                bottomMargin = UiKit.dp(activity, 6)
+                                marginStart = UiKit.dp(activity, 38)
                             }
                         )
                     }
@@ -622,6 +631,14 @@ object GoalPlanUi {
         }
     }
 
+    /** Actions whose Why/Note/Edit details are open; kept across re-renders of the plan. */
+    private val expandedActions = HashSet<String>()
+
+    /**
+     * One compact row per proposed action: checkbox, action and file name on the first line,
+     * destination and confidence on the second. Why, Note, source folder and Edit open on tap.
+     * Delete groups carry one caution under their header; an Issue always shows.
+     */
     private fun renderActionRow(
         activity: Activity,
         parent: LinearLayout,
@@ -631,13 +648,12 @@ object GoalPlanUi {
     ) {
         val locked = action.execStatus == GoalPlanStore.ExecStatus.DONE ||
             action.execStatus == GoalPlanStore.ExecStatus.QUEUED_DRIVE
+        val isDelete = action.actionType == GoalPlanStore.ActionType.DELETE
 
         val row = UiKit.horizontal(activity).apply { gravity = Gravity.TOP }
         val check = CheckBox(activity).apply {
             isChecked = action.included
             isEnabled = !busy && !locked
-            minWidth = UiKit.dp(activity, UiKit.CONTROL)
-            minHeight = UiKit.dp(activity, UiKit.CONTROL)
             buttonTintList = ColorStateList.valueOf(UiKit.ACCENT)
             contentDescription = "Include ${action.sourcePath}"
             setOnCheckedChangeListener { _, checked ->
@@ -646,75 +662,121 @@ object GoalPlanUi {
                 }
             }
         }
-        row.addView(check, LinearLayout.LayoutParams(UiKit.dp(activity, UiKit.CONTROL), UiKit.dp(activity, UiKit.CONTROL)))
+        row.addView(check, LinearLayout.LayoutParams(UiKit.dp(activity, 36), UiKit.dp(activity, UiKit.CONTROL)))
 
-        val body = UiKit.vertical(activity)
-        val badgeRow = UiKit.FlowRow(activity, horizontalGapDp = 6, verticalGapDp = 6)
-        val (actInk, actBg) = actionColors(action.actionType)
-        badgeRow.addView(UiKit.badge(activity, action.actionType.label, actInk, actBg))
-
-        val (confInk, confBg) = when (action.confidence) {
-            GoalPlanStore.Confidence.HIGH -> UiKit.SUCCESS to UiKit.SUCCESS_BG
-            GoalPlanStore.Confidence.MEDIUM -> UiKit.ACCENT to UiKit.ACCENT_BG
-            GoalPlanStore.Confidence.LOW -> UiKit.MUTED to UiKit.RAISED
+        val body = UiKit.vertical(activity).apply {
+            setPadding(UiKit.dp(activity, 2), UiKit.dp(activity, 4), 0, UiKit.dp(activity, 4))
         }
-        badgeRow.addView(UiKit.badge(activity, action.confidence.label, confInk, confBg))
-
+        val (actInk, actBg) = actionColors(action.actionType)
+        val line1 = UiKit.horizontal(activity).apply { gravity = Gravity.CENTER_VERTICAL }
+        line1.addView(
+            UiKit.badge(activity, action.actionType.label, actInk, actBg).apply {
+                textSize = 10.5f
+                setPadding(UiKit.dp(activity, 6), UiKit.dp(activity, 1), UiKit.dp(activity, 6), UiKit.dp(activity, 1))
+            },
+            LinearLayout.LayoutParams(-2, -2).apply { marginEnd = UiKit.dp(activity, 6) }
+        )
+        val fileName = action.sourcePath.substringAfterLast('/')
+        line1.addView(
+            UiKit.label(activity, fileName, 13.5f, UiKit.INK, bold = true).apply {
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.MIDDLE
+                setLineSpacing(0f, 1f)
+            },
+            LinearLayout.LayoutParams(0, -2, 1f)
+        )
         if (action.execStatus != GoalPlanStore.ExecStatus.PENDING) {
             val (exInk, exBg) = execColors(action.execStatus)
-            badgeRow.addView(UiKit.badge(activity, action.execStatus.label, exInk, exBg))
-        }
-        body.addView(badgeRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 6) })
-
-        val fileName = action.sourcePath.substringAfterLast('/')
-        val folderPath = action.sourcePath.substringBeforeLast('/', "Internal storage")
-        body.addView(UiKit.label(activity, fileName, 14f, UiKit.INK, bold = true))
-        body.addView(
-            UiKit.label(
-                activity,
-                "$folderPath · ${UiKit.formatBytes(activity, action.sourceBytes)}",
-                12f,
-                UiKit.MUTED
+            line1.addView(
+                UiKit.badge(activity, action.execStatus.label, exInk, exBg).apply { textSize = 10.5f },
+                LinearLayout.LayoutParams(-2, -2).apply { marginStart = UiKit.dp(activity, 6) }
             )
-        )
-        body.addView(
+        }
+        body.addView(line1)
+
+        val line2 = UiKit.horizontal(activity).apply { gravity = Gravity.CENTER_VERTICAL }
+        val applied = action.execResultPath.isNotBlank() && action.execStatus == GoalPlanStore.ExecStatus.DONE
+        line2.addView(
             UiKit.label(
                 activity,
-                "→ ${action.targetSummary()}",
-                12.5f,
-                if (action.actionType == GoalPlanStore.ActionType.DELETE) UiKit.DANGER else UiKit.ACCENT,
-                bold = true
-            ).apply { setPadding(0, UiKit.dp(activity, 2), 0, UiKit.dp(activity, 4)) }
+                if (applied) "Applied → /${action.execResultPath}" else "→ ${action.targetSummary()}",
+                12f,
+                when {
+                    applied -> UiKit.SUCCESS
+                    isDelete -> UiKit.DANGER
+                    else -> UiKit.ACCENT
+                }
+            ).apply {
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.START
+                setLineSpacing(0f, 1f)
+            },
+            LinearLayout.LayoutParams(0, -2, 1f)
         )
-        body.addView(UiKit.label(activity, "Why: ${action.evidence}", 12f, UiKit.INK))
-        body.addView(
-            UiKit.label(activity, "Note: ${action.uncertainty}", 11.5f, UiKit.MUTED).apply {
-                setPadding(0, UiKit.dp(activity, 2), 0, 0)
+        val confInk = when (action.confidence) {
+            GoalPlanStore.Confidence.HIGH -> UiKit.SUCCESS
+            GoalPlanStore.Confidence.MEDIUM -> UiKit.ACCENT
+            GoalPlanStore.Confidence.LOW -> UiKit.MUTED
+        }
+        line2.addView(
+            UiKit.label(activity, action.confidence.label.substringBefore(' '), 11f, confInk).apply {
+                contentDescription = action.confidence.label
+                setPadding(UiKit.dp(activity, 8), 0, 0, 0)
             }
         )
-
-        if (action.execResultPath.isNotBlank() && action.execStatus == GoalPlanStore.ExecStatus.DONE) {
-            body.addView(
-                UiKit.label(activity, "Applied → /${action.execResultPath}", 12f, UiKit.SUCCESS, bold = true).apply {
-                    setPadding(0, UiKit.dp(activity, 3), 0, 0)
-                }
-            )
+        val open = action.id in expandedActions
+        val toggle = UiKit.label(activity, if (open) "Why ▴" else "Why ▾", 11.5f, UiKit.MUTED, bold = true).apply {
+            setPadding(UiKit.dp(activity, 10), 0, UiKit.dp(activity, 4), 0)
+            contentDescription = if (open) "Hide details for $fileName" else "Show why for $fileName"
         }
+        line2.addView(toggle)
+        body.addView(line2, LinearLayout.LayoutParams(-1, -2).apply { topMargin = UiKit.dp(activity, 1) })
+
+        // An Issue is always shown. The delete caution sits once under the group header.
         if (action.execError.isNotBlank()) {
             body.addView(
                 UiKit.label(activity, "Issue: ${action.execError}", 12f, UiKit.DANGER).apply {
-                    setPadding(0, UiKit.dp(activity, 3), 0, 0)
+                    setPadding(0, UiKit.dp(activity, 2), 0, 0)
                 }
             )
         }
 
+        val details = UiKit.vertical(activity).apply {
+            visibility = if (open) View.VISIBLE else View.GONE
+            setPadding(0, UiKit.dp(activity, 4), 0, 0)
+        }
+        val folderPath = action.sourcePath.substringBeforeLast('/', "Internal storage")
+        details.addView(
+            UiKit.label(activity, "From $folderPath · ${UiKit.formatBytes(activity, action.sourceBytes)}", 11.5f, UiKit.MUTED)
+        )
+        details.addView(
+            UiKit.label(activity, "Why: ${action.evidence}", 12f, UiKit.INK).apply {
+                setPadding(0, UiKit.dp(activity, 2), 0, 0)
+            }
+        )
+        details.addView(
+            UiKit.label(activity, "Note: ${action.uncertainty}", 11.5f, if (isDelete) UiKit.DANGER else UiKit.MUTED).apply {
+                setPadding(0, UiKit.dp(activity, 2), 0, 0)
+            }
+        )
         if (!locked) {
-            body.addView(
+            details.addView(
                 UiKit.button(activity, "Edit action", primary = false, enabled = !busy) {
                     showEditActionDialog(activity, action, onUpdateAction)
                 },
-                LinearLayout.LayoutParams(-2, UiKit.dp(activity, UiKit.CONTROL)).apply { topMargin = UiKit.dp(activity, 8) }
+                LinearLayout.LayoutParams(-2, UiKit.dp(activity, UiKit.CONTROL)).apply { topMargin = UiKit.dp(activity, 2) }
             )
+        }
+        body.addView(details)
+
+        // Tapping the row (not the checkbox) opens or closes the details in place.
+        body.background = UiKit.rippleRound(activity, android.graphics.Color.TRANSPARENT, 4)
+        body.setOnClickListener {
+            val nowOpen = details.visibility != View.VISIBLE
+            if (nowOpen) expandedActions.add(action.id) else expandedActions.remove(action.id)
+            details.visibility = if (nowOpen) View.VISIBLE else View.GONE
+            toggle.text = if (nowOpen) "Why ▴" else "Why ▾"
+            toggle.contentDescription = if (nowOpen) "Hide details for $fileName" else "Show why for $fileName"
         }
 
         row.addView(body, LinearLayout.LayoutParams(0, -2, 1f))

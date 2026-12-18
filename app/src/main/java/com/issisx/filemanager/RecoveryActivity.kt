@@ -1299,7 +1299,7 @@ class RecoveryActivity : Activity() {
         val detail = work.detail.ifBlank { work.headline.substringAfter('\n', "") }
         if (statusDetail.text.toString() != detail) statusDetail.text = detail
         statusDetail.visibility = if (detail.isBlank()) View.GONE else View.VISIBLE
-        status.maxLines = if (detail.isBlank()) 2 else 1
+        status.maxLines = 1 // one line always; the Activity sheet (tap) has the full text
         status.setTextColor(if (hasStoppable) UiKit.INK else UiKit.MUTED)
         status.setTypeface(null, if (hasStoppable) Typeface.BOLD else Typeface.NORMAL)
         val percent = work.percent
