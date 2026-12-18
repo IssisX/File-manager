@@ -296,6 +296,18 @@ class RecoveryActivity : Activity() {
     private var groupParent: ReviewGroup? = null
     private var aiGroups = emptyList<ReviewGroup>()
     private var groupDetail = ""
+    /** What the last Claude organize attempt ended with, kept on the page (the status strip is often showing indexing). */
+    private var groupsOutcome: GroupsOutcome? = null
+    private var groupsStartedAt = 0L
+    private var groupsLive: GroupsLive? = null
+    private val groupsTicker = object : Runnable {
+        override fun run() {
+            updateGroupsLive()
+            if (groupsLive != null && laneBusy(TaskLane.ANALYSIS)) resultHandler.postDelayed(this, 1_000L)
+        }
+    }
+    private data class GroupsOutcome(val failed: Boolean, val text: String, val sent: Boolean = false)
+    private class GroupsLive(val title: TextView, val detail: TextView, val bar: ProgressBar)
     private var openedGroup: ReviewGroup? = null
     private var duplicates: Recovery.DuplicateScan? = null
     private var deviceIndexReport = ""
@@ -1203,7 +1215,7 @@ class RecoveryActivity : Activity() {
         if (updateUi && clearedBeforeStart) {
             setStatus(if (lane == TaskLane.INDEX) WorkStatus.PAUSED else "Stopped")
             refreshWork()
-            if (page in taskGatedPages) render(false)
+            if (page in taskGatedPages || (page == "Groups" && lane == TaskLane.ANALYSIS)) render(false)
         }
     }
 
@@ -1331,6 +1343,7 @@ class RecoveryActivity : Activity() {
         // repeating both in the strip above it read as two separate jobs.
         val indexOnly = !driveRunning && !searching && !contentSearching && !analyzing &&
             ((activeLane == TaskLane.INDEX && activeState?.deviceSearch == true) || (activeState == null && automaticIndexJob != null))
+        updateGroupsLive()
         val indexPageShowsIt = page == "Index" && (indexOnly || offerResume)
         if (indexPageShowsIt && ::content.isInitialized) {
             content.findViewWithTag<TextView>(IndexUi.PROGRESS_TAG)?.text = work.text
@@ -3307,30 +3320,83 @@ class RecoveryActivity : Activity() {
             listEntries = g.members.map { ListEntry.Entry(Match(it)) }
             return
         }
+        groupsLive = null
+        val configured = keys.configured()
+        val busy = laneBusy(TaskLane.ANALYSIS)
+        val model = keys.selectedModel()
         content.addView(
-            UiKit.badge(this, if (keys.configured()) "Paid · key saved" else "Paid · Not set up"),
+            UiKit.badge(this, if (configured) "Paid · key saved" else "Paid · Not set up"),
             LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = dp(8) }
         )
+        if (configured) {
+            // The model is picked here, with a typical price, before anything is prepared or sent.
+            val chips = UiKit.FlowRow(this, horizontalGapDp = 4, verticalGapDp = 4)
+            Haiku.ClaudeModel.entries.forEach { m ->
+                chips.addView(
+                    UiKit.chip(this, "${m.shortName} ${groupsTypicalCost(m)}", selected = m == model) {
+                        if (!laneBusy(TaskLane.ANALYSIS)) {
+                            keys.saveModel(m)
+                            render(false)
+                        }
+                    }.apply {
+                        textSize = 12f
+                        setPadding(dp(8), 0, dp(8), 0)
+                        contentDescription = "Use ${m.shortName}"
+                        UiKit.applyEnabledState(this, !busy)
+                    },
+                    LinearLayout.LayoutParams(-2, dp(UiKit.CONTROL))
+                )
+            }
+            content.addView(chips, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) })
+            content.addView(
+                UiKit.label(
+                    this,
+                    "Uses the words you type in search, or your 80 largest files. You see an estimated cost and approve it before anything is sent.",
+                    12f,
+                    UiKit.MUTED
+                ),
+                LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) }
+            )
+        }
         val actions = UiKit.FlowRow(this)
         actions.addView(
-            UiKit.button(this, "Organize with Claude", primary = false, raised = true) { group() },
+            UiKit.button(
+                this,
+                if (busy) "Organizing\u2026" else if (configured) "Organize with ${model.shortName}" else "Organize with Claude",
+                primary = configured && !busy,
+                enabled = !busy,
+                raised = !configured
+            ) { group() },
             LinearLayout.LayoutParams(-2, dp(UiKit.CONTROL))
         )
         actions.addView(
-            UiKit.button(this, "Free Goals plan", primary = true) { reloadGoalPlans(); switch("Goals") },
+            UiKit.button(this, "Free Goals plan", primary = !configured, raised = configured) { reloadGoalPlans(); switch("Goals") },
             LinearLayout.LayoutParams(-2, dp(UiKit.CONTROL)).apply { marginStart = dp(8) }
         )
         content.addView(actions, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        if (busy) {
+            content.addView(groupsLiveCard(), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+        } else {
+            groupsOutcome?.let { o ->
+                val c = UiKit.card(this, if (o.failed) UiKit.DANGER else UiKit.LINE, if (o.failed) UiKit.DANGER_BG else UiKit.SURFACE)
+                c.addView(UiKit.label(this, when { !o.failed -> "Stopped"; o.sent -> "Claude didn't finish"; else -> "Nothing sent to Claude" }, 14f, if (o.failed) UiKit.DANGER else UiKit.INK, bold = true))
+                c.addView(UiKit.label(this, o.text, 12.5f, UiKit.INK).apply { setPadding(0, dp(4), 0, 0) })
+                content.addView(c, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+            }
+        }
         if (aiGroups.isEmpty()) {
-            content.addView(
-                UiKit.emptyCard(
-                    this,
-                    R.drawable.ic_ai_outline,
-                    "Organize scattered files",
-                    "Tap Organize with Claude to have Claude sort your largest files into groups to review. " +
-                        "It's paid, and you approve the cost first. Free Goals plan works on this phone at no cost."
+            if (!busy && groupsOutcome == null) {
+                content.addView(
+                    UiKit.emptyCard(
+                        this,
+                        R.drawable.ic_ai_outline,
+                        "Organize scattered files",
+                        if (configured) "Claude sorts the files into groups you can review, select or upload. Nothing is moved or deleted."
+                        else "Claude can sort your largest files into groups to review. It's paid: add an Anthropic key in Settings, " +
+                            "and you approve each cost first. Free Goals plan works on this phone at no cost."
+                    )
                 )
-            )
+            }
             return
         }
         section("Suggested groups", groupDetail)
@@ -3933,49 +3999,170 @@ class RecoveryActivity : Activity() {
         }
     }
 
+    /** Typical price of one organize run (80 files with short excerpts), shown on the model chips. */
+    private fun groupsTypicalCost(model: Haiku.ClaudeModel): String =
+        Haiku.estimateCost(model, 80 * 420 + 2_600, 80 * 30 + 250).formattedUsd()
+
+    private fun groupsLiveCard(): LinearLayout {
+        val c = UiKit.card(this, UiKit.ACCENT, UiKit.SURFACE)
+        val head = UiKit.horizontal(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        val text = UiKit.vertical(this)
+        val title = UiKit.label(this, "", 14f, UiKit.INK, bold = true)
+        val detail = UiKit.label(this, "", 12.5f, UiKit.MUTED)
+        text.addView(title)
+        text.addView(detail)
+        head.addView(text, LinearLayout.LayoutParams(0, -2, 1f))
+        head.addView(
+            UiKit.button(this, "Stop", primary = false, raised = true) { cancelLane(TaskLane.ANALYSIS) },
+            LinearLayout.LayoutParams(-2, dp(UiKit.CONTROL)).apply { marginStart = dp(8) }
+        )
+        c.addView(head)
+        val bar = UiKit.progressBar(this, indeterminate = true)
+        c.addView(bar, LinearLayout.LayoutParams(-1, dp(6)).apply { topMargin = dp(8) })
+        groupsLive = GroupsLive(title, detail, bar)
+        updateGroupsLive()
+        resultHandler.removeCallbacks(groupsTicker)
+        resultHandler.postDelayed(groupsTicker, 1_000L)
+        return c
+    }
+
+    /** Live step, count and elapsed time for the Claude card; called on each progress message and once a second. */
+    private fun updateGroupsLive() {
+        val live = groupsLive ?: return
+        if (page != "Groups" || openedGroup != null || !laneBusy(TaskLane.ANALYSIS)) return
+        val message = laneState(TaskLane.ANALYSIS).message.ifBlank { "Working\u2026" }.removeSuffix("\u2026")
+        if (live.title.text.toString() != message) live.title.text = message
+        val seconds = if (groupsStartedAt > 0L) ((android.os.SystemClock.elapsedRealtime() - groupsStartedAt) / 1000L).coerceAtLeast(0L) else 0L
+        val elapsed = if (seconds >= 60) "${seconds / 60} min ${seconds % 60} s" else "$seconds s"
+        val detail = "$elapsed \u00b7 Stop anytime before you approve; nothing is sent until then"
+        val sending = message.startsWith("Waiting for Claude")
+        val shown = if (sending) "$elapsed \u00b7 usually under a minute" else detail
+        if (live.detail.text.toString() != shown) live.detail.text = shown
+        val count = Regex("""(\d+) of (\d+)""").find(message)
+        if (count != null) {
+            val done = count.groupValues[1].toInt()
+            val total = count.groupValues[2].toInt().coerceAtLeast(1)
+            live.bar.isIndeterminate = false
+            live.bar.progress = (done * 100 / total).coerceIn(0, 100)
+        } else if (!live.bar.isIndeterminate) {
+            live.bar.isIndeterminate = true
+        }
+    }
+
+    private fun groupsFailed(e: Throwable, sent: Boolean) {
+        val reason = when (e) {
+            is OutOfMemoryError -> "The phone ran low on memory. Try fewer files."
+            is java.net.UnknownHostException, is java.net.ConnectException -> "No internet connection."
+            is java.net.SocketTimeoutException -> "Claude took too long to answer."
+            else -> e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
+        }
+        groupsOutcome = GroupsOutcome(
+            failed = true,
+            text = reason + if (sent) "" else " Nothing was sent to Anthropic.",
+            sent = sent
+        )
+    }
+
     private fun group(folderScope: Boolean = false) {
-        if (laneBusy(TaskLane.ANALYSIS)) return
+        if (laneBusy(TaskLane.ANALYSIS)) {
+            setStatus("Claude is already working. Stop it first to start over.")
+            return
+        }
         if (!allowed()) return
         if (!keys.configured()) {
             explainClaudeSetup()
             return
         }
-        val term = if (page == "Search") searchTerm else if (page == "Groups") query.text.toString().trim() else ""
+        val fromGroups = page == "Groups"
+        val term = if (page == "Search") searchTerm else if (fromGroups) query.text.toString().trim() else ""
         val explicit = selected.values.toList()
         val targetFolder = folder
         val searchResults = if (term == searchTerm) orderedHits().map { it.item } else emptyList()
-        if (explicit.isEmpty() && !folderScope && term.isNotEmpty() && term != searchTerm) {
-            find()
-            return
+        val model = keys.selectedModel()
+        // Words typed on the Groups page are searched here, in the task, instead of leaving for the Search page.
+        val describe = explicit.isEmpty() && !folderScope && term.isNotEmpty() && term != searchTerm
+        if (describe) (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(query.windowToken, 0)
+        groupsOutcome = null
+        groupsStartedAt = android.os.SystemClock.elapsedRealtime()
+        runLaneTask(TaskLane.ANALYSIS, if (describe) "Finding files that match\u2026" else "Finding files to send\u2026") { progress ->
+            try {
+                val scoped = if (explicit.isEmpty() && folderScope) {
+                    files.search("*", Recovery.SearchScope(targetFolder, true), Recovery.SortOrder.SIZE_DESC, 80)
+                } else null
+                val candidates = when {
+                    explicit.isNotEmpty() -> explicit
+                    scoped != null -> scoped.items
+                    describe -> describedFiles(term)
+                    term.isNotEmpty() -> searchResults
+                    else -> files.largest(80)
+                }
+                val available = when {
+                    scoped != null -> scoped.matched
+                    explicit.isEmpty() && term.isBlank() -> files.summary().count
+                    else -> candidates.size.toLong()
+                }
+                // The file list can hold Android's media-index values (whole-second times), which never
+                // match the file itself; read the real size and time instead of dropping those files.
+                val items = candidates.asSequence()
+                    .distinctBy { it.path }
+                    .filter { it.file.isFile }
+                    .map(GoalPlanner::withLiveMeta)
+                    .take(80)
+                    .toList()
+                require(items.isNotEmpty()) {
+                    if (describe) "No files match \u201c$term\u201d. Try other words, or clear the box to use your largest files."
+                    else "No files to organize yet. Select files or search first."
+                }
+                // Saved text from the search index first (fast); read only small text-like files live.
+                // Photos are never read here: on-device text recognition can take up to 45 s per photo.
+                val cached = try { analysisIndex.cachedExcerpts(storageRoot(), items) } catch (e: InterruptedException) { throw e } catch (_: Exception) { emptyMap() }
+                val modelCandidates = items.mapIndexed { i, item ->
+                    if (Thread.currentThread().isInterrupted) throw InterruptedException()
+                    progress("Reading file ${i + 1} of ${items.size}\u2026")
+                    val excerpt = cached[item.path] ?: if (quickExcerpt(item)) {
+                        try { analysisIndex.localExcerpt(item.file) } catch (e: InterruptedException) { throw e } catch (_: Exception) { "" }
+                    } else ""
+                    Haiku.Candidate(item.path, excerpt, item.bytes, item.modified)
+                }
+                val goal = if (term.isBlank() || folderScope || explicit.isNotEmpty()) "Group related files to recover storage" else term
+                val plan = Haiku.prepare(goal, modelCandidates, model)
+                ui { approve(plan, items, available.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()) }
+            } catch (e: InterruptedException) {
+                ui { groupsOutcome = GroupsOutcome(false, "You stopped it before anything was sent. Nothing was charged.") }
+                throw e
+            } catch (e: Throwable) {
+                ui { groupsFailed(e, sent = false) }
+                throw e
+            }
         }
-        runLaneTask(TaskLane.ANALYSIS, "Preparing files for Claude…") { progress ->
-            val scoped = if (explicit.isEmpty() && folderScope) {
-                files.search("*", Recovery.SearchScope(targetFolder, true), Recovery.SortOrder.SIZE_DESC, 80)
-            } else null
-            val candidates = when {
-                explicit.isNotEmpty() -> explicit
-                scoped != null -> scoped.items
-                term.isNotEmpty() -> searchResults
-                else -> files.largest(80)
+    }
+
+    /** Files for a typed description: saved text matches first, then names containing every word, largest first. */
+    private fun describedFiles(term: String): List<Recovery.Item> {
+        val base = storageRoot().canonicalFile
+        val byText = try {
+            analysisIndex.sharedSearch(base, term, 80).first.map { hit ->
+                val f = File(base, hit.path)
+                Recovery.Item(f, hit.path, f.length(), f.lastModified())
             }
-            val available = when {
-                scoped != null -> scoped.matched
-                explicit.isEmpty() && term.isBlank() -> files.summary().count
-                else -> candidates.size.toLong()
-            }
-            val items = candidates.filter(Recovery::unchanged).distinctBy { it.path }.take(80)
-            require(items.isNotEmpty()) { "Select files or search first" }
-            val modelCandidates = items.mapIndexed { i, item ->
-                if (Thread.currentThread().isInterrupted) throw InterruptedException()
-                progress("Preparing file ${i + 1} of ${items.size}…")
-                val excerpt = try { analysisIndex.localExcerpt(item.file) } catch (e: InterruptedException) { throw e } catch (_: Exception) { "" }
-                check(Recovery.unchanged(item)) { "A file changed; refresh and try again" }
-                Haiku.Candidate(item.path, excerpt, item.bytes, item.modified)
-            }
-            val goal = if (term.isBlank() || folderScope || explicit.isNotEmpty()) "Group related files to recover storage" else term
-            val plan = Haiku.prepare(goal, modelCandidates, keys.selectedModel())
-            ui { approve(plan, items, available.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()) }
+        } catch (e: InterruptedException) { throw e } catch (_: Exception) { emptyList() }
+        // Short words like "CV" or "Q1" still count; with no usable words, the typed text itself is the name match.
+        val words = GoalPlanner.subjectTokens(term).filter { it.length >= 2 }.distinct()
+            .ifEmpty { listOf(term.lowercase(Locale.ROOT)) }
+        val byName = run {
+            val longest = words.maxBy { it.length }
+            files.search(longest, Recovery.SearchScope(), Recovery.SortOrder.SIZE_DESC, 2_000).items
+                .filter { item -> val p = item.path.lowercase(Locale.ROOT); words.all { p.contains(it) } }
+                .ifEmpty { files.search(longest, Recovery.SearchScope(), Recovery.SortOrder.SIZE_DESC, 80).items }
         }
+        return (byText + byName).distinctBy { it.path }.take(80)
+    }
+
+    /** Cheap to read now: plain text, Word and PDF files under 20 MB. */
+    private fun quickExcerpt(item: Recovery.Item): Boolean {
+        if (item.bytes > 20L * 1024 * 1024) return false
+        val ext = item.file.extension.lowercase(Locale.ROOT)
+        return ext in Index.TEXT_EXTENSIONS || ext == "docx" || ext == "pdf"
     }
 
     private fun approve(plan: Haiku.Plan, items: List<Recovery.Item>, available: Int, onGroups: ((List<ReviewGroup>) -> Unit)? = null) {
@@ -3985,33 +4172,74 @@ class RecoveryActivity : Activity() {
             "File paths, sizes, and short text excerpts will be sent to Anthropic to suggest groups. No files will be moved or deleted."
         UiKit.showPlainDialog(
             context = this,
-            title = "Organize with Claude",
+            title = "Organize with ${plan.model.shortName}",
             summary = summary,
             details = plan.payload,
             positiveLabel = "Run Claude",
             onPositive = {
-                runLaneTask(TaskLane.ANALYSIS, "Organizing with Claude…", ai = true) { _ ->
-                    check(granted() && items.all(Recovery::unchanged)) { "Files changed; refresh and try again" }
-                    val key = keys.read() ?: error("Add your Anthropic API key in Settings")
-                    val response = Haiku.execute(plan, key, haikuTransportForTest ?: Haiku.HttpsTransport)
-                    check(granted())
-                    val groups = response.groups
-                        .map { g -> ReviewGroup(g.title, g.reason, g.refs.map { items[it - 1] }, ai = true) }
-                        .sortedByDescending { g -> g.members.sumOf { it.bytes } }
-                    ui {
-                        setStatus("Organized into ${groups.size} suggested groups · ${response.usage}", ai = true)
-                        if (onGroups != null) onGroups(groups) else {
-                            aiGroups = groups
-                            openedGroup = null
-                            groupDetail = "${items.size} files reviewed · ${response.usage}"
-                            page = "Groups"
-                            limit = 80
-                            render()
+                groupsOutcome = null
+                groupsStartedAt = android.os.SystemClock.elapsedRealtime()
+                runLaneTask(TaskLane.ANALYSIS, "Waiting for Claude \u00b7 ${plan.model.shortName}\u2026", ai = true) { _ ->
+                    var sent = false
+                    try {
+                        // The request describes these exact file versions; a file replaced or edited since then
+                        // needs a fresh request and estimate, never the old analysis.
+                        val changedBefore = items.count { !Recovery.unchanged(it) }
+                        check(granted() && changedBefore == 0) {
+                            "${UiKit.plural(changedBefore, "file")} changed after the request was prepared. Tap Organize again for a fresh request and estimate."
                         }
+                        val key = keys.read() ?: error("Add your Anthropic API key in Settings")
+                        sent = true
+                        val response = Haiku.execute(plan, key, haikuTransportForTest ?: Haiku.HttpsTransport)
+                        check(granted())
+                        // A file that changed while Claude answered is left out: the answer was about the old version.
+                        val stillSame = items.map(Recovery::unchanged)
+                        val changedDuring = stillSame.count { !it }
+                        val groups = response.groups
+                            .map { g -> ReviewGroup(g.title, g.reason, g.refs.filter { stillSame[it - 1] }.map { items[it - 1] }, ai = true) }
+                            .filter { it.members.isNotEmpty() }
+                            .sortedByDescending { g -> g.members.sumOf { it.bytes } }
+                        val leftOut = if (changedDuring > 0) " · ${UiKit.plural(changedDuring, "changed file")} left out" else ""
+                        ui {
+                            setStatus("Organized into ${groups.size} suggested groups · ${response.usage}", ai = true)
+                            if (onGroups != null) onGroups(groups) else {
+                                aiGroups = groups
+                                openedGroup = null
+                                groupDetail = "${items.size} files reviewed · ${response.usage}$leftOut"
+                                // A charged run that kept nothing still says what happened, instead of the first-use card.
+                                if (groups.isEmpty()) groupsOutcome = GroupsOutcome(
+                                    failed = true,
+                                    text = if (changedDuring > 0) "Claude answered (${response.usage}), but every file it grouped changed while it worked, so nothing was kept. Tap Organize again."
+                                    else "Claude answered (${response.usage}) but suggested no groups. Try other words or Sonnet.",
+                                    sent = true
+                                )
+                                page = "Groups"
+                                limit = 80
+                                render()
+                            }
+                        }
+                    } catch (e: InterruptedException) {
+                        ui {
+                            groupsOutcome = GroupsOutcome(
+                                false,
+                                if (sent) "You stopped it while Claude was answering. Anthropic may still charge for that request."
+                                else "You stopped it before anything was sent. Nothing was charged."
+                            )
+                        }
+                        throw e
+                    } catch (e: Throwable) {
+                        ui { groupsFailed(e, sent) }
+                        throw e
                     }
                 }
             },
-            negativeLabel = "Cancel"
+            negativeLabel = "Cancel",
+            onNegative = {
+                if (onGroups == null && page == "Groups") {
+                    groupsOutcome = GroupsOutcome(false, "You cancelled before anything was sent. Nothing was charged.")
+                    render(false)
+                }
+            }
         )
     }
 
@@ -6363,7 +6591,7 @@ class RecoveryActivity : Activity() {
             state.onCleanup = onFinish
         }
         refreshWork()
-        if (page in taskGatedPages) render(false)
+        if (page in taskGatedPages || (page == "Groups" && lane == TaskLane.ANALYSIS)) render(false)
         synchronized(state) {
             if (state.generation != taskGen || state.cancelled) return
             state.future = laneExecutor(lane).submit {
@@ -6437,7 +6665,7 @@ class RecoveryActivity : Activity() {
                         }
                         refreshWork()
                         next?.invoke()
-                        if (page in taskGatedPages) {
+                        if (page in taskGatedPages || (page == "Groups" && lane == TaskLane.ANALYSIS)) {
                             render(false)
                         }
                         if (!cancelled && !automaticIndexPaused && automaticIndexNeeded) {
@@ -6486,6 +6714,7 @@ class RecoveryActivity : Activity() {
         DriveTransferService.removeListener(driveTransferListener)
         phoneStatusHandler.removeCallbacks(phoneStatusTick)
         resultHandler.removeCallbacks(clearResult)
+        resultHandler.removeCallbacks(groupsTicker)
         phoneStatusExecutor.shutdown() // lets a status save already queued by onStop finish
         stopAll()
         browseWorker.shutdownNow()

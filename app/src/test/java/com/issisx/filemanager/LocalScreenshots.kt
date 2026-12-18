@@ -476,6 +476,65 @@ class LocalScreenshots {
             s.shot("groups-claude-optional")
             s.tap("Not now")
 
+            // With a key: model choice on the page, approval, the live card while Claude answers, and the result.
+            run {
+                val entered = CountDownLatch(1)
+                val release = CountDownLatch(1)
+                try {
+                    ApiKeyStore.keyOverrideForTest = "sk-ant-render"
+                    s.activity.haikuTransportForTest = object : Haiku.Transport {
+                        override fun post(url: String, apiKey: String, payload: String): Pair<Int, String> {
+                            entered.countDown()
+                            var interrupted = false
+                            while (true) {
+                                try { release.await(30, TimeUnit.SECONDS); break } catch (_: InterruptedException) { interrupted = true }
+                            }
+                            if (interrupted) Thread.currentThread().interrupt()
+                            val request = org.json.JSONObject(
+                                org.json.JSONObject(payload).getJSONArray("messages").getJSONObject(0).getString("content")
+                            )
+                            val n = request.getJSONArray("files").length()
+                            val half = (n + 1) / 2
+                            val groups = org.json.JSONArray()
+                                .put(org.json.JSONObject().put("title", "Large media to offload").put("reason", "Videos and archives, mostly older than a year.")
+                                    .put("refs", org.json.JSONArray((1..half).toList())))
+                            if (n > half) groups.put(org.json.JSONObject().put("title", "Documents and notes").put("reason", "Text files that mention the same projects.")
+                                .put("refs", org.json.JSONArray((half + 1..n).toList())))
+                            val inner = org.json.JSONObject().put("groups", groups).toString()
+                            return 200 to org.json.JSONObject().put("stop_reason", "end_turn")
+                                .put("content", org.json.JSONArray().put(org.json.JSONObject().put("type", "text").put("text", inner)))
+                                .put("usage", org.json.JSONObject().put("input_tokens", 9000).put("output_tokens", 900)).toString()
+                        }
+                    }
+                    s.tap("Storage")
+                    s.tap("Claude groups")
+                    s.tap("Use Haiku")
+                    s.waitText("Organize with Haiku")
+                    s.shot("groups-keyed")
+                    if (s.views(s.decor).none { it is EditText }) s.tap("Search files")
+                    s.views(s.decor).filterIsInstance<EditText>().first().setText("qqzzxx nomatch")
+                    s.tap("Organize with Haiku")
+                    s.waitText("Nothing sent to Claude")
+                    s.views(s.decor).filterIsInstance<EditText>().first().setText("")
+                    s.shot("groups-failed")
+                    s.tap("Organize with Haiku")
+                    s.waitText("Run Claude", 60)
+                    s.shot("groups-approve")
+                    s.tap("Run Claude")
+                    s.waitFor("live card", 30) { s.texts().any { it.startsWith("Waiting for Claude") } }
+                    s.shot("groups-live")
+                    release.countDown()
+                    s.waitText("Large media to offload", 30)
+                    s.shot("groups-result")
+                } catch (e: Throwable) {
+                    println("GROUPS FLOW SKIPPED: ${e.message}"); s.shot("groups-flow-failed")
+                } finally {
+                    release.countDown()
+                    ApiKeyStore.keyOverrideForTest = null
+                    s.activity.haikuTransportForTest = null
+                }
+            }
+
             s.tap("Storage")
             s.tap("Search inside files")
             s.waitFor("index page") { s.texts().contains("Check for new files") || s.texts().contains("Pause indexing") }
