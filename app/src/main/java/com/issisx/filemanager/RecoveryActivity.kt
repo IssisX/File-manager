@@ -3351,7 +3351,7 @@ class RecoveryActivity : Activity() {
             content.addView(
                 UiKit.label(
                     this,
-                    "Uses the words you type in search, or your 80 largest files. You approve the exact cost before anything is sent.",
+                    "Uses the words you type in search, or your 80 largest files. You see an estimated cost and approve it before anything is sent.",
                     12f,
                     UiKit.MUTED
                 ),
@@ -4180,22 +4180,30 @@ class RecoveryActivity : Activity() {
                 runLaneTask(TaskLane.ANALYSIS, "Waiting for Claude \u00b7 ${plan.model.shortName}\u2026", ai = true) { _ ->
                     var sent = false
                     try {
-                        check(granted() && items.all { it.file.isFile }) { "Some files were moved or deleted. Try again." }
+                        // The request describes these exact file versions; a file replaced or edited since then
+                        // needs a fresh request and estimate, never the old analysis.
+                        val changedBefore = items.count { !Recovery.unchanged(it) }
+                        check(granted() && changedBefore == 0) {
+                            "${UiKit.plural(changedBefore, "file")} changed after the request was prepared. Tap Organize again for a fresh request and estimate."
+                        }
                         val key = keys.read() ?: error("Add your Anthropic API key in Settings")
                         sent = true
                         val response = Haiku.execute(plan, key, haikuTransportForTest ?: Haiku.HttpsTransport)
                         check(granted())
-                        // Sizes and times are read again so later actions on these groups see the files as they are now.
-                        val current = items.map(GoalPlanner::withLiveMeta)
+                        // A file that changed while Claude answered is left out: the answer was about the old version.
+                        val stillSame = items.map(Recovery::unchanged)
+                        val changedDuring = stillSame.count { !it }
                         val groups = response.groups
-                            .map { g -> ReviewGroup(g.title, g.reason, g.refs.map { current[it - 1] }, ai = true) }
+                            .map { g -> ReviewGroup(g.title, g.reason, g.refs.filter { stillSame[it - 1] }.map { items[it - 1] }, ai = true) }
+                            .filter { it.members.isNotEmpty() }
                             .sortedByDescending { g -> g.members.sumOf { it.bytes } }
+                        val leftOut = if (changedDuring > 0) " · ${UiKit.plural(changedDuring, "changed file")} left out" else ""
                         ui {
                             setStatus("Organized into ${groups.size} suggested groups · ${response.usage}", ai = true)
                             if (onGroups != null) onGroups(groups) else {
                                 aiGroups = groups
                                 openedGroup = null
-                                groupDetail = "${items.size} files reviewed · ${response.usage}"
+                                groupDetail = "${items.size} files reviewed · ${response.usage}$leftOut"
                                 page = "Groups"
                                 limit = 80
                                 render()

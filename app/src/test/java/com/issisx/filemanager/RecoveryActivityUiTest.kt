@@ -837,6 +837,67 @@ class RecoveryActivityUiTest {
 
     @Test
     @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun claudeGroupsNeverAttachOldAnalysisToAReplacedFile() {
+        ApiKeyStore.keyOverrideForTest = "sk-ant-test"
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
+        try {
+            val activity = controller.get()
+            val decor = activity.window.decorView
+            waitForText(activity, decor, 720, 1600) { it.contains("Claude groups") }
+            clickRow(decor, "Claude groups")
+            waitForText(activity, decor, 720, 1600) { it.contains("Organize with Haiku") }
+            fun approval(): AlertDialog {
+                val deadline = System.currentTimeMillis() + 5_000L
+                var d: AlertDialog? = null
+                while (System.currentTimeMillis() < deadline) {
+                    Shadows.shadowOf(activity.mainLooper).idle()
+                    d = ShadowAlertDialog.getLatestAlertDialog()
+                    if (d != null && d.isShowing && Shadows.shadowOf(d).title.toString() == "Organize with Haiku") break
+                    Thread.sleep(25)
+                }
+                return d!!
+            }
+            val replaced = File(tempStorageRoot, "Documents/zebra_large.bin")
+
+            // 1) Replaced while the approval is open: nothing is sent; a fresh request is needed.
+            activity.haikuTransportForTest = object : Haiku.Transport {
+                override fun post(url: String, apiKey: String, payload: String): Pair<Int, String> = fail("Must not send") as Nothing
+            }
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Organize with Haiku" }.performClick()
+            val first = approval()
+            replaced.writeBytes(ByteArray(5000) { 1 })
+            first.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+            val stale = waitForText(activity, decor, 720, 1600) { it.contains("Nothing sent to Claude") }
+            assertTrue("Asks for a fresh request: $stale", stale.any { it.contains("changed after the request was prepared") })
+
+            // 2) Replaced while Claude answers: that file is left out of the groups and the page says so.
+            var total = 0
+            activity.haikuTransportForTest = object : Haiku.Transport {
+                override fun post(url: String, apiKey: String, payload: String): Pair<Int, String> {
+                    val request = org.json.JSONObject(org.json.JSONObject(payload).getJSONArray("messages").getJSONObject(0).getString("content"))
+                    total = request.getJSONArray("files").length()
+                    replaced.writeBytes(ByteArray(6000) { 2 })
+                    val inner = org.json.JSONObject().put("groups", org.json.JSONArray().put(
+                        org.json.JSONObject().put("title", "Everything").put("reason", "All files.").put("refs", org.json.JSONArray((1..total).toList()))
+                    )).toString()
+                    return 200 to org.json.JSONObject().put("stop_reason", "end_turn")
+                        .put("content", org.json.JSONArray().put(org.json.JSONObject().put("type", "text").put("text", inner)))
+                        .put("usage", org.json.JSONObject().put("input_tokens", 500).put("output_tokens", 40)).toString()
+                }
+            }
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Organize with Haiku" }.performClick()
+            approval().getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+            val done = waitForText(activity, decor, 720, 1600) { it.contains("Everything") }
+            assertTrue("Says a changed file was left out: $done", done.any { it.contains("1 changed file left out") })
+            assertTrue("Group holds only unchanged files: $done", done.any { it.startsWith("${total - 1} file") })
+        } finally {
+            ApiKeyStore.keyOverrideForTest = null
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
     fun liveCardUpdatesInPlaceWithDestinationPercentSpeedAndCounts() {
         val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
         try {
