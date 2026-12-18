@@ -2854,13 +2854,20 @@ class RecoveryActivity : Activity() {
 
     /**
      * A position set right after the list's data changed can be lost when the list re-syncs to its
-     * old top row on its next layout, so set it again once that layout has happened.
+     * old top row on its next layout, or when another redraw lands first and saves the old top row,
+     * so set it again after each layout until the list is there (a few layouts at most).
      */
     private fun scrollListAfterLayout(position: Int) {
         val active = activeFileView()
         active.addOnLayoutChangeListener(object : View.OnLayoutChangeListener {
+            var layouts = 0
             override fun onLayoutChange(v: View, l: Int, t: Int, r: Int, b: Int, ol: Int, ot: Int, orr: Int, ob: Int) {
-                v.removeOnLayoutChangeListener(this)
+                val there = active.childCount > 0 && active.firstVisiblePosition == position
+                val gone = page != "Largest" || active !== activeFileView() || position > listEntries.lastIndex
+                if (there || gone || ++layouts >= 4) {
+                    v.removeOnLayoutChangeListener(this)
+                    if (there || gone) return
+                }
                 // Outside the layout pass, so the list lays out again with the new position.
                 resultHandler.post {
                     if (page != "Largest" || active !== activeFileView() || position > listEntries.lastIndex) return@post
