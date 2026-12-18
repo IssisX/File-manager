@@ -1659,6 +1659,15 @@ class GoalDrivenManagementTest {
     }
 
     @Test
+    fun wordsAroundTheAskAreNotSearchedAsTheProjectName() {
+        // "don't", "just" and "individual" used to be search words, so the content search pulled
+        // nearly every saved text on a big phone and a rebuild took about a minute.
+        val intent = GoalPlanner.parseIntent("Find all of my old Phoenix Ledger project folders, don't show all individual files, just the folders")
+        assertEquals(setOf("phoenix", "ledger"), intent.keywords)
+        assertEquals(listOf("Phoenix Ledger"), intent.namedSubjects)
+    }
+
+    @Test
     fun aGoalAskingForFoldersIsToldApartFromFilesAcrossFolders() {
         fun folders(goal: String) = GoalPlanner.parseIntent(goal).wantsFolders
         assertTrue(folders("Find all of my old Phoenix Ledger project folders, don't show all individual files, just the folders"))

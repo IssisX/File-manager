@@ -763,7 +763,9 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
         scope: Recovery.SearchScope = Recovery.SearchScope(),
         limit: Int = 60,
         includeSemantic: Boolean = true,
-        maxSemanticMillis: Long = 2_500L
+        maxSemanticMillis: Long = 2_500L,
+        /** Every word must appear (a project's name), so SQLite skips text with only one of them. */
+        allTerms: Boolean = false
     ): Pair<List<Retrieval.Hit>, String> {
         sharedPermission()
         val current = snapshot.items.associateBy { it.path }
@@ -777,7 +779,8 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
             semanticOnly = false,
             limit = limit,
             scope = scope,
-            maxSemanticMillis = maxSemanticMillis
+            maxSemanticMillis = maxSemanticMillis,
+            allTerms = allTerms
         ) { id, size, modified ->
             scope.includes(id) && checked.getOrPut(id) {
                 val item = current[id]
@@ -821,6 +824,7 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
         limit: Int,
         scope: Recovery.SearchScope = Recovery.SearchScope(),
         maxSemanticMillis: Long = Long.MAX_VALUE,
+        allTerms: Boolean = false,
         valid: (String, Long, Long) -> Boolean
     ): List<Retrieval.Hit> {
         checkActive()
@@ -848,8 +852,8 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
                 if (canUseSqlPrefilter) {
                     append(" AND (")
                     q.forEachIndexed { idx, token ->
-                        if (idx > 0) append(" OR ")
-                        append("c.body LIKE ? ESCAPE '\\' OR f.path LIKE ? ESCAPE '\\'")
+                        if (idx > 0) append(if (allTerms) " AND " else " OR ")
+                        append("(c.body LIKE ? ESCAPE '\\' OR f.path LIKE ? ESCAPE '\\')")
                         val pat = "%${escapeLike(token)}%"
                         lexArgs.add(pat)
                         lexArgs.add(pat)

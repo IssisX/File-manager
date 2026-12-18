@@ -141,6 +141,13 @@ class RecoveryActivity : Activity() {
     private var largestItems = emptyList<Recovery.Item>()
     private var homeFolders = emptyList<FileCatalog.FolderTotal>()
     private var browseFolders = emptyMap<String, FileCatalog.FolderTotal>()
+    /** Last sizes read for recently opened folders, shown until fresh ones arrive (no "Size unknown" flash). */
+    private val folderTotalsSeen = object : LinkedHashMap<String, Map<String, FileCatalog.FolderTotal>>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Map<String, FileCatalog.FolderTotal>>?) = size > 24
+    }
+
+    private fun lastKnownTotals(path: String): Map<String, FileCatalog.FolderTotal> =
+        folderTotalsSeen[path] ?: if (path.isEmpty()) homeFolders.associateBy { it.path } else emptyMap()
     private var permissionPrompted = false
 
     private fun storageRoot() = Environment.getExternalStorageDirectory()
@@ -1523,7 +1530,7 @@ class RecoveryActivity : Activity() {
             ui {
                 if (generation == browseGeneration && granted()) {
                     loadingPath = null
-                    if (listingPath != path) browseFolders = emptyMap()
+                    if (listingPath != path) browseFolders = lastKnownTotals(path)
                     listingPath = path
                     listing = result.getOrNull()
                     listingError = result.exceptionOrNull()?.message
@@ -1544,6 +1551,7 @@ class RecoveryActivity : Activity() {
                 return@submit
             }
             ui {
+                folderTotalsSeen[path] = totals
                 if (generation == browseGeneration && granted() && listingPath == path && totals != browseFolders) {
                     browseFolders = totals
                     if (page == "Files" && folder == path) render(false)

@@ -225,7 +225,9 @@ object GoalPlanner {
 
         val removeRequested = Regex("""\b(?:delete|remove|discard|trash|get rid of)\b""").containsMatchIn(operationText)
         // Operations, file kinds and age qualifiers must not masquerade as a subject.
-        val generic = setOf("gather", "collect", "consolidate", "review", "search", "locate", "delete", "remove", "discard", "trash", "get", "rid", "them", "project", "projects", "older", "archive", "archival", "offload", "upload", "backup", "backups", "cloud", "google", "drive", "duplicate", "duplicates", "copy", "copies", "exact", "redundant", "dedup", "deduplicate", "extras", "extra", "documents", "document", "docs", "doc", "pdf", "pdfs", "photo", "photos", "image", "images", "picture", "pictures", "video", "videos", "movie", "movies", "audio", "music", "apk", "apks", "installer", "installers", "downloads", "download", "zip", "zips", "archives", "material", "media", "gb", "mb", "tb", "safely", "also", "then", "other", "only", "no")
+        val generic = setOf("gather", "collect", "consolidate", "review", "search", "locate", "delete", "remove", "discard", "trash", "get", "rid", "them", "project", "projects", "older", "archive", "archival", "offload", "upload", "backup", "backups", "cloud", "google", "drive", "duplicate", "duplicates", "copy", "copies", "exact", "redundant", "dedup", "deduplicate", "extras", "extra", "documents", "document", "docs", "doc", "pdf", "pdfs", "photo", "photos", "image", "images", "picture", "pictures", "video", "videos", "movie", "movies", "audio", "music", "apk", "apks", "installer", "installers", "downloads", "download", "zip", "zips", "archives", "material", "media", "gb", "mb", "tb", "safely", "also", "then", "other", "only", "no",
+            // Words around the ask ("don't show all individual files, just the folders") are not the subject.
+            "don", "dont", "doesn", "didn", "just", "individual", "individually", "single", "separate")
         val keywords = if (quotedSubjects.isNotEmpty()) quotedSubjects.flatMap { subjectTokens(it) }.toSet()
             else subjectTokens(subjectText).filter { it.length >= 2 && it !in STOP_WORDS && it !in generic && it != "or" && !it.all(Char::isDigit) }.toSet()
         // Unquoted project names have the same scope as quoted ones. Do not infer a global
@@ -529,15 +531,30 @@ object GoalPlanner {
         val scopedItems = if (scopeFolder.isEmpty()) snapshot.items else snapshot.items.filter { scope.includes(it.path) }
         val totalCatalogFiles = scopedItems.size
 
-        progress("Checking saved file intelligence…")
+        // Each step names how many files it covers, so a long one doesn't look stuck.
+        progress("Checking saved notes on ${WorkStatus.count(totalCatalogFiles.toLong())} files…")
         checkActive()
         val cachedIntel = store.getIntelForItems(scopedItems)
-        progress("Searching indexed file contents…")
+        val indexedInScope = if (index != null) {
+            try {
+                index.sharedIndexedCount(storageRoot, scope)
+            } catch (ie: InterruptedException) {
+                throw ie
+            } catch (_: Exception) {
+                0
+            }
+        } else {
+            0
+        }
+        progress(if (indexedInScope > 0) "Searching the text of ${WorkStatus.count(indexedInScope.toLong())} searchable files…" else "Searching saved file text…")
         checkActive()
         val contentHits = LinkedHashMap<String, Retrieval.Hit>()
         if (index != null && intent.keywords.isNotEmpty()) {
             try {
-                val query = intent.keywords.joinToString(" ")
+                // One project name: only text holding all its words can match, so SQLite drops the rest
+                // instead of handing back every chunk with any one of them (a minute on a big phone).
+                val oneName = intent.namedSubjects.singleOrNull()
+                val query = oneName ?: intent.keywords.joinToString(" ")
                 // Exact named-project scopes only admit literal evidence matches, so skip vector scans there.
                 val (hits, _) = index.sharedContentSearch(
                     snapshot = snapshot,
@@ -545,7 +562,8 @@ object GoalPlanner {
                     scope = scope,
                     limit = 80,
                     includeSemantic = intent.namedSubjects.isEmpty(),
-                    maxSemanticMillis = 2_500L
+                    maxSemanticMillis = 2_500L,
+                    allTerms = oneName != null
                 )
                 for (h in hits) {
                     if (scope.includes(h.path) && !contentHits.containsKey(h.path)) {
@@ -559,18 +577,6 @@ object GoalPlanner {
             } catch (_: Throwable) {
                 // Content search falls back gracefully if index is empty or permission is absent in unit tests.
             }
-        }
-
-        val indexedInScope = if (index != null) {
-            try {
-                index.sharedIndexedCount(storageRoot, scope)
-            } catch (ie: InterruptedException) {
-                throw ie
-            } catch (_: Exception) {
-                0
-            }
-        } else {
-            0
         }
 
         // Prioritize path/content matches first so large scopes (>800 files) never miss relevant cached excerpts.
@@ -635,7 +641,7 @@ object GoalPlanner {
             }
         }
 
-        progress("Matching files to your goal…")
+        progress("Matching ${WorkStatus.count(totalCatalogFiles.toLong())} files to your goal…")
         fun subjectMatches(item: Recovery.Item): Boolean {
             val excerpt = localExcerpts[item.path].orEmpty()
             val hitText = contentHits[item.path]?.text.orEmpty()
