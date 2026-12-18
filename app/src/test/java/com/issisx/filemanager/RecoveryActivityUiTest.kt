@@ -1574,7 +1574,7 @@ class RecoveryActivityUiTest {
         val texts = visibleTexts(container)
         // "Files checked" is every file in scope, not the 3 matches ("3 of 219,420" read as 3 checked).
         assertTrue("Files checked shows the scope total: $texts", texts.contains("219,420"))
-        assertTrue("Matches are said as matches: $texts", texts.any { it.startsWith("3 matched") })
+        assertTrue("Listed rows are said as in the plan: $texts", texts.any { it.startsWith("3 in plan") })
         val rebuild = collectViews(container).filterIsInstance<Button>().first { it.text == "Rebuild as folders (\$0)" }
         rebuild.performClick()
         assertEquals(planId to goal, rebuilt)

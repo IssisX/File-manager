@@ -5069,6 +5069,7 @@ class RecoveryActivity : Activity() {
     private fun onDriveServiceState(next: DriveTransferService.ProgressState) {
         if (isDestroyed || isFinishing) return
         val prevRunning = driveTransferState.running
+        val prevIndex = driveTransferState.currentIndex
         driveTransferState = next
         next.lastAccount?.let { driveAccount = it }
         refreshLiveDriveBanner()
@@ -5080,6 +5081,9 @@ class RecoveryActivity : Activity() {
                 if (cardHolder != null && prevRunning) {
                     // In-place update: zero layout rebuilds, zero scroll jump, zero flicker!
                     cardHolder.bind(next)
+                    // A new file starting changes which row reads "Uploading" and the last one is now
+                    // backed up, so re-read the rows from the journal then (once per file, not per tick).
+                    if (next.currentIndex != prevIndex) loadLocalReceipts(reconcile = false)
                 } else {
                     // Transition from idle -> running while on Transfers page: render once to attach LiveCardHolder.
                     render(false)

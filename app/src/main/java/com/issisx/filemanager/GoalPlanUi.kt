@@ -461,7 +461,7 @@ object GoalPlanUi {
         covBox.addView(
             UiKit.label(
                 activity,
-                // A local plan checks every file in scope by name; its analyzedFiles is the match count,
+                // A local plan checks every file in scope by name; its analyzedFiles is the rows it lists,
                 // which read as "40 of 219,420 checked". Claude plans count the files Claude read.
                 if (plan.usedAi) "${WorkStatus.count(plan.analyzedFiles.toLong())} of ${WorkStatus.count(plan.totalCatalogFiles.toLong())}"
                 else WorkStatus.count(plan.totalCatalogFiles.toLong()),
@@ -474,7 +474,8 @@ object GoalPlanUi {
             UiKit.label(
                 activity,
                 if (plan.usedAi) "${UiKit.plural(plan.distinctDirectories, "folder")} · ${WorkStatus.count(plan.reusedIntelFiles.toLong())} read inside"
-                else "${WorkStatus.count(plan.analyzedFiles.toLong())} matched · ${UiKit.plural(plan.distinctDirectories, "folder")}",
+                // analyzedFiles is the rows the plan lists (capped per topic), not every match.
+                else "${WorkStatus.count(plan.analyzedFiles.toLong())} in plan · ${UiKit.plural(plan.distinctDirectories, "folder")}",
                 11f,
                 UiKit.MUTED
             )
