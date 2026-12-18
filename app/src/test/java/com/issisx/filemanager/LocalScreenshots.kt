@@ -244,6 +244,8 @@ class LocalScreenshots {
             s.tap("Storage")
             s.tap("Goal planner")
             s.waitText("Build local plan (\$0)")
+            // Sonnet, as on the phone: its chip quotes one batch, the same number the batch picker shows for one.
+            s.tap(s.texts().first { it.startsWith("Sonnet ~") })
             s.shot("goals")
             s.tap("Organize docs")
             s.tap("Build local plan (\$0)")
