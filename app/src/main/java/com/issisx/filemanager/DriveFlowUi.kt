@@ -988,12 +988,12 @@ object DriveFlowUi {
         val ready = receipts.filter { it.isReadyForRemoval }
         val removedHistory = receipts.filter { it.removed }
 
-        // Account & summary card
+        // Account & summary card: account line, one row of counts and the safety note.
         val summaryCard = UiKit.card(activity)
         val headRow = UiKit.horizontal(activity).apply { gravity = Gravity.CENTER_VERTICAL }
         headRow.addView(
-            UiKit.iconBadge(activity, R.drawable.ic_cloud_outline, UiKit.ACCENT, 36),
-            LinearLayout.LayoutParams(UiKit.dp(activity, 36), UiKit.dp(activity, 36)).apply { marginEnd = UiKit.dp(activity, 10) }
+            UiKit.iconBadge(activity, R.drawable.ic_cloud_outline, UiKit.ACCENT, 28),
+            LinearLayout.LayoutParams(UiKit.dp(activity, 28), UiKit.dp(activity, 28)).apply { marginEnd = UiKit.dp(activity, 10) }
         )
         val headText = UiKit.vertical(activity)
         val accountTitle = driveAccount?.email
@@ -1001,31 +1001,29 @@ object DriveFlowUi {
             ?: "Google Drive"
         val accountSub = driveAccount?.quotaAvailable?.let { "${UiKit.formatBytes(activity, it)} Drive space free" }
             ?: if (receipts.isNotEmpty()) "Connect to upload or verify backups" else "Connect your account to back up files"
-        headText.addView(UiKit.label(activity, accountTitle, 15f, UiKit.INK, bold = true).apply {
+        headText.addView(UiKit.label(activity, accountTitle, 14f, UiKit.INK, bold = true).apply {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         })
-        headText.addView(UiKit.label(activity, accountSub, 12f, UiKit.MUTED))
+        headText.addView(UiKit.label(activity, accountSub, 11.5f, UiKit.MUTED).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        })
         headRow.addView(headText, LinearLayout.LayoutParams(0, -2, 1f))
         summaryCard.addView(headRow)
 
-        // Compact scannable stats row
-        val statsRow = UiKit.horizontal(activity).apply {
-            setPadding(0, UiKit.dp(activity, 12), 0, UiKit.dp(activity, 4))
+        // Counts on one line ("1 Waiting  7 Backed up …") instead of four tall tiles.
+        val statsRow = UiKit.FlowRow(activity, horizontalGapDp = 14, verticalGapDp = 2).apply {
+            setPadding(0, UiKit.dp(activity, 6), 0, 0)
         }
         fun statCell(count: String, label: String, color: Int) {
-            val cell = UiKit.vertical(activity).apply {
-                background = UiKit.round(activity, UiKit.RAISED, 10)
-                setPadding(UiKit.dp(activity, 8), UiKit.dp(activity, 6), UiKit.dp(activity, 6), UiKit.dp(activity, 6))
-            }
-            cell.addView(UiKit.label(activity, count, 16f, color, bold = true))
-            cell.addView(UiKit.label(activity, label, 11f, UiKit.MUTED).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
-            statsRow.addView(
-                cell,
-                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply {
-                    if (statsRow.childCount > 0) marginStart = UiKit.dp(activity, 6)
-                }
-            )
+            val cell = UiKit.horizontal(activity).apply { gravity = Gravity.CENTER_VERTICAL }
+            cell.addView(UiKit.label(activity, count, 13.5f, color, bold = true))
+            cell.addView(UiKit.label(activity, label, 12f, UiKit.MUTED).apply {
+                maxLines = 1
+                setPadding(UiKit.dp(activity, 4), 0, 0, 0)
+            })
+            statsRow.addView(cell)
         }
         statCell(WorkStatus.count((pending.size - failed.size).coerceAtLeast(0).toLong()), "Waiting", UiKit.INK)
         if (failed.isNotEmpty()) statCell(WorkStatus.count(failed.size.toLong()), "Failed", UiKit.DANGER)
@@ -1036,57 +1034,32 @@ object DriveFlowUi {
         summaryCard.addView(
             UiKit.label(
                 activity,
-                "Every upload is verified on Google Drive before local deletion is ever offered.",
-                11.5f,
+                "Delete local unlocks only after Drive verifies the copy.",
+                11f,
                 UiKit.MUTED
-            ).apply { setPadding(0, UiKit.dp(activity, 8), 0, 0) }
+            ).apply { setPadding(0, UiKit.dp(activity, 4), 0, 0) }
         )
-        parent.addView(summaryCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 10) })
+        parent.addView(summaryCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 6) })
 
-        // Primary action row
-        val primaryActions = mutableListOf<Pair<String, () -> Unit>>()
+        // All page actions in one wrapping row of normal-width buttons (they used to fill two full-width rows).
+        val actions = UiKit.FlowRow(activity, horizontalGapDp = 6, verticalGapDp = 0)
+        fun pageAction(label: String, primary: Boolean = false, danger: Boolean = false, action: () -> Unit) {
+            actions.addView(UiKit.button(activity, label, primary = primary, dangerText = danger, raised = !primary, action = action))
+        }
         if (!live.running && pending.isNotEmpty()) {
-            primaryActions.add("Resume (${pending.size})" to { onResumeEntries(pending) })
+            pageAction("Resume (${pending.size})", primary = true) { onResumeEntries(pending) }
+        }
+        if (!live.running && selectedCount > 0) {
+            pageAction("Upload selected ($selectedCount)", primary = pending.isEmpty(), action = onUploadSelected)
         }
         if (!live.running && ready.isNotEmpty()) {
-            primaryActions.add("Delete local (${ready.size})" to { onConfirmRemoval(ready) })
+            pageAction("Delete local (${ready.size})", danger = true) { onConfirmRemoval(ready) }
         }
-        if (!live.running && selectedCount > 0 && primaryActions.size < 2) {
-            primaryActions.add("Upload selected ($selectedCount)" to onUploadSelected)
-        }
-        if (primaryActions.isNotEmpty()) {
-            val bar = UiKit.horizontal(activity)
-            primaryActions.forEachIndexed { idx, (label, action) ->
-                bar.addView(
-                    UiKit.button(activity, label, primary = idx == 0, action = action),
-                    LinearLayout.LayoutParams(0, UiKit.dp(activity, UiKit.CONTROL), 1f).apply {
-                        if (idx > 0) marginStart = UiKit.dp(activity, 8)
-                    }
-                )
-            }
-            parent.addView(bar, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 8) })
-        }
-
-        // Secondary action row
-        val secondaryActions = mutableListOf<Pair<String, () -> Unit>>(
-            (if (driveAccount != null) "Refresh account" else "Connect Drive") to onConnectAccount
-        )
-        if (!live.running && selectedCount > 0 && primaryActions.none { it.first.startsWith("Upload selected") }) {
-            secondaryActions.add("Upload selected ($selectedCount)" to onUploadSelected)
-        }
+        pageAction(if (driveAccount != null) "Refresh account" else "Connect Drive", action = onConnectAccount)
         if (removedHistory.isNotEmpty()) {
-            secondaryActions.add("Clear history (${removedHistory.size})" to { onClearRemoved(removedHistory.size) })
+            pageAction("Clear history (${removedHistory.size})") { onClearRemoved(removedHistory.size) }
         }
-        val secBar = UiKit.horizontal(activity)
-        secondaryActions.forEachIndexed { idx, (label, action) ->
-            secBar.addView(
-                UiKit.button(activity, label, primary = false, action = action),
-                LinearLayout.LayoutParams(0, UiKit.dp(activity, UiKit.CONTROL), 1f).apply {
-                    if (idx > 0) marginStart = UiKit.dp(activity, 8)
-                }
-            )
-        }
-        parent.addView(secBar, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 10) })
+        parent.addView(actions, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 4) })
 
         if (receipts.isEmpty() && !live.running) {
             parent.addView(
@@ -1105,139 +1078,24 @@ object DriveFlowUi {
         if (receipts.isEmpty()) return liveCardHolder
 
         parent.addView(
-            UiKit.label(activity, "Uploads (${receipts.size})", 14f, UiKit.INK, bold = true).apply {
-                setPadding(UiKit.dp(activity, 2), UiKit.dp(activity, 6), 0, UiKit.dp(activity, 8))
+            UiKit.label(activity, "Uploads (${receipts.size})", 13f, UiKit.INK, bold = true).apply {
+                setPadding(UiKit.dp(activity, 2), UiKit.dp(activity, 4), 0, UiKit.dp(activity, 6))
             }
         )
 
-        receipts.take(limit).forEach { entry ->
-            val card = UiKit.card(activity)
-            val top = UiKit.horizontal(activity).apply { gravity = Gravity.CENTER_VERTICAL }
-            val nameBox = UiKit.vertical(activity)
-            nameBox.addView(
-                UiKit.label(activity, entry.path.substringAfterLast('/'), 14.5f, UiKit.INK, bold = true).apply {
-                    maxLines = 1
-                    ellipsize = TextUtils.TruncateAt.END
-                }
-            )
-            val parentDir = entry.path.substringBeforeLast('/', "")
-            if (parentDir.isNotEmpty()) {
-                nameBox.addView(
-                    UiKit.label(activity, "/$parentDir", 11.5f, UiKit.MUTED).apply {
-                        maxLines = 1
-                        ellipsize = TextUtils.TruncateAt.MIDDLE
-                    }
-                )
-            }
-            top.addView(nameBox, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = UiKit.dp(activity, 8) })
-
-            val (badgeText, badgeFg, badgeBg) = when {
-                entry.removed -> Triple("Local freed", UiKit.MUTED, UiKit.RAISED)
-                entry.verified -> Triple("Backed up", UiKit.SUCCESS, UiKit.SUCCESS_BG)
-                entry.status == OffloadJournal.Status.FAILED -> Triple("Needs attention", UiKit.DANGER, UiKit.DANGER_BG)
-                entry.path == currentPath -> Triple("Uploading", UiKit.ACCENT, UiKit.ACCENT_BG)
-                entry.path in livePaths -> Triple("Up next", UiKit.ACCENT, UiKit.ACCENT_BG)
-                entry.status == OffloadJournal.Status.QUEUED -> Triple("Queued", UiKit.ACCENT, UiKit.ACCENT_BG)
-                else -> Triple("Paused", UiKit.ACCENT, UiKit.ACCENT_BG)
-            }
-            top.addView(UiKit.badge(activity, badgeText, badgeFg, badgeBg))
-            card.addView(top)
-
-            val metaLine = buildString {
-                append(UiKit.formatBytes(activity, entry.bytes))
-                if (entry.hasUnknownDestination) {
-                    append(" · Folder unknown")
-                } else {
-                    append(" · To ").append(entry.destinationSummary())
-                }
-                if (entry.accountEmail.isNotBlank()) append(" · ").append(entry.accountEmail)
-            }
-            card.addView(
-                UiKit.label(activity, metaLine, 12f, UiKit.MUTED).apply {
-                    setPadding(0, UiKit.dp(activity, 6), 0, UiKit.dp(activity, 4))
-                    maxLines = 2
-                    ellipsize = TextUtils.TruncateAt.END
-                }
-            )
-
-            if (entry.isPending && entry.path !in livePaths && entry.bytes > 0L && entry.bytesUploaded > 0L) {
-                val pct = ((entry.bytesUploaded * 100L) / entry.bytes).toInt().coerceIn(0, 100)
-                val bar = UiKit.progressBar(activity).apply {
-                    progress = pct
-                    contentDescription = "Saved upload progress $pct%"
-                }
-                card.addView(bar, LinearLayout.LayoutParams(-1, UiKit.dp(activity, 6)).apply {
-                    topMargin = UiKit.dp(activity, 2)
-                    bottomMargin = UiKit.dp(activity, 4)
-                })
-                card.addView(
-                    UiKit.label(
-                        activity,
-                        "${UiKit.formatBytes(activity, entry.bytesUploaded)} of ${UiKit.formatBytes(activity, entry.bytes)} uploaded ($pct%)",
-                        11.5f,
-                        UiKit.MUTED
-                    )
-                )
-            }
-
-            if (entry.lastError.isNotBlank() && !entry.verified && !entry.removed) {
-                card.addView(
-                    UiKit.label(
-                        activity,
-                        plainUploadError(entry.lastError),
-                        12f,
-                        if (entry.status == OffloadJournal.Status.FAILED) UiKit.DANGER else UiKit.MUTED
-                    ).apply { setPadding(0, UiKit.dp(activity, 4), 0, UiKit.dp(activity, 4)) }
-                )
-            }
-
-            val btnRow = UiKit.horizontal(activity).apply { setPadding(0, UiKit.dp(activity, 8), 0, 0) }
-            fun addCardBtn(text: String, primary: Boolean = false, enabled: Boolean = true, dangerText: Boolean = false, action: () -> Unit) {
-                val b = UiKit.button(activity, text, primary = primary, enabled = enabled, dangerText = dangerText, action = action)
-                btnRow.addView(
-                    b,
-                    LinearLayout.LayoutParams(0, UiKit.dp(activity, UiKit.CONTROL), 1f).apply {
-                        if (btnRow.childCount > 0) marginStart = UiKit.dp(activity, 8)
-                    }
-                )
-            }
-            if (entry.verified) {
-                addCardBtn("Open in Drive") { onOpenInDrive(entry) }
-                if (!entry.removed) {
-                    addCardBtn("Delete local", enabled = !live.running, dangerText = true) { onConfirmRemoval(listOf(entry)) }
-                }
-            } else if (!entry.removed && entry.path !in livePaths) {
-                addCardBtn("Resume", primary = true, enabled = !live.running) { onResumeEntries(listOf(entry)) }
-                addCardBtn("Remove", enabled = !live.running) { onRemovePending(entry) }
-            }
-            if (btnRow.childCount > 0) card.addView(btnRow)
-
-            // Subtle technical details tucked cleanly behind expandable toggle for verified or failed rows
-            if (entry.sha.isNotBlank() || entry.remote.isNotBlank()) {
-                val tech = buildString {
-                    if (entry.remote.isNotBlank()) append("Drive file ID: ").append(entry.remote).append('\n')
-                    if (entry.hasUnknownDestination) {
-                        append("Destination: Unknown (earlier upload)\n")
-                    } else if (entry.destFolderId.isNotBlank()) {
-                        append("Destination folder ID: ").append(entry.destFolderId).append('\n')
-                    }
-                    if (entry.sha.isNotBlank()) append("SHA-256: ").append(entry.sha).append('\n')
-                    append("Keep subfolders: ").append(
-                        when {
-                            entry.hasUnknownDestination -> "Unknown"
-                            entry.mirrorFolders -> "Yes"
-                            else -> "No"
-                        }
-                    )
-                }
-                card.addView(
-                    UiKit.expandableDetails(activity, tech, copyLabel = entry.path),
-                    LinearLayout.LayoutParams(-1, -2).apply { topMargin = UiKit.dp(activity, 4) }
-                )
-            }
-
-            parent.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 8) })
+        // One list card, one two-line row per upload. Rows waiting on you show their buttons;
+        // the rest open Open in Drive, Delete local and the technical details on tap.
+        val list = UiKit.card(activity).apply {
+            setPadding(UiKit.dp(activity, 12), 0, UiKit.dp(activity, 6), 0)
         }
+        receipts.take(limit).forEachIndexed { idx, entry ->
+            if (idx > 0) list.addView(UiKit.divider(activity), LinearLayout.LayoutParams(-1, 1))
+            list.addView(
+                uploadRow(activity, entry, live, livePaths, currentPath, accountTitle, onResumeEntries, onRemovePending, onConfirmRemoval, onOpenInDrive),
+                LinearLayout.LayoutParams(-1, -2)
+            )
+        }
+        parent.addView(list, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 8) })
 
         if (receipts.size > limit) {
             parent.addView(
@@ -1246,6 +1104,164 @@ object DriveFlowUi {
             )
         }
         return liveCardHolder
+    }
+
+    /** Upload rows whose buttons and details are open; kept while the Transfers page re-renders. */
+    private val expandedUploads = HashSet<String>()
+
+    private fun uploadKey(e: OffloadJournal.Entry) = "${e.account}|${e.path}|${e.bytes}|${e.modified}|${e.destFolderId}|${e.mirrorFolders}"
+
+    /**
+     * One compact upload row: name and status on the first line; size, destination and source
+     * folder on the second. Progress and errors always show. Paused or failed rows show Resume and
+     * Remove; finished rows open Open in Drive, Delete local and the details on tap.
+     */
+    private fun uploadRow(
+        activity: Activity,
+        entry: OffloadJournal.Entry,
+        live: DriveTransferService.ProgressState,
+        livePaths: Set<String>,
+        currentPath: String?,
+        mainAccount: String,
+        onResumeEntries: (List<OffloadJournal.Entry>) -> Unit,
+        onRemovePending: (OffloadJournal.Entry) -> Unit,
+        onConfirmRemoval: (List<OffloadJournal.Entry>) -> Unit,
+        onOpenInDrive: (OffloadJournal.Entry) -> Unit
+    ): View {
+        val fileName = entry.path.substringAfterLast('/')
+        val parentDir = entry.path.substringBeforeLast('/', "")
+        val key = uploadKey(entry)
+        val row = UiKit.vertical(activity).apply {
+            setPadding(0, UiKit.dp(activity, 7), UiKit.dp(activity, 6), UiKit.dp(activity, 7))
+        }
+
+        val line1 = UiKit.horizontal(activity).apply { gravity = Gravity.CENTER_VERTICAL }
+        line1.addView(
+            UiKit.label(activity, fileName, 13.5f, UiKit.INK, bold = true).apply {
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.MIDDLE
+                setLineSpacing(0f, 1f)
+            },
+            LinearLayout.LayoutParams(0, -2, 1f)
+        )
+        val (badgeText, badgeFg, badgeBg) = when {
+            entry.removed -> Triple("Local freed", UiKit.MUTED, UiKit.RAISED)
+            entry.verified -> Triple("Backed up", UiKit.SUCCESS, UiKit.SUCCESS_BG)
+            entry.status == OffloadJournal.Status.FAILED -> Triple("Needs attention", UiKit.DANGER, UiKit.DANGER_BG)
+            entry.path == currentPath -> Triple("Uploading", UiKit.ACCENT, UiKit.ACCENT_BG)
+            entry.path in livePaths -> Triple("Up next", UiKit.ACCENT, UiKit.ACCENT_BG)
+            entry.status == OffloadJournal.Status.QUEUED -> Triple("Queued", UiKit.ACCENT, UiKit.ACCENT_BG)
+            else -> Triple("Paused", UiKit.ACCENT, UiKit.ACCENT_BG)
+        }
+        line1.addView(
+            UiKit.badge(activity, badgeText, badgeFg, badgeBg).apply {
+                textSize = 10.5f
+                setPadding(UiKit.dp(activity, 6), UiKit.dp(activity, 1), UiKit.dp(activity, 6), UiKit.dp(activity, 1))
+            },
+            LinearLayout.LayoutParams(-2, -2).apply { marginStart = UiKit.dp(activity, 8) }
+        )
+        row.addView(line1)
+
+        val partial = entry.isPending && entry.path !in livePaths && entry.bytes > 0L && entry.bytesUploaded > 0L
+        val pct = if (partial) ((entry.bytesUploaded * 100L) / entry.bytes).toInt().coerceIn(0, 100) else 0
+        val meta = buildString {
+            if (partial) {
+                append(UiKit.formatBytes(activity, entry.bytesUploaded)).append(" of ")
+                    .append(UiKit.formatBytes(activity, entry.bytes)).append(" ($pct%)")
+            } else {
+                append(UiKit.formatBytes(activity, entry.bytes))
+            }
+            if (entry.hasUnknownDestination) append(" · Folder unknown")
+            else append(" · To ").append(entry.destinationDisplayName())
+            if (parentDir.isNotEmpty()) append(" · /").append(parentDir)
+        }
+        val line2 = UiKit.horizontal(activity).apply { gravity = Gravity.CENTER_VERTICAL }
+        line2.addView(
+            UiKit.label(activity, meta, 12f, UiKit.MUTED).apply {
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setLineSpacing(0f, 1f)
+            },
+            LinearLayout.LayoutParams(0, -2, 1f)
+        )
+        val chevron = UiKit.label(activity, "▾", 12f, UiKit.MUTED).apply {
+            setPadding(UiKit.dp(activity, 8), 0, 0, 0)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        line2.addView(chevron)
+        row.addView(line2, LinearLayout.LayoutParams(-1, -2).apply { topMargin = UiKit.dp(activity, 2) })
+
+        if (partial) {
+            row.addView(
+                UiKit.progressBar(activity).apply {
+                    progress = pct
+                    contentDescription = "Saved upload progress $pct%"
+                },
+                LinearLayout.LayoutParams(-1, UiKit.dp(activity, 3)).apply { topMargin = UiKit.dp(activity, 5) }
+            )
+        }
+        if (entry.lastError.isNotBlank() && !entry.verified && !entry.removed) {
+            row.addView(
+                UiKit.label(
+                    activity,
+                    plainUploadError(entry.lastError),
+                    12f,
+                    if (entry.status == OffloadJournal.Status.FAILED) UiKit.DANGER else UiKit.MUTED
+                ).apply { setPadding(0, UiKit.dp(activity, 3), 0, 0) }
+            )
+        }
+
+        // Details: where it came from, where it went, and the Drive and checksum facts.
+        val tech = buildString {
+            append("From ").append(if (parentDir.isEmpty()) "Internal storage" else "/$parentDir").append('\n')
+            append("To ").append(entry.destinationSummary())
+            if (entry.accountEmail.isNotBlank()) append(" · ").append(entry.accountEmail)
+            if (entry.remote.isNotBlank()) append("\nDrive file ID: ").append(entry.remote)
+            if (entry.sha.isNotBlank()) append("\nSHA-256: ").append(entry.sha)
+        }
+        val details = UiKit.vertical(activity).apply { setPadding(0, UiKit.dp(activity, 2), 0, 0) }
+
+        val buttons = UiKit.FlowRow(activity, horizontalGapDp = 6, verticalGapDp = 0)
+        val needsAction = !entry.verified && !entry.removed && entry.path !in livePaths
+        if (entry.verified) {
+            buttons.addView(UiKit.button(activity, "Open in Drive", raised = true) { onOpenInDrive(entry) })
+            if (!entry.removed) {
+                buttons.addView(UiKit.button(activity, "Delete local", enabled = !live.running, dangerText = true, raised = true) {
+                    onConfirmRemoval(listOf(entry))
+                })
+            }
+        }
+        buttons.addView(UiKit.button(activity, "Copy details") {
+            UiKit.copyToClipboard(activity, entry.path, tech, "Details copied")
+        }.apply { setTextColor(UiKit.MUTED) })
+        details.addView(buttons, LinearLayout.LayoutParams(-1, -2).apply { topMargin = UiKit.dp(activity, 2) })
+        details.addView(UiKit.label(activity, tech, 11f, UiKit.MUTED).apply {
+            setTextIsSelectable(true)
+            setPadding(0, UiKit.dp(activity, 2), 0, 0)
+        })
+
+        if (needsAction) {
+            // Paused or failed uploads wait on you, so their buttons are always out.
+            val pendingButtons = UiKit.FlowRow(activity, horizontalGapDp = 6, verticalGapDp = 0)
+            pendingButtons.addView(UiKit.button(activity, "Resume", primary = true, enabled = !live.running) { onResumeEntries(listOf(entry)) })
+            pendingButtons.addView(UiKit.button(activity, "Remove", enabled = !live.running, raised = true) { onRemovePending(entry) })
+            row.addView(pendingButtons, LinearLayout.LayoutParams(-1, -2).apply { topMargin = UiKit.dp(activity, 4) })
+        }
+
+        fun applyOpen(open: Boolean) {
+            details.visibility = if (open) View.VISIBLE else View.GONE
+            chevron.text = if (open) "▴" else "▾"
+            row.contentDescription = (if (open) "Hide details for " else "Show details for ") + fileName
+        }
+        applyOpen(key in expandedUploads)
+        row.addView(details)
+        row.background = UiKit.rippleRound(activity, android.graphics.Color.TRANSPARENT, 4)
+        row.setOnClickListener {
+            val open = details.visibility != View.VISIBLE
+            if (open) expandedUploads.add(key) else expandedUploads.remove(key)
+            applyOpen(open)
+        }
+        return row
     }
 
     fun showCompletionDialog(
