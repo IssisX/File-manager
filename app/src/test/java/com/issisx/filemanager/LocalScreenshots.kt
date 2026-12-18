@@ -230,7 +230,8 @@ class LocalScreenshots {
         val exec = java.util.concurrent.Executors.newSingleThreadExecutor()
         try {
             val client = DriveOffload(transport.validToken, journal, transport = transport, storageAllowed = { true }, sleepMillis = {})
-            val account = client.account()
+            // A long address shows the account line wrapping on the cover screen instead of being cut.
+            val account = client.account().copy(email = "firstname.middlename.lastname@workplace-example-domain.com")
             val sample = File(storage, "Download/AgentUiFixture/report.txt")
             val item = Recovery.Item(sample, "Download/AgentUiFixture/report.txt", sample.length(), sample.lastModified())
             val dlg = DriveFlowUi.showDestinationBrowserDialog(

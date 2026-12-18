@@ -14,7 +14,6 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.CheckBox
-import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
@@ -245,7 +244,7 @@ object DriveFlowUi {
      * Supports browsing folders, navigating up, creating new folders, recent destinations,
      * keeping source subfolders, and confirming account/quota before uploading.
      */
-    internal const val FIND_HINT = "Find a Drive folder by name"
+    internal const val FIND_HINT = "Find a folder by name"
     internal const val SHARING_CHECK_FAILED_NOTE =
         "Could not check who can see this folder, so Upload is off. Tap Refresh to try again."
     internal const val SHARED_DEST_NOTE = "This folder is shared: people who can open it will see the uploaded files."
@@ -305,126 +304,115 @@ object DriveFlowUi {
         var createSeq = 0L
 
         val outer = UiKit.vertical(activity).apply {
-            setPadding(UiKit.dp(activity, 16), UiKit.dp(activity, 10), UiKit.dp(activity, 16), UiKit.dp(activity, 10))
+            setPadding(UiKit.dp(activity, 14), UiKit.dp(activity, 2), UiKit.dp(activity, 14), UiKit.dp(activity, 6))
             setBackgroundColor(UiKit.BG)
         }
 
-        // 1. Account & batch summary card
-        val summaryCard = UiKit.card(activity)
-        val acctRow = UiKit.horizontal(activity).apply { gravity = Gravity.CENTER_VERTICAL }
-        acctRow.addView(
-            UiKit.iconBadge(activity, R.drawable.ic_cloud_outline, UiKit.ACCENT, 34),
-            LinearLayout.LayoutParams(UiKit.dp(activity, 34), UiKit.dp(activity, 34)).apply { marginEnd = UiKit.dp(activity, 10) }
-        )
-        val acctText = UiKit.vertical(activity)
-        acctText.addView(UiKit.label(activity, account.email, 14f, UiKit.INK, bold = true).apply {
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-        })
+        // 1. Which account receives the files, then what is uploading: plain lines, no card.
+        // The account wraps and is never cut short, so two accounts that differ only near the
+        // end (same name, other domain) stay distinguishable before Upload.
+        outer.addView(UiKit.label(activity, "To ${account.email}", 13f))
         val batchLine = buildString {
             append(items.size).append(if (items.size == 1) " file" else " files")
             append(" · ").append(UiKit.formatBytes(activity, batchBytes))
             account.quotaAvailable?.let { avail ->
-                append(" · ").append(UiKit.formatBytes(activity, avail)).append(" Drive free")
+                append(" · ").append(UiKit.formatBytes(activity, avail)).append(" free")
             }
         }
-        acctText.addView(UiKit.label(activity, batchLine, 12f, UiKit.MUTED))
-        acctRow.addView(acctText, LinearLayout.LayoutParams(0, -2, 1f))
-        summaryCard.addView(acctRow)
+        outer.addView(UiKit.label(activity, batchLine, 12.5f, UiKit.MUTED).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        })
 
         val quotaAvail = account.quotaAvailable
         if (quotaAvail != null && batchBytes > quotaAvail) {
-            summaryCard.addView(
+            outer.addView(
                 UiKit.label(
                     activity,
                     "This upload is larger than your remaining Google Drive space.",
                     12f,
                     UiKit.DANGER,
                     bold = true
-                ).apply { setPadding(0, UiKit.dp(activity, 8), 0, 0) }
+                ).apply { setPadding(0, UiKit.dp(activity, 4), 0, 0) }
             )
         }
         if (extraNotes.isNotEmpty()) {
-            summaryCard.addView(
+            outer.addView(
                 UiKit.label(
                     activity,
                     "${extraNotes.size} changed or unavailable ${if (extraNotes.size == 1) "file was" else "files were"} skipped.",
                     12f,
                     UiKit.MUTED
-                ).apply { setPadding(0, UiKit.dp(activity, 6), 0, 0) }
+                ).apply { setPadding(0, UiKit.dp(activity, 4), 0, 0) }
             )
-            summaryCard.addView(
+            outer.addView(
                 UiKit.expandableDetails(activity, extraNotes.take(30).joinToString("\n"), labelClosed = "Skipped files ▾", labelOpen = "Skipped files ▴"),
-                LinearLayout.LayoutParams(-1, -2).apply { topMargin = UiKit.dp(activity, 4) }
+                LinearLayout.LayoutParams(-1, -2).apply { topMargin = UiKit.dp(activity, 2) }
             )
         }
-        outer.addView(summaryCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 10) })
 
-        // 2. Quick & recent destinations
-        val quickCard = UiKit.card(activity)
-        quickCard.addView(UiKit.label(activity, "Quick destinations", 13f, UiKit.INK, bold = true).apply {
-            setPadding(0, 0, 0, UiKit.dp(activity, 8))
+        // 2. Quick destinations: chips that wrap instead of running off the edge.
+        val quickRow = UiKit.FlowRow(activity, horizontalGapDp = 6, verticalGapDp = 6)
+        outer.addView(quickRow, LinearLayout.LayoutParams(-1, -2).apply {
+            topMargin = UiKit.dp(activity, 8)
+            bottomMargin = UiKit.dp(activity, 8)
         })
-        val quickScroll = HorizontalScrollView(activity).apply { isHorizontalScrollBarEnabled = false }
-        val quickRow = UiKit.horizontal(activity)
-        quickScroll.addView(quickRow)
-        quickCard.addView(quickScroll)
-        outer.addView(quickCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 10) })
 
-        // 3. Integrated Google Drive folder browser card
-        val browserCard = UiKit.card(activity)
+        // 3. Folder browser: path and controls on one row, search, the list, then + New folder.
+        val browserCard = UiKit.card(activity).apply {
+            setPadding(UiKit.dp(activity, 10), UiKit.dp(activity, 6), UiKit.dp(activity, 10), UiKit.dp(activity, 6))
+        }
         val browserHead = UiKit.horizontal(activity).apply { gravity = Gravity.CENTER_VERTICAL }
         val breadcrumbView = UiKit.label(activity, "My Drive", 14f, UiKit.INK, bold = true).apply {
-            maxLines = 2
+            maxLines = 1
             ellipsize = TextUtils.TruncateAt.START
         }
-        browserHead.addView(breadcrumbView, LinearLayout.LayoutParams(0, -2, 1f))
-        browserCard.addView(browserHead)
-
-        val navBar = UiKit.horizontal(activity).apply {
-            setPadding(0, UiKit.dp(activity, 8), 0, UiKit.dp(activity, 8))
-        }
         val upButton = UiKit.button(activity, "Up", primary = false, enabled = false) {}.apply {
-            setPadding(UiKit.dp(activity, 6), 0, UiKit.dp(activity, 6), 0)
-        }
-        val newFolderButton = UiKit.button(activity, "+ New folder", primary = false) {}.apply {
-            setPadding(UiKit.dp(activity, 8), 0, UiKit.dp(activity, 8), 0)
+            setPadding(UiKit.dp(activity, 10), 0, UiKit.dp(activity, 10), 0)
         }
         val refreshButton = UiKit.button(activity, "Refresh", primary = false) {}.apply {
-            setPadding(UiKit.dp(activity, 6), 0, UiKit.dp(activity, 6), 0)
+            setPadding(UiKit.dp(activity, 10), 0, UiKit.dp(activity, 10), 0)
         }
-        navBar.addView(upButton, LinearLayout.LayoutParams(0, UiKit.dp(activity, UiKit.CONTROL), 0.75f))
-        navBar.addView(newFolderButton, LinearLayout.LayoutParams(0, UiKit.dp(activity, UiKit.CONTROL), 1.45f).apply { marginStart = UiKit.dp(activity, 6) })
-        navBar.addView(refreshButton, LinearLayout.LayoutParams(0, UiKit.dp(activity, UiKit.CONTROL), 1f).apply { marginStart = UiKit.dp(activity, 6) })
-        browserCard.addView(navBar)
+        browserHead.addView(breadcrumbView, LinearLayout.LayoutParams(0, -2, 1f))
+        browserHead.addView(upButton, LinearLayout.LayoutParams(-2, UiKit.dp(activity, UiKit.CONTROL)).apply { marginStart = UiKit.dp(activity, 4) })
+        browserHead.addView(refreshButton, LinearLayout.LayoutParams(-2, UiKit.dp(activity, UiKit.CONTROL)).apply { marginStart = UiKit.dp(activity, 2) })
+        browserCard.addView(browserHead)
 
         val findRow = UiKit.horizontal(activity).apply {
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, UiKit.dp(activity, 8))
+            setPadding(0, UiKit.dp(activity, 4), 0, UiKit.dp(activity, 4))
         }
         val findInput = UiKit.styledInput(activity, FIND_HINT).apply {
             imeOptions = EditorInfo.IME_ACTION_SEARCH
             contentDescription = FIND_HINT
+            setPadding(UiKit.dp(activity, 12), 0, UiKit.dp(activity, 12), 0)
         }
         val findButton = UiKit.button(activity, "Find", primary = false) {}.apply {
-            setPadding(UiKit.dp(activity, 8), 0, UiKit.dp(activity, 8), 0)
+            setPadding(UiKit.dp(activity, 12), 0, UiKit.dp(activity, 12), 0)
         }
         findRow.addView(findInput, LinearLayout.LayoutParams(0, UiKit.dp(activity, UiKit.CONTROL), 1f))
         findRow.addView(findButton, LinearLayout.LayoutParams(-2, UiKit.dp(activity, UiKit.CONTROL)).apply { marginStart = UiKit.dp(activity, 6) })
-        browserCard.addView(findRow, 1)
+        browserCard.addView(findRow)
 
         val folderListContainer = UiKit.vertical(activity)
         browserCard.addView(folderListContainer)
-        outer.addView(browserCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 10) })
-
-        // 4. Options & destination confirmation card
-        val optionsCard = UiKit.card(activity)
-        val confirmDestView = UiKit.label(activity, "", 13.5f, UiKit.ACCENT, bold = true)
-        val confirmNoteView = UiKit.label(activity, "", 12f, UiKit.MUTED).apply {
-            setPadding(0, UiKit.dp(activity, 3), 0, UiKit.dp(activity, 8))
+        val newFolderButton = UiKit.button(activity, "+ New folder", primary = false) {}.apply {
+            setPadding(UiKit.dp(activity, 8), 0, UiKit.dp(activity, 8), 0)
         }
-        optionsCard.addView(confirmDestView)
-        optionsCard.addView(confirmNoteView)
+        browserCard.addView(newFolderButton, LinearLayout.LayoutParams(-2, UiKit.dp(activity, UiKit.CONTROL)))
+        outer.addView(browserCard, LinearLayout.LayoutParams(-1, -2))
+
+        // 4. Destination and options: plain section under the list, no card.
+        val confirmDestView = UiKit.label(activity, "", 13.5f, UiKit.ACCENT, bold = true).apply {
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.MIDDLE
+            setPadding(0, UiKit.dp(activity, 10), 0, 0)
+        }
+        val confirmNoteView = UiKit.label(activity, "", 12f, UiKit.MUTED).apply {
+            setPadding(0, UiKit.dp(activity, 2), 0, UiKit.dp(activity, 2))
+        }
+        outer.addView(confirmDestView)
+        outer.addView(confirmNoteView)
 
         val mirrorBox = CheckBox(activity).apply {
             text = "Keep source subfolders"
@@ -442,9 +430,8 @@ object DriveFlowUi {
             minHeight = UiKit.dp(activity, UiKit.CONTROL)
             buttonTintList = ColorStateList.valueOf(UiKit.ACCENT)
         }
-        optionsCard.addView(mirrorBox)
-        optionsCard.addView(moveBox)
-        outer.addView(optionsCard)
+        outer.addView(mirrorBox)
+        outer.addView(moveBox)
 
         val dialogHolder = arrayOfNulls<AlertDialog>(1)
 
@@ -461,7 +448,7 @@ object DriveFlowUi {
             }
             if (!destinationChosen) {
                 confirmDestView.text = "Destination: not chosen yet"
-                confirmNoteView.text = "Tap My Drive, a recent folder, or a folder below. Use Find to search every Drive folder by name."
+                confirmNoteView.text = "Pick a folder above, or Find any Drive folder by name."
                 return
             }
             confirmDestView.text = if (mirror) {
@@ -494,7 +481,7 @@ object DriveFlowUi {
                 if (sharedDest) append(SHARED_DEST_NOTE).append(' ')
                 if (resumable > 0) append("$resumable ${if (resumable == 1) "file" else "files"} will resume where left off. ")
                 if (alreadyVerified > 0) append("$alreadyVerified ${if (alreadyVerified == 1) "file is" else "files are"} already backed up to this folder and will be re-checked. ")
-                append("Uploads continue in the background. Local files are never deleted automatically.")
+                append("Uploads run in the background. Nothing on your phone is deleted automatically.")
             }
         }
 
@@ -505,7 +492,7 @@ object DriveFlowUi {
         fun renderFolderList() {
             val term = searchTerm
             breadcrumbView.text = when {
-                term != null -> "Folders matching \u201c$term\u201d"
+                term != null -> "Search results"
                 pathStack.isEmpty() -> "My Drive"
                 // A folder reached by search or a recent chip: its full path above it is not known.
                 pathStack.first().parentId != null -> "… › " + pathStack.joinToString(" › ") { it.name }
@@ -515,6 +502,7 @@ object DriveFlowUi {
             UiKit.applyEnabledState(upButton, (term != null || pathStack.isNotEmpty()) && !loading && !controlsBusy)
             upButton.text = if (term != null) "Back" else "Up"
             UiKit.applyEnabledState(newFolderButton, term == null && !loading && !controlsBusy)
+            newFolderButton.visibility = if (term == null) View.VISIBLE else View.GONE
             UiKit.applyEnabledState(refreshButton, !loading && !controlsBusy)
             UiKit.applyEnabledState(findButton, !loading && !controlsBusy)
             for (i in 0 until quickRow.childCount) {
@@ -556,7 +544,7 @@ object DriveFlowUi {
                         term != null && !searchComplete -> "None of your first 20,000 Drive folders has \u201c$term\u201d in its name. Try a longer part of the name."
                         term != null -> "No Drive folder name contains \u201c$term\u201d. Check the spelling or try part of the name."
                         pathStack.isEmpty() -> "No folders in My Drive yet. Upload directly into My Drive or tap + New folder."
-                        else -> "No subfolders here yet. Upload directly into this folder or tap + New folder."
+                        else -> "No folders inside this one. You can upload here."
                     }
                     folderListContainer.addView(
                         UiKit.label(
@@ -579,12 +567,12 @@ object DriveFlowUi {
                         val row = UiKit.horizontal(activity).apply {
                             gravity = Gravity.CENTER_VERTICAL
                             minimumHeight = UiKit.dp(activity, UiKit.CONTROL)
-                            setPadding(UiKit.dp(activity, 6), UiKit.dp(activity, 6), UiKit.dp(activity, 6), UiKit.dp(activity, 6))
+                            setPadding(UiKit.dp(activity, 4), UiKit.dp(activity, 3), UiKit.dp(activity, 4), UiKit.dp(activity, 3))
                             background = UiKit.rippleRound(activity, if (selectedDestId == folder.id) UiKit.RAISED else UiKit.SURFACE, 8)
                         }
                         row.addView(
-                            UiKit.iconBadge(activity, R.drawable.ic_folder_outline, UiKit.FOLDER_TINT, 32),
-                            LinearLayout.LayoutParams(UiKit.dp(activity, 32), UiKit.dp(activity, 32)).apply { marginEnd = UiKit.dp(activity, 10) }
+                            UiKit.iconBadge(activity, R.drawable.ic_folder_outline, UiKit.FOLDER_TINT, 28),
+                            LinearLayout.LayoutParams(UiKit.dp(activity, 28), UiKit.dp(activity, 28)).apply { marginEnd = UiKit.dp(activity, 10) }
                         )
                         val nameLabel = UiKit.label(activity, folder.name, 14f, UiKit.INK, bold = selectedDestId == folder.id).apply {
                             maxLines = 1
@@ -646,20 +634,13 @@ object DriveFlowUi {
         renderQuickChips = {
             recents = DriveDestinationStore.recentDestinations(activity, account.id)
             quickRow.removeAllViews()
-            var chipCount = 0
             fun addChip(label: String, isSelected: Boolean, onClick: () -> Unit) {
                 val c = UiKit.chip(activity, label, isSelected) {
                     if (creatingFolder) return@chip
                     onClick()
                 }
                 UiKit.applyEnabledState(c, !creatingFolder)
-                quickRow.addView(
-                    c,
-                    LinearLayout.LayoutParams(-2, UiKit.dp(activity, UiKit.CONTROL)).apply {
-                        if (chipCount > 0) marginStart = UiKit.dp(activity, 6)
-                    }
-                )
-                chipCount++
+                quickRow.addView(c, android.view.ViewGroup.LayoutParams(-2, UiKit.dp(activity, UiKit.CONTROL)))
             }
             addChip("My Drive", destinationChosen && selectedDestId.isEmpty()) {
                 if (creatingFolder) return@addChip
@@ -727,7 +708,8 @@ object DriveFlowUi {
                     }
                 }
             }
-            recents.filter { !it.isRoot }.forEach { dest ->
+            // A few recents keep the chips to a line or two; Find reaches any other folder.
+            recents.filter { !it.isRoot }.take(4).forEach { dest ->
                 addChip(dest.displayName(), selectedDestId == dest.id) {
                     if (creatingFolder) return@addChip
                     searchTerm = null
@@ -967,7 +949,7 @@ object DriveFlowUi {
         updateDestinationSummary()
 
         val dialog = UiKit.dialogBuilder(activity)
-            .setTitle("Choose Google Drive folder")
+            .setTitle("Upload to Google Drive")
             .setView(ScrollView(activity).apply { addView(outer) })
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Upload") { _, _ ->
