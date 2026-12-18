@@ -726,7 +726,8 @@ object GoalPlanner {
             val lowerExcerpt = excerpt.lowercase(Locale.ROOT)
 
             var score = 1 // Subject or requested file type already matched actual evidence.
-            val reasons = arrayListOf("Matches the requested subject or file type")
+            // Short, specific reasons only; the generic "matches the goal" is the fallback.
+            val reasons = arrayListOf<String>()
 
             if (hit != null) {
                 score += if (hit.semantic != null) 45 else 35
@@ -737,18 +738,18 @@ object GoalPlanner {
             }
             if (matchedContentKw.isNotEmpty() && hit == null) {
                 score += 30 + (matchedContentKw.size * 5).coerceAtMost(15)
-                reasons.add("Inside-file text mentions ${matchedContentKw.take(3).joinToString(", ")}")
+                reasons.add("Text inside mentions ${matchedContentKw.take(3).joinToString(", ")}")
             }
             val matchedNameKw = intent.keywords.filter { kw ->
                 lowerName.contains(kw) || lowerPath.contains(kw)
             }
             if (matchedNameKw.isNotEmpty()) {
                 score += 20 + (matchedNameKw.size * 4).coerceAtMost(12)
-                reasons.add("Filename/path matches ${matchedNameKw.take(3).joinToString(", ")}")
+                reasons.add("Name matches ${matchedNameKw.take(3).joinToString(", ")}")
             }
             if (matchesTypeFilter(item, intent.typeFilters)) {
                 score += 18
-                reasons.add("Matches requested file type (${categoryFor(item)})")
+                reasons.add("File type: ${categoryFor(item)}")
             }
 
             // Detect cross-directory topic cluster (from reused intel or content/name topic triggers)
@@ -762,7 +763,7 @@ object GoalPlanner {
 
             if (score > 0) {
                 scoredCandidates.add(item to score)
-                candidateReasons[item.path] = reasons.joinToString("; ").ifBlank { "Grouped by filename/folder heuristic." }
+                candidateReasons[item.path] = reasons.joinToString(" · ").ifBlank { "Matches the requested subject or file type" }
             }
         }
 
@@ -786,7 +787,7 @@ object GoalPlanner {
             if (members.isEmpty()) continue
             val targetDir = topicTargets[topic].orEmpty()
             val dirs = members.map { it.path.substringBeforeLast('/', "Internal storage") }.toSet()
-            val crossDirNote = if (dirs.size > 1) "Related across ${dirs.size} folders (${dirs.take(3).joinToString(", ")}). " else ""
+            val crossDirNote = if (dirs.size > 1) "Found in ${dirs.size} folders. " else ""
 
             for (item in members.take(40)) {
                 if (!assignedPaths.add(item.path)) continue
@@ -812,13 +813,13 @@ object GoalPlanner {
                 }.trim()
                 val uncertainty = when {
                     proposedAction == GoalPlanStore.ActionType.DELETE ->
-                        "Project membership and dependencies require review; a name or content match is not proof that deletion is safe."
+                        "A name or content match is not proof it is safe to delete. Check it belongs to this project."
                     proposedAction == GoalPlanStore.ActionType.OFFLOAD_DRIVE ->
-                        "Uploads to Google Drive first; local file is kept until backup is verified."
+                        "Uploads to Drive first; the local file stays until the backup is verified."
                     hasContent ->
-                        "Matched from file content, but external references or app dependencies are not verified."
+                        "Matched by content; links from other apps are not checked."
                     else ->
-                        "Based on filename/folder heuristics (file content not indexed yet); verify before moving."
+                        "Matched by name only (content not read yet); check before moving."
                 }
                 val conf = when {
                     hasContent || cachedIntel[item.path]?.modelUsed?.let { it != "local" } == true -> GoalPlanStore.Confidence.HIGH

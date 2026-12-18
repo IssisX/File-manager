@@ -50,73 +50,59 @@ object DriveFlowUi {
 
 
     /** Live banner shown at the top of non-Transfer pages during an active upload (updated in place). */
+    /**
+     * Upload progress on every page but Transfers: one slim line (percent, speed, time left, Pause)
+     * over a thin bar. Tapping it opens Transfers, which has the destination and file details.
+     */
     class LiveBannerHolder(private val activity: Activity) {
         val root: LinearLayout = UiKit.vertical(activity).apply {
-            background = UiKit.round(activity, UiKit.RAISED, 12, UiKit.ACCENT)
-            setPadding(UiKit.dp(activity, 14), UiKit.dp(activity, 10), UiKit.dp(activity, 14), UiKit.dp(activity, 10))
+            background = UiKit.rippleRound(activity, UiKit.RAISED, 6, UiKit.ACCENT)
+            setPadding(UiKit.dp(activity, 10), 0, UiKit.dp(activity, 2), UiKit.dp(activity, 4))
             visibility = View.GONE
+            contentDescription = "Upload in progress. Open Transfers"
         }
         private val titleView: TextView
         private val rateView: TextView
-        private val destView: TextView
-        private val subView: TextView
         private val bar: ProgressBar
+        private val line: LinearLayout
 
         init {
-            val top = UiKit.horizontal(activity).apply { gravity = Gravity.CENTER_VERTICAL }
-            top.addView(
+            line = UiKit.horizontal(activity).apply { gravity = Gravity.CENTER_VERTICAL }
+            line.addView(
                 UiKit.icon(activity, R.drawable.ic_cloud_outline, UiKit.ACCENT),
-                LinearLayout.LayoutParams(UiKit.dp(activity, 18), UiKit.dp(activity, 18)).apply {
+                LinearLayout.LayoutParams(UiKit.dp(activity, 16), UiKit.dp(activity, 16)).apply {
                     marginEnd = UiKit.dp(activity, 8)
                 }
             )
-            titleView = UiKit.label(activity, "Uploading to Google Drive", 13.5f, UiKit.ACCENT, bold = true).apply {
+            titleView = UiKit.label(activity, "Uploading", 12.5f, UiKit.ACCENT, bold = true).apply {
+                maxLines = 1
+            }
+            line.addView(titleView, LinearLayout.LayoutParams(-2, -2))
+            rateView = UiKit.label(activity, "", 12f, UiKit.INK).apply {
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
+                setPadding(UiKit.dp(activity, 6), 0, 0, 0)
             }
-            top.addView(titleView, LinearLayout.LayoutParams(0, -2, 1f))
-            rateView = UiKit.label(activity, "", 11.5f, UiKit.INK, bold = true).apply {
-                maxLines = 1
-                setPadding(UiKit.dp(activity, 8), 0, 0, 0)
-            }
-            top.addView(rateView)
-            root.addView(top)
-
-            destView = UiKit.label(activity, "", 11.5f, UiKit.MUTED).apply {
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.MIDDLE
-                setPadding(0, UiKit.dp(activity, 2), 0, 0)
-            }
-            root.addView(destView)
-
-            subView = UiKit.label(activity, "", 12f, UiKit.INK).apply {
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.MIDDLE
-                setPadding(0, UiKit.dp(activity, 2), 0, UiKit.dp(activity, 6))
-            }
-            root.addView(subView)
+            line.addView(rateView, LinearLayout.LayoutParams(0, -2, 1f))
+            root.addView(line, LinearLayout.LayoutParams(-1, -2))
 
             bar = UiKit.progressBar(activity).apply {
                 contentDescription = "Google Drive upload progress"
             }
-            root.addView(bar, LinearLayout.LayoutParams(-1, UiKit.dp(activity, 6)).apply {
-                bottomMargin = UiKit.dp(activity, 8)
+            root.addView(bar, LinearLayout.LayoutParams(-1, UiKit.dp(activity, 3)).apply {
+                marginEnd = UiKit.dp(activity, 8)
             })
         }
 
         fun attachActions(onOpenTransfers: () -> Unit, onPause: () -> Unit) {
-            val actions = UiKit.horizontal(activity).apply { gravity = Gravity.CENTER_VERTICAL }
-            actions.addView(
-                UiKit.button(activity, "View upload", primary = true, action = onOpenTransfers),
-                LinearLayout.LayoutParams(0, UiKit.dp(activity, UiKit.CONTROL), 1f)
+            root.setOnClickListener { onOpenTransfers() }
+            line.addView(
+                UiKit.button(activity, "Pause", primary = false, action = onPause).apply {
+                    contentDescription = "Pause upload"
+                    setPadding(UiKit.dp(activity, 10), 0, UiKit.dp(activity, 10), 0)
+                },
+                LinearLayout.LayoutParams(-2, UiKit.dp(activity, 36)).apply { marginStart = UiKit.dp(activity, 4) }
             )
-            actions.addView(
-                UiKit.button(activity, "Pause", primary = false, action = onPause),
-                LinearLayout.LayoutParams(0, UiKit.dp(activity, UiKit.CONTROL), 1f).apply {
-                    marginStart = UiKit.dp(activity, 8)
-                }
-            )
-            root.addView(actions)
         }
 
         fun bind(state: DriveTransferService.ProgressState, visibleOnCurrentPage: Boolean) {
@@ -125,17 +111,10 @@ object DriveFlowUi {
                 return
             }
             root.visibility = View.VISIBLE
-            titleView.text = "Uploading · ${state.batchPercent}%"
-            rateView.text = state.rateAndEtaLabel(activity)
-            destView.text = buildString {
-                if (state.destinationLabel.isNotBlank()) append("To ").append(state.destinationLabel)
-                if (state.accountEmail.isNotBlank()) {
-                    if (isNotEmpty()) append(" · ")
-                    append(state.accountEmail)
-                }
-            }
-            destView.visibility = if (destView.text.isNotBlank()) View.VISIBLE else View.GONE
-            subView.text = formatFileProgressLine(activity, state)
+            titleView.text = "Uploading ${state.batchPercent}%"
+            // Time left matters most on one narrow line; the speed shows when there is room.
+            val full = state.rateAndEtaLabel(activity)
+            rateView.text = if (!UiKit.headerFitsSearch(activity)) full.substringAfter(" · ", full) else full
             val indeterminate = isIndeterminateStage(state)
             if (bar.isIndeterminate != indeterminate) bar.isIndeterminate = indeterminate
             if (!indeterminate) bar.progress = state.batchPercent

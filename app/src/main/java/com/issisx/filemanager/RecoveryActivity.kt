@@ -206,6 +206,10 @@ class RecoveryActivity : Activity() {
     // Active status state
     private var statusMessage = ""
     private var statusUsesAi = false
+    // A finished result ("Deleted 3 of 3 files…") shows in the strip for a moment, then lives on in Activity.
+    private var lastResult: Pair<String, Long>? = null
+    private val resultHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val clearResult = Runnable { if (statusMessage.isNotBlank() && statusMessage == lastResult?.first) setStatus("") }
 
     // Google Drive state (Google Drive v3 REST API is the sole Drive transfer mechanism)
     private var driveContinuation: ((String) -> Unit)? = null
@@ -1032,6 +1036,14 @@ class RecoveryActivity : Activity() {
         refreshWork()
     }
 
+    /** A finished move, delete or plan: shown briefly in the strip, kept under Activity. */
+    private fun showResult(msg: String) {
+        lastResult = msg to System.currentTimeMillis()
+        setStatus(msg)
+        resultHandler.removeCallbacks(clearResult)
+        resultHandler.postDelayed(clearResult, RESULT_LINGER_MS)
+    }
+
     private fun allowed(): Boolean {
         if (granted()) return true
         setStatus("Allow all-files access in Android Settings to browse your device.")
@@ -1299,7 +1311,7 @@ class RecoveryActivity : Activity() {
         val detail = work.detail.ifBlank { work.headline.substringAfter('\n', "") }
         if (statusDetail.text.toString() != detail) statusDetail.text = detail
         statusDetail.visibility = if (detail.isBlank()) View.GONE else View.VISIBLE
-        status.maxLines = if (detail.isBlank()) 2 else 1
+        status.maxLines = 1 // one line always; the Activity sheet (tap) has the full text
         status.setTextColor(if (hasStoppable) UiKit.INK else UiKit.MUTED)
         status.setTypeface(null, if (hasStoppable) Typeface.BOLD else Typeface.NORMAL)
         val percent = work.percent
@@ -1397,7 +1409,12 @@ class RecoveryActivity : Activity() {
         return listOfNotNull(
             activeTaskJob(),
             ActivityJob("Finding your files", findingDetail, findingLabel, findingAction),
-            ActivityJob("Making files searchable", indexDetail, indexLabel, indexAction)
+            ActivityJob("Making files searchable", indexDetail, indexLabel, indexAction),
+            // The strip shows one line; an idle message (an error, a notice) is readable in full here.
+            statusMessage.takeIf { it.isNotBlank() && it != lastResult?.first }?.let { ActivityJob("Message", it, null, null) },
+            lastResult?.let { (text, at) ->
+                ActivityJob("Last result", text + " · " + android.text.format.DateFormat.getTimeFormat(this).format(java.util.Date(at)), null, null)
+            }
         )
     }
 
@@ -1463,7 +1480,7 @@ class RecoveryActivity : Activity() {
         }
         val text = UiKit.vertical(this)
         text.addView(UiKit.label(this, job.title, UiKit.TEXT_BODY, UiKit.INK, bold = true))
-        text.addView(UiKit.label(this, job.detail, UiKit.TEXT_META, UiKit.MUTED).apply { tag = job.title; maxLines = 3 })
+        text.addView(UiKit.label(this, job.detail, UiKit.TEXT_META, UiKit.MUTED).apply { tag = job.title; maxLines = 6 })
         row.addView(text, LinearLayout.LayoutParams(0, -2, 1f))
         if (job.actionLabel != null && job.action != null) {
             row.addView(
@@ -4322,7 +4339,7 @@ class RecoveryActivity : Activity() {
                 refreshCatalogView()
                 activeGoalPlanId = planId
                 reloadGoalPlans()
-                setStatus(report.summary)
+                showResult(report.summary)
                 render(false)
                 if (report.driveHandoffs.isNotEmpty()) {
                     val actionIdByPath = report.driveHandoffs.associate { it.item.path to it.actionId }
@@ -5281,7 +5298,7 @@ class RecoveryActivity : Activity() {
                     refreshCatalogView()
                     if (removed.isNotEmpty() && !analyzing) scan(errors.isNotEmpty())
                     val headline = "Deleted ${removed.size} local ${if (removed.size == 1) "file" else "files"} · ${bytes(freedBytes)} freed"
-                    setStatus(headline)
+                    showResult(headline)
                     render(false)
                     val summary = buildString {
                         append(headline)
@@ -5919,7 +5936,7 @@ class RecoveryActivity : Activity() {
                 cleanupGroups = emptyList()
                 cleanupReviews.clear()
                 invalidateBrowse()
-                setStatus(report)
+                showResult(report)
                 if ((completedFolders > 0 || allProcessedChanges.isNotEmpty()) && searchTerm.isNotEmpty()) {
                     searchDetail = "Files changed · refresh search"
                 }
@@ -6077,7 +6094,7 @@ class RecoveryActivity : Activity() {
                 cleanupGroups = emptyList()
                 cleanupReviews.clear()
                 invalidateBrowse()
-                setStatus(report)
+                showResult(report)
                 if (removed.isNotEmpty() && searchTerm.isNotEmpty()) searchDetail = "Files changed · refresh search"
                 render(false)
                 refreshCatalogView()
@@ -6325,6 +6342,7 @@ class RecoveryActivity : Activity() {
         tearingDown = true
         DriveTransferService.removeListener(driveTransferListener)
         phoneStatusHandler.removeCallbacks(phoneStatusTick)
+        resultHandler.removeCallbacks(clearResult)
         phoneStatusExecutor.shutdown() // lets a status save already queued by onStop finish
         stopAll()
         browseWorker.shutdownNow()
@@ -6347,6 +6365,7 @@ class RecoveryActivity : Activity() {
 
     companion object {
         const val RESCAN_LABEL = "Rescan storage"
+        const val RESULT_LINGER_MS = 6_000L
         internal fun duplicateOffloadTargets(members: List<Recovery.Item>, selectedPaths: Set<String>): List<Recovery.Item> {
             val picked = members.filter { it.path in selectedPaths }
             return if (picked.isNotEmpty()) picked else members.drop(1)

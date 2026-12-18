@@ -364,6 +364,21 @@ class LocalScreenshots {
                 s.tap("Build local plan (\$0)")
                 s.waitFor("delete plan", 60) { s.texts().contains("Refine with Claude (Batch 1)") }
                 s.shot("goals-delete-plan")
+                // An upload and a text search running over the planner, as seen on the phone.
+                run {
+                    val f = RecoveryActivity::class.java.getDeclaredField("liveDriveBanner").apply { isAccessible = true }
+                    (f.get(s.activity) as DriveFlowUi.LiveBannerHolder).bind(
+                        DriveTransferService.ProgressState(
+                            running = true, accountEmail = "someone@example.com", destinationLabel = "Videos (device)",
+                            currentIndex = 1, totalItems = 1, currentFileName = "clip.mp4", stage = "Uploading clip.mp4",
+                            itemSent = 424L shl 20, itemTotal = 1340L shl 20, batchSent = 424L shl 20, batchTotal = 1340L shl 20,
+                            bytesPerSecond = 3_310_000L, etaSeconds = 277L
+                        ),
+                        visibleOnCurrentPage = true
+                    )
+                    s.shot("goals-delete-plan-upload")
+                    (f.get(s.activity) as DriveFlowUi.LiveBannerHolder).bind(DriveTransferService.ProgressState(), visibleOnCurrentPage = true)
+                }
                 s.tap("Refine with Claude (Batch 1)")
                 s.waitFor("batch picker") { s.dialog()?.let { d -> s.views(d.window!!.decorView).any { it is RadioButton } } == true }
                 s.shot("goals-batch-picker")

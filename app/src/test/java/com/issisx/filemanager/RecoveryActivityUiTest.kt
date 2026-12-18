@@ -805,6 +805,88 @@ class RecoveryActivityUiTest {
     }
 
     @Test
+    @Config(sdk = [35], qualifiers = "w310dp-h760dp-xhdpi")
+    fun uploadBannerIsOneSlimLineOnOtherPages() {
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
+        try {
+            val activity = controller.get()
+            var opened = 0
+            var paused = 0
+            val banner = DriveFlowUi.LiveBannerHolder(activity).apply { attachActions({ opened++ }, { paused++ }) }
+            val state = DriveTransferService.ProgressState(
+                running = true,
+                accountEmail = "tester@example.com",
+                destinationLabel = "Videos (device) · keep subfolders",
+                currentIndex = 1,
+                totalItems = 1,
+                currentFileName = "clip.mp4",
+                stage = "Uploading clip.mp4",
+                itemSent = 424L * 1024 * 1024,
+                itemTotal = 1340L * 1024 * 1024,
+                batchSent = 424L * 1024 * 1024,
+                batchTotal = 1340L * 1024 * 1024,
+                bytesPerSecond = 3_310_000L,
+                etaSeconds = 277L
+            )
+            banner.bind(state, visibleOnCurrentPage = true)
+            measureAndLayout(banner.root, 580, 400)
+            banner.root.measure(
+                View.MeasureSpec.makeMeasureSpec(580, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+            )
+            val texts = visibleTexts(banner.root)
+            assertTrue("Percent shown: $texts", texts.any { it.contains("31%") })
+            // The cover keeps time left; the speed shows where there is room (inner screen).
+            assertTrue("Time left shown: $texts", texts.any { it.contains("4m 37s left") })
+            assertFalse("Account and file details live on Transfers, not here: $texts", texts.any { it.contains("tester@example.com") || it.contains("clip.mp4") })
+            // One 36dp control line plus a 3dp bar and padding: well under the old ~170dp card.
+            assertTrue("Banner height ${banner.root.measuredHeight}px must stay under 52dp (104px)", banner.root.measuredHeight <= 104)
+            collectViews(banner.root).filterIsInstance<Button>().first { it.text == "Pause" }.performClick()
+            banner.root.performClick()
+            assertEquals(1, paused)
+            assertEquals(1, opened)
+            banner.bind(state, visibleOnCurrentPage = false)
+            assertEquals(View.GONE, banner.root.visibility)
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w310dp-h760dp-xhdpi")
+    fun finishedResultClearsFromStripAndStaysInActivity() {
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
+        try {
+            val activity = controller.get()
+            val report = "Deleted 3 of 3 files (12 MB)"
+            RecoveryActivity::class.java.getDeclaredMethod("showResult", String::class.java)
+                .apply { isAccessible = true }.invoke(activity, report)
+            fun statusMessage() = RecoveryActivity::class.java.getDeclaredField("statusMessage")
+                .apply { isAccessible = true }.get(activity) as String
+            assertEquals(report, statusMessage())
+            Shadows.shadowOf(activity.mainLooper).idleFor(java.time.Duration.ofMillis(RecoveryActivity.RESULT_LINGER_MS + 500))
+            // Other work (e.g. the automatic search pass) may take the strip meanwhile; the result must be gone.
+            assertFalse("Result clears from the strip after a moment", statusMessage() == report)
+            @Suppress("UNCHECKED_CAST")
+            val jobs = RecoveryActivity::class.java.getDeclaredMethod("activityJobs")
+                .apply { isAccessible = true }.invoke(activity) as List<Any>
+            val details = jobs.map { job -> job.javaClass.getDeclaredField("detail").apply { isAccessible = true }.get(job) as String }
+            assertTrue("Activity keeps the last result: $details", details.any { it.startsWith(report) })
+            // A long idle message is cut to one line in the strip; Activity shows it whole.
+            val longMessage = "Could not open file: no app on this phone can open this kind of file, try sharing it instead"
+            RecoveryActivity::class.java.getDeclaredMethod("setStatus", String::class.java, Boolean::class.javaPrimitiveType)
+                .apply { isAccessible = true }.invoke(activity, longMessage, false)
+            @Suppress("UNCHECKED_CAST")
+            val jobs2 = RecoveryActivity::class.java.getDeclaredMethod("activityJobs")
+                .apply { isAccessible = true }.invoke(activity) as List<Any>
+            val details2 = jobs2.map { job -> job.javaClass.getDeclaredField("detail").apply { isAccessible = true }.get(job) as String }
+            assertTrue("Activity shows the full idle message: $details2", details2.contains(longMessage))
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
     @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
     fun integratedDriveFolderBrowserNavigatesCreatesFoldersAndConfirmsSelection() {
         val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
@@ -1484,8 +1566,14 @@ class RecoveryActivityUiTest {
             assertTrue("Actual proposed actions must appear before optional paid refinement: $planTexts",
                 proposedIdx >= 0 && refinementIdx > proposedIdx)
             assertTrue("Target folder shown: $planTexts", planTexts.any { it.contains("Documents/Taxes 2026") })
-            assertTrue("Evidence shown: $planTexts", planTexts.any { it.startsWith("Why:") })
-            assertTrue("Uncertainty shown: $planTexts", planTexts.any { it.startsWith("Note:") })
+            // Rows are compact: Why and Note open with a tap on the row.
+            assertFalse("Why stays folded until asked: $planTexts", planTexts.any { it.startsWith("Why:") })
+            var whyRow: View? = collectViews(decor).first { it.contentDescription?.startsWith("Show why for") == true }
+            while (whyRow != null && !whyRow.isClickable) whyRow = whyRow.parent as? View
+            whyRow!!.performClick()
+            val openTexts = waitForText(activity, decor, 720, 1600) { texts -> texts.any { it.startsWith("Why:") } }
+            assertTrue("Evidence shown: $openTexts", openTexts.any { it.startsWith("Why:") })
+            assertTrue("Uncertainty shown: $openTexts", openTexts.any { it.startsWith("Note:") })
 
             // Edit the first action's destination folder inline and verify it updates
             collectViews(decor).filterIsInstance<Button>().first { it.text == "Edit action" }.performClick()
@@ -1537,6 +1625,51 @@ class RecoveryActivityUiTest {
         } catch (t: Throwable) {
             runCatching { controller.pause().stop().destroy() }
             throw t
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w310dp-h760dp-xhdpi")
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE) // real text widths, so ellipsizing is real
+    fun deleteRowsShowWhereEachSameNamedCopyIsWithoutOpeningWhy() {
+        // Made-up names; nothing here comes from a real phone. Same name, same size, and folders that
+        // differ only at the start of a long shared tail: the start must still be visible on the cover.
+        val tail = "Archive/Shared/Clients/Quarterly reports/Final versions"
+        listOf("Download/$tail", "Documents/$tail").forEach { dir ->
+            File(tempStorageRoot, "$dir/zephyr_notes.txt").apply {
+                parentFile?.mkdirs()
+                writeText("Zephyr project notes")
+            }
+        }
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
+        try {
+            val activity = controller.get()
+            val decor = activity.window.decorView
+            waitForText(activity, decor, 620, 1520) { it.contains("Goal planner") }
+            var row: View? = collectViews(decor).filterIsInstance<TextView>().first { it.text == "Goal planner" }
+            while (row != null && !row.isClickable) row = row.parent as? View
+            row!!.performClick()
+            waitForText(activity, decor, 620, 1520) { it.contains("Build local plan ($0)") }
+            collectViews(decor).filterIsInstance<EditText>().first { it.contentDescription == "File management goal" }
+                .setText("Find old Zephyr project files and delete them")
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Build local plan ($0)" }.performClick()
+            val texts = waitForText(activity, decor, 620, 1520) { t -> t.count { it == "zephyr_notes.txt" } >= 2 }
+            assertFalse("Why stays folded: $texts", texts.any { it.startsWith("Why:") })
+            val sources = collectViews(decor).filterIsInstance<TextView>()
+                .filter { it.contentDescription?.startsWith("Delete source ") == true }
+            assertEquals("Both copies listed", 2, sources.size)
+            listOf("Download", "Documents").forEach { top ->
+                val label = sources.firstOrNull { it.text.startsWith("In /$top/$tail · ") }
+                assertNotNull("Full folder of the $top copy on its row: ${sources.map { it.text }}", label)
+                assertTrue("Delete folder may wrap but is never cut", label!!.maxLines == Int.MAX_VALUE && label.ellipsize == null)
+                val layout = label.layout
+                assertNotNull("Row was laid out", layout)
+                // Every character fits on screen: no line is ellipsized and nothing is clipped by maxLines.
+                assertTrue("Folder must not be cut at cover width", (0 until layout.lineCount).all { layout.getEllipsisCount(it) == 0 })
+                assertEquals(label.text.length, layout.getLineEnd(layout.lineCount - 1))
+            }
+        } finally {
+            controller.pause().stop().destroy()
         }
     }
 
