@@ -223,6 +223,39 @@ class LocalScreenshots {
         }
     }
 
+    /** A realistic upload history on the Transfers page: backed up, freed, paused part-way and failed. */
+    private fun seedUploads(s: Session) {
+        val f = RecoveryActivity::class.java.getDeclaredField("offloadJournal").apply { isAccessible = true }
+        val journal = f.get(s.activity) as OffloadJournal
+        val email = "someone@example.com"
+        val gb = 1L shl 30
+        fun e(path: String, bytes: Long, verified: Boolean = true, removed: Boolean = false, dest: String = "Videos (device)",
+              mirror: Boolean = true, status: OffloadJournal.Status? = null, sent: Long? = null, error: String = "", unknown: Boolean = false) =
+            OffloadJournal.Entry(
+                account = "acct-1", path = path, bytes = bytes, modified = 1_700_000_000_000L + bytes % 1000, sha = if (verified || removed) "a".repeat(64) else "",
+                remote = if (verified || removed) "1AbCdEfGhIjKlMnOpQrStUvWxYz012345" else "", session = if (verified || removed) "" else "https://upload.example/s",
+                verified = verified, removed = removed,
+                status = status ?: when { removed -> OffloadJournal.Status.REMOVED; verified -> OffloadJournal.Status.VERIFIED; else -> OffloadJournal.Status.PAUSED },
+                bytesUploaded = sent ?: if (verified || removed) bytes else 0L, lastError = error, updatedAt = 1_700_000_000_000L,
+                accountEmail = email, destFolderId = if (unknown) OffloadJournal.UNKNOWN_DEST_ID else "folder-1", destFolderName = dest, mirrorFolders = mirror
+            )
+        listOf(
+            e("Download/Projects/Archive/Footage_bundle_2023.zip", (1.64 * gb).toLong()),
+            e("DCIM/Screen recordings/Screen_Recording_20230612_113500.mp4", (1.34 * gb).toLong()),
+            e("DCIM/Camera/20240521_201329.mp4", (1.31 * gb).toLong(), removed = true, unknown = true),
+            e("DCIM/Camera/20240611_093012.mp4", (1.12 * gb).toLong(), verified = false, sent = (0.46 * gb).toLong()),
+            e("Download/Old installers/setup_tools_v3.exe", 412L shl 20, verified = false, status = OffloadJournal.Status.FAILED,
+                error = "HTTP 403 storageQuotaExceeded"),
+            e("Documents/Taxes/2024 return final.pdf", 3L shl 20, dest = "Taxes 2024", mirror = false),
+            e("Pictures/Edits/Panorama_lake_full_resolution.jpg", 88L shl 20, dest = "Photos", mirror = false),
+            e("Movies/Family/Birthday party long cut.mp4", (2.4 * gb).toLong(), removed = true),
+            e("Download/Podcasts/Episode_142_full.mp3", 96L shl 20, dest = "Podcasts"),
+            e("DCIM/Camera/20231225_181500.mp4", (0.92 * gb).toLong(), removed = true),
+            e("Documents/Work/Quarterly deck v7.pptx", 41L shl 20, dest = "Work", mirror = false),
+            e("Music/Recordings/Rehearsal take 3.wav", 610L shl 20, dest = "Music")
+        ).forEach { journal.save(it) }
+    }
+
     /** The upload window's Drive folder list and folder-name search, on a fake Drive with sample folders. */
     private fun renderDriveFolderWindow(s: Session, profile: String) {
         if (only != null && "drive" !in only) return
@@ -456,8 +489,15 @@ class LocalScreenshots {
             }
             s.shot("index")
 
+            seedUploads(s)
             s.tap("Transfers")
+            s.waitText("Uploads (12)")
             s.shot("transfers")
+            s.scrollMain(0.45f)
+            s.shot("transfers-lower")
+            s.views(s.decor).firstOrNull { it.contentDescription?.toString() == "Show details for Episode_142_full.mp3" }?.performClick()
+            s.shot("transfers-open")
+            s.scrollMain(0f)
 
             s.tap("Settings")
             s.waitText("Open search index")
