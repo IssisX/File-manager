@@ -865,6 +865,47 @@ class RecoveryActivityUiTest {
             upload.performClick()
             Shadows.shadowOf(activity.mainLooper).idle()
             assertEquals(teamId, confirmedId)
+
+            // The default Offloads shortcut gets the same gate: it already exists, was shared in Drive, and is not a recent.
+            val offloads = client.ensureDefaultOffloadRoot()
+            transport.setFolderShared(offloads.id, true)
+            confirmedId = null
+            val dialog2 = DriveFlowUi.showDestinationBrowserDialog(
+                activity = activity, account = account, items = listOf(item), extraNotes = emptyList(),
+                client = client, journal = journal, ioExecutor = exec, initialMirror = false, initialPromptDelete = true
+            ) { id, _, _, _ -> confirmedId = id }
+            val root2 = dialog2.window!!.decorView
+            val upload2 = dialog2.getButton(AlertDialog.BUTTON_POSITIVE)
+            val deadline2 = System.currentTimeMillis() + 5_000L
+            while (System.currentTimeMillis() < deadline2) {
+                Shadows.shadowOf(activity.mainLooper).idle()
+                measureAndLayout(root2, 700, 1400)
+                if (visibleTexts(root2).contains(DriveOffload.OFFLOAD_ROOT_FOLDER)) break
+                Thread.sleep(20)
+            }
+            transport.failFolderMetaIds.add(offloads.id)
+            collectViews(root2).filterIsInstance<Button>().first { it.text == DriveOffload.OFFLOAD_ROOT_FOLDER }.performClick()
+            val deadline3 = System.currentTimeMillis() + 5_000L
+            while (System.currentTimeMillis() < deadline3) {
+                Shadows.shadowOf(activity.mainLooper).idle()
+                measureAndLayout(root2, 700, 1400)
+                if (visibleTexts(root2).contains(DriveFlowUi.SHARING_CHECK_FAILED_NOTE)) break
+                Thread.sleep(20)
+            }
+            assertTrue("Failed check on the Offloads shortcut is shown: ${visibleTexts(root2)}", visibleTexts(root2).contains(DriveFlowUi.SHARING_CHECK_FAILED_NOTE))
+            assertFalse("Upload stays off for the Offloads shortcut until sharing is known", upload2.isEnabled)
+            transport.failFolderMetaIds.clear()
+            collectViews(root2).filterIsInstance<Button>().first { it.text == "Refresh" }.performClick()
+            val deadline4 = System.currentTimeMillis() + 5_000L
+            while (System.currentTimeMillis() < deadline4) {
+                Shadows.shadowOf(activity.mainLooper).idle()
+                measureAndLayout(root2, 700, 1400)
+                if (visibleTexts(root2).any { it.startsWith(DriveFlowUi.SHARED_DEST_NOTE) }) break
+                Thread.sleep(20)
+            }
+            assertTrue("Shared Offloads folder warns: ${visibleTexts(root2)}", visibleTexts(root2).any { it.startsWith(DriveFlowUi.SHARED_DEST_NOTE) })
+            assertTrue(upload2.isEnabled)
+            dialog2.dismiss()
         } finally {
             exec.shutdownNow()
             journal.close()

@@ -623,7 +623,9 @@ object DriveFlowUi {
                             }
                             selectedDestId = folder.id
                             selectedDestName = pathStack.joinToString(" / ") { it.name }
-                            selectedVisibleToOthers = folder.visibleToOthers
+                            // One gate for every destination: sharing comes only from the fresh read in loadCurrentFolder.
+                            selectedVisibleToOthers = null
+                            sharingCheckFailed = false
                             destinationChosen = true
                             renderQuickChips()
                             updateDestinationSummary()
@@ -683,6 +685,8 @@ object DriveFlowUi {
                         try {
                             val rootFolder = client.ensureDefaultOffloadRoot()
                             val kids = client.listFolders(rootFolder.id)
+                            // It may already exist and have been shared in Drive: read its sharing fresh.
+                            val rootMeta = runCatching { client.getFolder(rootFolder.id) }.getOrNull()
                             activity.runOnUiThread {
                                 if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
                                 if (seq == createSeq) creatingFolder = false
@@ -696,7 +700,8 @@ object DriveFlowUi {
                                 pathStack.clear()
                                 pathStack.add(rootFolder)
                                 selectedDestId = rootFolder.id
-                                selectedVisibleToOthers = false
+                                selectedVisibleToOthers = rootMeta?.visibleToOthers
+                                sharingCheckFailed = rootMeta == null
                                 selectedDestName = rootFolder.name
                                 destinationChosen = true
                                 searchTerm = null
@@ -907,6 +912,8 @@ object DriveFlowUi {
                     try {
                         val created = client.createFolder(raw, parentId)
                         val kids = client.listFolders(created.id)
+                        // A new folder inherits its parent's sharing: read it fresh like any other destination.
+                        val createdMeta = runCatching { client.getFolder(created.id) }.getOrNull()
                         activity.runOnUiThread {
                             if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
                             if (seq == createSeq) creatingFolder = false
@@ -919,8 +926,8 @@ object DriveFlowUi {
                             loadErrorDetail = null
                             pathStack.add(created)
                             selectedDestId = created.id
-                            // A new folder inherits its parent's sharing; at the My Drive top level it is private.
-                            if (created.parentId == null) selectedVisibleToOthers = false
+                            selectedVisibleToOthers = createdMeta?.visibleToOthers
+                            sharingCheckFailed = createdMeta == null
                             selectedDestName = pathStack.joinToString(" / ") { it.name }
                             destinationChosen = true
                             currentFolders = kids

@@ -1479,7 +1479,7 @@ class DriveOffloadTest {
             val fmPath: String,
             var parentId: String?,
             var trashed: Boolean = false,
-            val shared: Boolean = false,
+            @Volatile var shared: Boolean = false,
             val ownedByMe: Boolean = true
         )
 
@@ -1535,6 +1535,11 @@ class DriveOffloadTest {
             val id = "remote_folder_${idSeq.getAndIncrement()}"
             folders[id] = StoredFolder(id, name, "", parentId, shared = shared, ownedByMe = ownedByMe)
             return id
+        }
+
+        /** Shares or unshares a folder, as the owner might do in Drive outside the app. */
+        fun setFolderShared(folderId: String, shared: Boolean) {
+            folders.getValue(folderId).shared = shared
         }
 
         /** A folder someone else owns and shared with this account: Drive shows it with no parent. */
