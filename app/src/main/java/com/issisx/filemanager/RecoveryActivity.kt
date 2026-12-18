@@ -4060,9 +4060,9 @@ class RecoveryActivity : Activity() {
                     val keep: ((List<Recovery.Item>) -> Recovery.Item?)? =
                         if (goal != null && GoalPlanner.parseIntent(goal).exclusions.isNotEmpty()) { live -> GoalPlanner.firstExcludedFile(goal, live) } else null
                     if (goal == null) setStatus("This plan is gone; build it again")
-                    else if (delete) confirmSelectionMutation(paths, emptyList(), null, keep)
+                    else if (delete) confirmSelectionMutation(paths, emptyList(), null, keep, strictMove = true)
                     else if (mutationReady()) pickScope("", "Move to") { destination ->
-                        confirmSelectionMutation(paths, emptyList(), destination, keep)
+                        confirmSelectionMutation(paths, emptyList(), destination, keep, strictMove = true)
                     }
                 },
                 onOpenFolder = { path ->
@@ -5653,7 +5653,8 @@ class RecoveryActivity : Activity() {
         folders: List<String>,
         items: List<Recovery.Item>,
         destination: String?,
-        keepInside: ((List<Recovery.Item>) -> Recovery.Item?)? = null
+        keepInside: ((List<Recovery.Item>) -> Recovery.Item?)? = null,
+        strictMove: Boolean = false
     ) {
         if (folders.isEmpty()) {
             confirmMutation(items, destination)
@@ -5712,7 +5713,7 @@ class RecoveryActivity : Activity() {
             val (validFiles, fileRejected, _) = preflightForDrive(dedupedFiles)
             rejected.addAll(fileRejected)
             return@runLaneTaskWithNext {
-                if (granted()) showSelectionMutationReview(inspected, validFiles, rejected, destination, keepInside)
+                if (granted()) showSelectionMutationReview(inspected, validFiles, rejected, destination, keepInside, strictMove)
             }
         }
     }
@@ -5722,7 +5723,8 @@ class RecoveryActivity : Activity() {
         items: List<Recovery.Item>,
         rejected: List<String>,
         destination: String?,
-        keepInside: ((List<Recovery.Item>) -> Recovery.Item?)? = null
+        keepInside: ((List<Recovery.Item>) -> Recovery.Item?)? = null,
+        strictMove: Boolean = false
     ) {
         val deleting = destination == null
         val nestedFiles = folders.sumOf { it.files.size }
@@ -5795,7 +5797,7 @@ class RecoveryActivity : Activity() {
             .setNegativeButton("Cancel", null)
         if (hasActionable) {
             builder.setPositiveButton(if (deleting) "Delete permanently" else "Move") { _, _ ->
-                mutateSelection(folders, items, destination, keepInside)
+                mutateSelection(folders, items, destination, keepInside, strictMove)
             }
         } else {
             builder.setPositiveButton("OK", null)
@@ -5809,7 +5811,8 @@ class RecoveryActivity : Activity() {
         folders: List<FileActions.FolderInspection>,
         items: List<Recovery.Item>,
         destination: String?,
-        keepInside: ((List<Recovery.Item>) -> Recovery.Item?)? = null
+        keepInside: ((List<Recovery.Item>) -> Recovery.Item?)? = null,
+        strictMove: Boolean = false
     ) {
         if (!mutationReady()) return
         cancelSearch()
@@ -5890,12 +5893,19 @@ class RecoveryActivity : Activity() {
                     } else {
                         // A folder from a goal with exclusions is checked again right before it moves:
                         // a file to keep may have arrived while the review was open.
-                        if (keepInside != null) {
+                        // A folder from a goal plan moves only as it was reviewed: same files, sizes and times,
+                        // and nothing the goal says to keep. Anything new or gone since then asks for a fresh review.
+                        if (strictMove || keepInside != null) {
                             val live = FileActions.inspectFolder(base, f.path)
-                            val kept = keepInside(live.files)
-                            if (kept != null || live.skipped.isNotEmpty()) {
-                                errors.add("${f.path} · " + (kept?.let { "holds ${it.path.removePrefix("${f.path}/")}, which your goal says to keep" }
-                                    ?: "has items that can't be checked; not moved"))
+                            val kept = keepInside?.invoke(live.files)
+                            val problem = when {
+                                kept != null -> "holds ${kept.path.removePrefix("${f.path}/")}, which your goal says to keep"
+                                keepInside != null && live.skipped.isNotEmpty() -> "has items that can't be checked; not moved"
+                                strictMove && !FileActions.sameInventory(f, live) -> "Folder contents changed after review; review again"
+                                else -> null
+                            }
+                            if (problem != null) {
+                                errors.add("${f.path} · $problem")
                                 continue
                             }
                         }

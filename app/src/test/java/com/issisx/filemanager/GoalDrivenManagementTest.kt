@@ -1736,6 +1736,28 @@ class GoalDrivenManagementTest {
     }
 
     @Test
+    fun aFolderThatChangedAfterReviewIsNotMovedAsReviewed() {
+        writeFile("Download/Phoenix Ledger/notes.txt", "n")
+        val reviewed = FileActions.inspectFolder(rootDir, "Download/Phoenix Ledger")
+        assertTrue(FileActions.sameInventory(reviewed, FileActions.inspectFolder(rootDir, "Download/Phoenix Ledger")))
+        // A big file finishes syncing in while the Move dialog is open.
+        writeFile("Download/Phoenix Ledger/clip.mp4", "video")
+        assertFalse(FileActions.sameInventory(reviewed, FileActions.inspectFolder(rootDir, "Download/Phoenix Ledger")))
+    }
+
+    @Test
+    fun aNamedFolderAndAContentFolderBesideItNeverOverlap() {
+        writeFile("Download/archive/Phoenix Ledger/a.txt", "a")
+        writeFile("Download/archive/misc/b.txt", "Phoenix Ledger budget")
+        val plan = GoalPlanner.buildLocalPlan("Find my Phoenix Ledger project folders", "Download", rootDir,
+            Recovery.scan(rootDir), null, store, Haiku.ClaudeModel.HAIKU)
+        val paths = plan.actions.map { it.sourcePath }
+        assertFalse("$paths", "Download/archive" in paths)
+        assertTrue("$paths", "Download/archive/Phoenix Ledger" in paths)
+        assertTrue("No row inside another: $paths", paths.none { p -> paths.any { q -> q != p && p.startsWith("$q/") } })
+    }
+
+    @Test
     fun claudeBatchesAreNotStartedOnAFolderPlan() {
         writeFile("Download/Phoenix Ledger/a.txt", "a")
         val snap = Recovery.scan(rootDir)
