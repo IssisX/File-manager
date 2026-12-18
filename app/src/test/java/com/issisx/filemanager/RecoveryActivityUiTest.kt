@@ -358,6 +358,77 @@ class RecoveryActivityUiTest {
         }
     }
 
+    /** Taps (real touch events) on the compact rows: the icon/checkbox zone selects, the name opens. */
+    private fun tapSelectsAndNameOpens(widthPx: Int, heightPx: Int) {
+        val dir = File(tempStorageRoot, "TapFixture")
+        File(dir, "TapPack/inner_note.txt").apply { parentFile!!.mkdirs(); writeText("inside") }
+        File(dir, "tap_me.txt").writeText("row")
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also {
+            it.get().automaticIndexDownloadModelForTest = false
+        }.start().resume().visible()
+        try {
+            val activity = controller.get()
+            val decor = activity.window.decorView
+            waitForText(activity, decor, widthPx, heightPx) { it.contains("Files") }
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Files" }.performClick()
+            waitForText(activity, decor, widthPx, heightPx) { it.contains("TapFixture") }
+            clickRow(decor, "TapFixture")
+            waitForText(activity, decor, widthPx, heightPx) { it.contains("TapPack") && it.contains("tap_me.txt") }
+
+            fun tapAt(v: View, fx: Float) {
+                // Position within the decor, from the layout itself (no window is attached here).
+                var x = v.width * fx
+                var y = v.height / 2f
+                var cur: View = v
+                while (cur !== decor) {
+                    x += cur.left - (cur.parent as View).scrollX
+                    y += cur.top - (cur.parent as View).scrollY
+                    cur = cur.parent as View
+                }
+                val t = android.os.SystemClock.uptimeMillis()
+                decor.dispatchTouchEvent(android.view.MotionEvent.obtain(t, t, android.view.MotionEvent.ACTION_DOWN, x, y, 0))
+                decor.dispatchTouchEvent(android.view.MotionEvent.obtain(t, t + 40, android.view.MotionEvent.ACTION_UP, x, y, 0))
+                Shadows.shadowOf(activity.mainLooper).idle()
+                measureAndLayout(decor, widthPx, heightPx)
+            }
+
+            // Tap the folder icon (not the drawn checkbox): it selects and stays in this folder.
+            val folderBox = collectViews(decor).filterIsInstance<CheckBox>().first { it.contentDescription == "Select folder TapPack" }
+            val zone = folderBox.parent as View
+            val folderIcon = (zone as ViewGroup).getChildAt(1)
+            assertTrue("Selection zone must be at least 48dp wide (${zone.width}px)", zone.width >= 96)
+            tapAt(folderIcon, 0.5f)
+            assertTrue("Tapping the folder icon must select it", folderBox.isChecked)
+            assertTrue("Selecting must not open the folder", visibleTexts(decor).contains("tap_me.txt"))
+            // Tap the gap between checkbox and icon: still selection, so it toggles back off.
+            tapAt(zone, 0.55f)
+            assertFalse("Tapping the selection zone again must clear it", folderBox.isChecked)
+
+            // Tap the file's icon: selects the file.
+            val fileBox = collectViews(decor).filterIsInstance<CheckBox>().first { it.contentDescription == "Select tap_me.txt" }
+            tapAt((fileBox.parent as ViewGroup).getChildAt(1), 0.5f)
+            assertTrue("Tapping the file icon must select it", fileBox.isChecked)
+            tapAt(fileBox, 0.5f)
+            assertFalse("Tapping the checkbox clears it", fileBox.isChecked)
+
+            // With nothing selected, tapping the folder name opens it.
+            val name = collectViews(decor).filterIsInstance<TextView>().first { it.text == "TapPack" }
+            tapAt(name, 0.3f)
+            waitForText(activity, decor, widthPx, heightPx) { it.contains("inner_note.txt") }
+            assertTrue("Tapping the name must open the folder", visibleTexts(decor).contains("inner_note.txt"))
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w310dp-h760dp-xhdpi")
+    fun coverRowsTapIconToSelectAndNameToOpen() = tapSelectsAndNameOpens(620, 1520)
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w594dp-h700dp-xhdpi")
+    fun innerTableRowsTapIconToSelectAndNameToOpen() = tapSelectsAndNameOpens(1188, 1400)
+
     @Test
     @Config(sdk = [35], qualifiers = "w700dp-h780dp-xhdpi")
     fun wideListRestoresScrollAfterLeavingAndReturning() {
@@ -2085,7 +2156,8 @@ class RecoveryActivityUiTest {
             while (lr != null && !lr.isClickable) lr = lr.parent as? View
             lr!!.performClick()
             waitForText(activity, decor, 720, 1600) { it.contains("More ▾") }
-            val largestButtons = collectViews(decor).filterIsInstance<Button>().filter { it.visibility == View.VISIBLE && it.width > 0 }
+            // Row checkboxes are excluded: their tap target is the wider icon zone (tapped in the row tests).
+            val largestButtons = collectViews(decor).filterIsInstance<Button>().filter { it.visibility == View.VISIBLE && it.width > 0 && it !is CheckBox }
             for (b in largestButtons) {
                 assertTrue("Button '${b.text}' height ${b.height}px < 80px (40dp)", b.height >= 80)
                 assertTrue("Button '${b.text}' must preserve RippleDrawable", b.background is RippleDrawable)
@@ -2748,7 +2820,7 @@ class RecoveryActivityUiTest {
             measureAndLayout(decor, 720, 1600)
             assertTrue(
                 "Selection bar must report 2 folders selected: ${visibleTexts(decor)}",
-                visibleTexts(decor).any { it.startsWith("2 folders selected") }
+                visibleTexts(decor).any { it.startsWith("2 folders selected") || it.startsWith("2 folders · ") }
             )
 
             collectViews(decor).filterIsInstance<Button>().last { it.visibility == View.VISIBLE && it.text == "More ▾" }.performClick()

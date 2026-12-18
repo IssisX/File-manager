@@ -186,6 +186,7 @@ class RecoveryActivity : Activity() {
     private var liveDriveCard: DriveFlowUi.LiveCardHolder? = null
     private var lastWideLayout = false
     private var lastHeaderSearch = false
+    private var lastTwoColumns = false
 
     private var gridMode = false
     private fun activeFileView(): AbsListView = when {
@@ -351,6 +352,7 @@ class RecoveryActivity : Activity() {
         val hPad = UiKit.horizontalContentPadding(this, 12)
         lastWideLayout = UiKit.isWideScreen(this)
         lastHeaderSearch = UiKit.headerFitsSearch(this)
+        lastTwoColumns = twoColumnList()
         root = UiKit.vertical(this).apply { setBackgroundColor(UiKit.BG) }
         setContentView(root)
         root.setOnApplyWindowInsetsListener { v, insets ->
@@ -784,10 +786,13 @@ class RecoveryActivity : Activity() {
         super.onConfigurationChanged(newConfig)
         val wideNow = UiKit.isWideScreen(this)
         val headerSearchNow = UiKit.headerFitsSearch(this)
+        val twoColumnsNow = twoColumnList()
         applyResponsiveMetrics()
-        if (uiReady && (wideNow != lastWideLayout || headerSearchNow != lastHeaderSearch)) {
+        // Each breakpoint changes the list layout; render(false) keeps the top visible row.
+        if (uiReady && (wideNow != lastWideLayout || headerSearchNow != lastHeaderSearch || twoColumnsNow != lastTwoColumns)) {
             lastWideLayout = wideNow
             lastHeaderSearch = headerSearchNow
+            lastTwoColumns = twoColumnsNow
             render(false)
         }
     }
@@ -1560,7 +1565,8 @@ class RecoveryActivity : Activity() {
         selectionLabel.text = buildString {
             append(UiKit.plural(selectedFolders.size, "folder"))
             if (selected.isEmpty()) {
-                append(" selected")
+                // The bar already says this is a selection; the cover needs the room for the size.
+                if (UiKit.headerFitsSearch(this@RecoveryActivity)) append(" selected")
                 if (allFoldersKnown && folderBytes > 0L) append(" · ").append(bytes(folderBytes))
             } else {
                 append(", ").append(UiKit.plural(selected.size, "file"))
@@ -1641,7 +1647,7 @@ class RecoveryActivity : Activity() {
         scroll.visibility = if (showList) View.GONE else View.VISIBLE
         listPanel.visibility = if (showList) View.VISIBLE else View.GONE
         // Two columns only on tablet widths; the Fold inner screen gets one column of table rows.
-        val wideList = showList && !gridMode && resources.configuration.screenWidthDp >= 840
+        val wideList = showList && !gridMode && twoColumnList()
         fileList.visibility = if (gridMode || wideList) View.GONE else View.VISIBLE
         fileGrid.visibility = if (gridMode) View.VISIBLE else View.GONE
         if (::fileColumns.isInitialized) fileColumns.visibility = if (wideList) View.VISIBLE else View.GONE
@@ -2026,23 +2032,38 @@ class RecoveryActivity : Activity() {
     private val rowNameFace: Typeface by lazy { Typeface.create("sans-serif-medium", Typeface.NORMAL) }
 
     /** One-line rows with right-aligned columns once the screen has the width (Fold inner). */
-    private fun tableRows(): Boolean = UiKit.headerFitsSearch(this)
+    private fun tableRows(): Boolean = UiKit.headerFitsSearch(this) && !twoColumnList()
+
+    /** Tablet widths split the list in two; each half is too narrow for table columns. */
+    private fun twoColumnList(): Boolean = resources.configuration.screenWidthDp >= 840
+
+    /**
+     * The checkbox and the icon beside it form one selection target the full height of the row,
+     * so a compact row still has a tap area (~70dp wide) that selects instead of opening.
+     */
+    private fun selectZone(checkbox: CheckBox, icon: ImageView): LinearLayout =
+        UiKit.horizontal(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(checkbox, LinearLayout.LayoutParams(dp(36), dp(36)))
+            addView(icon, LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginStart = dp(4); marginEnd = dp(10) })
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            setOnClickListener { checkbox.toggle() }
+        }
 
     private fun createFolderRowHolder(): FolderRowHolder {
         val table = tableRows()
         val outer = UiKit.vertical(this)
         val row = UiKit.horizontal(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(if (table) 40 else 44)
+            minimumHeight = dp(if (table) 36 else 40)
             setPadding(0, if (table) 0 else dp(2), dp(6), if (table) 0 else dp(2))
         }
         val checkbox = CheckBox(this).apply {
             buttonTintList = ColorStateList.valueOf(UiKit.ACCENT)
         }
-        row.addView(checkbox, LinearLayout.LayoutParams(dp(36), dp(if (table) 36 else UiKit.CONTROL)))
         row.addView(
-            UiKit.icon(this, R.drawable.ic_folder_outline, UiKit.FOLDER_TINT),
-            LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginStart = dp(4); marginEnd = dp(10) }
+            selectZone(checkbox, UiKit.icon(this, R.drawable.ic_folder_outline, UiKit.FOLDER_TINT)),
+            LinearLayout.LayoutParams(-2, -1)
         )
         val nameLabel = UiKit.label(this, "", 14f, UiKit.INK).apply {
             typeface = rowNameFace
@@ -2103,6 +2124,15 @@ class RecoveryActivity : Activity() {
         val isChosen = !isHome && path in selectedFolders
         holder.row.background = UiKit.rippleRound(this, if (isHome) UiKit.SURFACE else if (isChosen) UiKit.RAISED else UiKit.BG, 8)
         holder.checkbox.setOnCheckedChangeListener(null)
+        // Home lists folders to open, not to select: there the icon is part of the row's tap.
+        (holder.checkbox.parent as? View)?.let { zone ->
+            if (isHome) {
+                zone.setOnClickListener(null)
+                zone.isClickable = false
+            } else {
+                zone.setOnClickListener { holder.checkbox.toggle() }
+            }
+        }
         if (isHome) {
             holder.checkbox.visibility = View.GONE
             holder.checkbox.isChecked = false
@@ -2164,18 +2194,14 @@ class RecoveryActivity : Activity() {
         val outer = UiKit.vertical(this)
         val row = UiKit.horizontal(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(if (table) 40 else 44)
+            minimumHeight = dp(if (table) 36 else 40)
             setPadding(0, if (table) 0 else dp(3), dp(6), if (table) 0 else dp(3))
         }
         val checkbox = CheckBox(this).apply {
             buttonTintList = ColorStateList.valueOf(UiKit.ACCENT)
         }
-        row.addView(checkbox, LinearLayout.LayoutParams(dp(36), dp(if (table) 36 else UiKit.CONTROL)))
         val iconBadge = UiKit.icon(this, R.drawable.ic_file_outline, UiKit.FILE_TINT)
-        row.addView(
-            iconBadge,
-            LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginStart = dp(4); marginEnd = dp(10) }
-        )
+        row.addView(selectZone(checkbox, iconBadge), LinearLayout.LayoutParams(-2, -1))
         // Narrow (cover): name may take two lines, details below. Wide: one line, details in
         // right-aligned columns like a desktop file list.
         val nameLabel = UiKit.label(this, "", 14f, UiKit.INK).apply {
