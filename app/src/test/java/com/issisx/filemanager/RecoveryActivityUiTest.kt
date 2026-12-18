@@ -909,6 +909,26 @@ class RecoveryActivityUiTest {
             val done = waitForText(activity, decor, 720, 1600) { it.contains("Everything") }
             assertTrue("Says a changed file was left out: $done", done.any { it.contains("1 changed file left out") })
             assertTrue("Group holds only unchanged files: $done", done.any { it.startsWith("${total - 1} file") })
+
+            // 3) Every grouped file changed while Claude answered: the page says so instead of looking untouched.
+            activity.haikuTransportForTest = object : Haiku.Transport {
+                override fun post(url: String, apiKey: String, payload: String): Pair<Int, String> {
+                    val request = org.json.JSONObject(org.json.JSONObject(payload).getJSONArray("messages").getJSONObject(0).getString("content"))
+                    val files = request.getJSONArray("files")
+                    for (i in 0 until files.length()) File(tempStorageRoot, files.getJSONObject(i).getString("path")).appendBytes(byteArrayOf(9))
+                    val inner = org.json.JSONObject().put("groups", org.json.JSONArray().put(
+                        org.json.JSONObject().put("title", "Gone").put("reason", "All files.").put("refs", org.json.JSONArray((1..files.length()).toList()))
+                    )).toString()
+                    return 200 to org.json.JSONObject().put("stop_reason", "end_turn")
+                        .put("content", org.json.JSONArray().put(org.json.JSONObject().put("type", "text").put("text", inner)))
+                        .put("usage", org.json.JSONObject().put("input_tokens", 500).put("output_tokens", 40)).toString()
+                }
+            }
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Organize with Haiku" }.performClick()
+            approval().getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+            val none = waitForText(activity, decor, 720, 1600) { it.contains("Claude didn't finish") }
+            assertTrue("Explains that nothing was kept: $none", none.any { it.contains("every file it grouped changed") })
+            assertFalse("No first-use card after a paid run: $none", none.contains("Organize scattered files"))
         } finally {
             ApiKeyStore.keyOverrideForTest = null
             controller.pause().stop().destroy()

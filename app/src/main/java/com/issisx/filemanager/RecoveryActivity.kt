@@ -4206,6 +4206,13 @@ class RecoveryActivity : Activity() {
                                 aiGroups = groups
                                 openedGroup = null
                                 groupDetail = "${items.size} files reviewed · ${response.usage}$leftOut"
+                                // A charged run that kept nothing still says what happened, instead of the first-use card.
+                                if (groups.isEmpty()) groupsOutcome = GroupsOutcome(
+                                    failed = true,
+                                    text = if (changedDuring > 0) "Claude answered (${response.usage}), but every file it grouped changed while it worked, so nothing was kept. Tap Organize again."
+                                    else "Claude answered (${response.usage}) but suggested no groups. Try other words or Sonnet.",
+                                    sent = true
+                                )
                                 page = "Groups"
                                 limit = 80
                                 render()
