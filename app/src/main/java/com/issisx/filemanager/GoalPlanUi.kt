@@ -699,7 +699,13 @@ object GoalPlanUi {
         line2.addView(
             UiKit.label(
                 activity,
-                if (applied) "Applied → /${action.execResultPath}" else "→ ${action.targetSummary()}",
+                when {
+                    applied -> "Applied → /${action.execResultPath}"
+                    // A delete names where the file is, so same-named copies can be told apart before choosing.
+                    isDelete -> "In " + action.sourcePath.substringBeforeLast('/', "").let { if (it.isEmpty()) "Internal storage" else "/$it" } +
+                        " · ${UiKit.formatBytes(activity, action.sourceBytes)}"
+                    else -> "→ ${action.targetSummary()}"
+                },
                 12f,
                 when {
                     applied -> UiKit.SUCCESS

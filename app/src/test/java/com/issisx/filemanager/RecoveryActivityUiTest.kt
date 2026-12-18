@@ -872,6 +872,15 @@ class RecoveryActivityUiTest {
                 .apply { isAccessible = true }.invoke(activity) as List<Any>
             val details = jobs.map { job -> job.javaClass.getDeclaredField("detail").apply { isAccessible = true }.get(job) as String }
             assertTrue("Activity keeps the last result: $details", details.any { it.startsWith(report) })
+            // A long idle message is cut to one line in the strip; Activity shows it whole.
+            val longMessage = "Could not open file: no app on this phone can open this kind of file, try sharing it instead"
+            RecoveryActivity::class.java.getDeclaredMethod("setStatus", String::class.java, Boolean::class.javaPrimitiveType)
+                .apply { isAccessible = true }.invoke(activity, longMessage, false)
+            @Suppress("UNCHECKED_CAST")
+            val jobs2 = RecoveryActivity::class.java.getDeclaredMethod("activityJobs")
+                .apply { isAccessible = true }.invoke(activity) as List<Any>
+            val details2 = jobs2.map { job -> job.javaClass.getDeclaredField("detail").apply { isAccessible = true }.get(job) as String }
+            assertTrue("Activity shows the full idle message: $details2", details2.contains(longMessage))
         } finally {
             controller.pause().stop().destroy()
         }
@@ -1616,6 +1625,37 @@ class RecoveryActivityUiTest {
         } catch (t: Throwable) {
             runCatching { controller.pause().stop().destroy() }
             throw t
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w310dp-h760dp-xhdpi")
+    fun deleteRowsShowWhereEachSameNamedCopyIsWithoutOpeningWhy() {
+        // Made-up names; nothing here comes from a real phone.
+        listOf("Download", "Documents/Old").forEach { dir ->
+            File(tempStorageRoot, "$dir/zephyr_notes.txt").apply {
+                parentFile?.mkdirs()
+                writeText("Zephyr project notes")
+            }
+        }
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
+        try {
+            val activity = controller.get()
+            val decor = activity.window.decorView
+            waitForText(activity, decor, 620, 1520) { it.contains("Goal planner") }
+            var row: View? = collectViews(decor).filterIsInstance<TextView>().first { it.text == "Goal planner" }
+            while (row != null && !row.isClickable) row = row.parent as? View
+            row!!.performClick()
+            waitForText(activity, decor, 620, 1520) { it.contains("Build local plan ($0)") }
+            collectViews(decor).filterIsInstance<EditText>().first { it.contentDescription == "File management goal" }
+                .setText("Find old Zephyr project files and delete them")
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Build local plan ($0)" }.performClick()
+            val texts = waitForText(activity, decor, 620, 1520) { t -> t.count { it == "zephyr_notes.txt" } >= 2 }
+            assertFalse("Why stays folded: $texts", texts.any { it.startsWith("Why:") })
+            assertTrue("First copy's folder shown on its row: $texts", texts.any { it.startsWith("In /Download · ") })
+            assertTrue("Second copy's folder shown on its row: $texts", texts.any { it.startsWith("In /Documents/Old · ") })
+        } finally {
+            controller.pause().stop().destroy()
         }
     }
 

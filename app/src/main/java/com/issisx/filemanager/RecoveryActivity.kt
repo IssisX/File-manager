@@ -1410,6 +1410,8 @@ class RecoveryActivity : Activity() {
             activeTaskJob(),
             ActivityJob("Finding your files", findingDetail, findingLabel, findingAction),
             ActivityJob("Making files searchable", indexDetail, indexLabel, indexAction),
+            // The strip shows one line; an idle message (an error, a notice) is readable in full here.
+            statusMessage.takeIf { it.isNotBlank() && it != lastResult?.first }?.let { ActivityJob("Message", it, null, null) },
             lastResult?.let { (text, at) ->
                 ActivityJob("Last result", text + " · " + android.text.format.DateFormat.getTimeFormat(this).format(java.util.Date(at)), null, null)
             }
@@ -1478,7 +1480,7 @@ class RecoveryActivity : Activity() {
         }
         val text = UiKit.vertical(this)
         text.addView(UiKit.label(this, job.title, UiKit.TEXT_BODY, UiKit.INK, bold = true))
-        text.addView(UiKit.label(this, job.detail, UiKit.TEXT_META, UiKit.MUTED).apply { tag = job.title; maxLines = 3 })
+        text.addView(UiKit.label(this, job.detail, UiKit.TEXT_META, UiKit.MUTED).apply { tag = job.title; maxLines = 6 })
         row.addView(text, LinearLayout.LayoutParams(0, -2, 1f))
         if (job.actionLabel != null && job.action != null) {
             row.addView(
