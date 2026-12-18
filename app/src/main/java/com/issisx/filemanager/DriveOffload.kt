@@ -30,12 +30,19 @@ class DriveOffload(
     private val cancelled = AtomicBoolean(false)
 
     companion object {
-        const val SCOPE = "https://www.googleapis.com/auth/drive.file"
+        /**
+         * Full Drive access, so the app's own folder list can show and search every folder in My Drive.
+         * The narrower drive.file scope only showed app-made folders and needed Google's Play services
+         * picker to reach any other folder; that picker could not be steered and often returned nothing.
+         */
+        const val SCOPE = "https://www.googleapis.com/auth/drive"
         const val OFFLOAD_ROOT_FOLDER = "File Manager Offloads"
         private const val STATUS_FOLDER_KEY = "\u0000fm-phone-status"
         private const val STATUS_PROP = "fm_kind"
         private const val STATUS_VALUE = "phone_status"
         private const val FOLDER_MIME = "application/vnd.google-apps.folder"
+        /** Up to 20,000 folders are read for name search before it says the search was partial. */
+        private const val MAX_FOLDER_INDEX_PAGES = 20
         private const val API = "https://www.googleapis.com/drive/v3"
         private const val UPLOAD = "https://www.googleapis.com/upload/drive/v3/files"
         private const val FIELDS = "id,name,size,sha256Checksum,trashed,ownedByMe,parents,capabilities(canDownload)"
@@ -129,8 +136,20 @@ class DriveOffload(
     data class DriveFolder(
         val id: String,
         val name: String,
-        val parentId: String? = null
-    )
+        val parentId: String? = null,
+        /** Where a search result sits, e.g. "My Drive" or the parent folder's name; null when unknown. */
+        val location: String? = null,
+        /** True when Drive reports the folder is shared: files put in it are visible to the people it is shared with. */
+        val shared: Boolean = false,
+        /** False for a folder someone else owns (for example one shared with this account). */
+        val ownedByMe: Boolean = true
+    ) {
+        /** Files uploaded here can be seen by other people. */
+        val visibleToOthers: Boolean get() = shared || !ownedByMe
+    }
+
+    /** Folder-name search results; [complete] is false when the account has more folders than were read. */
+    data class FolderSearch(val folders: List<DriveFolder>, val complete: Boolean)
 
     data class TransferTarget(
         val item: Recovery.Item,
@@ -582,7 +601,7 @@ class DriveOffload(
         while (true) {
             checkActive()
             val tokenSuffix = if (pageToken != null) "&pageToken=${URLEncoder.encode(pageToken, "UTF-8")}" else ""
-            val url = "$API/files?q=$encoded&spaces=drive&fields=nextPageToken,files(id,name,parents)&orderBy=name&pageSize=100$tokenSuffix"
+            val url = "$API/files?q=$encoded&spaces=drive&fields=nextPageToken,files(id,name,parents,shared,ownedByMe)&orderBy=name&pageSize=100$tokenSuffix"
             val json = ok(requestWithRetry(url))
             val arr = json.optJSONArray("files")
             if (arr != null) {
@@ -592,7 +611,15 @@ class DriveOffload(
                     val folderName = obj.optString("name").trim()
                     if (folderId.isEmpty() || folderName.isEmpty() || !seenIds.add(folderId)) continue
                     val pid = obj.optJSONArray("parents")?.optString(0)?.takeIf { it.isNotBlank() && it != "root" } ?: normalizedParent
-                    collected.add(DriveFolder(id = folderId, name = folderName, parentId = pid))
+                    collected.add(
+                        DriveFolder(
+                            id = folderId,
+                            name = folderName,
+                            parentId = pid,
+                            shared = obj.optBoolean("shared", false),
+                            ownedByMe = obj.optBoolean("ownedByMe", true)
+                        )
+                    )
                 }
             }
             val next = json.optString("nextPageToken").trim()
@@ -600,6 +627,101 @@ class DriveOffload(
             pageToken = next
         }
         return collected.sortedWith(compareBy<DriveFolder, String>(String.CASE_INSENSITIVE_ORDER) { it.name }.thenBy { it.id })
+    }
+
+    private class FolderIndex(val folders: List<DriveFolder>, val rootId: String, val complete: Boolean)
+
+    @Volatile private var folderIndex: FolderIndex? = null
+
+    /** Every folder the account can see (its own and ones shared with it), read once per client and reused. */
+    private fun loadFolderIndex(): FolderIndex {
+        folderIndex?.let { return it }
+        val rootId = try {
+            ok(requestWithRetry("$API/files/root?fields=id")).optString("id").trim()
+        } catch (e: DriveException) {
+            if (e.kind == ErrorKind.AUTH_EXPIRED) throw e
+            ""
+        }
+        val q = URLEncoder.encode("mimeType='$FOLDER_MIME' and trashed=false", "UTF-8")
+        val collected = ArrayList<DriveFolder>()
+        val seenIds = HashSet<String>()
+        var pageToken: String? = null
+        var pages = 0
+        var complete = false
+        while (pages < MAX_FOLDER_INDEX_PAGES) {
+            checkActive()
+            val tokenSuffix = pageToken?.let { "&pageToken=${URLEncoder.encode(it, "UTF-8")}" }.orEmpty()
+            val json = ok(requestWithRetry(
+                "$API/files?q=$q&spaces=drive&fields=nextPageToken,files(id,name,parents,shared,ownedByMe)&pageSize=1000$tokenSuffix"
+            ))
+            pages++
+            val arr = json.optJSONArray("files")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val folderId = obj.optString("id").trim()
+                    val folderName = obj.optString("name").trim()
+                    if (folderId.isEmpty() || folderName.isEmpty() || !seenIds.add(folderId)) continue
+                    collected.add(
+                        DriveFolder(
+                            id = folderId,
+                            name = folderName,
+                            parentId = obj.optJSONArray("parents")?.optString(0)?.trim()?.takeIf { it.isNotEmpty() },
+                            shared = obj.optBoolean("shared", false),
+                            ownedByMe = obj.optBoolean("ownedByMe", true)
+                        )
+                    )
+                }
+            }
+            val next = json.optString("nextPageToken").trim()
+            if (next.isEmpty()) {
+                complete = true
+                break
+            }
+            if (next == pageToken) break
+            pageToken = next
+        }
+        return FolderIndex(collected, rootId, complete).also { folderIndex = it }
+    }
+
+    /**
+     * Folders whose name contains [rawTerm] anywhere in it (any part, any case), at most [limit].
+     * Each is labelled with where it sits so same-named folders can be told apart, and carries
+     * Drive's sharing flags so the upload window can say when other people will see uploads.
+     * Google's own `name contains` query only matches the start of words, so the match is done here.
+     */
+    fun searchFolders(rawTerm: String, limit: Int = 60): FolderSearch {
+        checkActive()
+        val term = rawTerm.trim()
+        if (term.isEmpty()) return FolderSearch(emptyList(), true)
+        val index = loadFolderIndex()
+        val byId = index.folders.associateBy { it.id }
+        val matches = index.folders
+            .filter { it.name.contains(term, ignoreCase = true) }
+            .sortedWith(
+                compareBy<DriveFolder> { it.visibleToOthers }
+                    .thenBy { !it.name.startsWith(term, ignoreCase = true) }
+                    .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
+                    .thenBy { it.id }
+            )
+            .take(limit)
+            .map { f ->
+                val pid = f.parentId
+                val inRoot = pid == null || pid == "root" || pid == index.rootId
+                val location = when {
+                    pid != null && inRoot -> "My Drive"
+                    pid != null -> byId[pid]?.name
+                    !f.ownedByMe -> "Shared with you"
+                    else -> null
+                }
+                f.copy(parentId = pid?.takeUnless { inRoot }, location = location)
+            }
+        return FolderSearch(matches, index.complete)
+    }
+
+    /** Forget the folder list read by [searchFolders], e.g. after creating a folder. */
+    fun clearFolderIndex() {
+        folderIndex = null
     }
 
     fun createFolder(rawName: String, parentId: String? = null): DriveFolder {
@@ -639,6 +761,7 @@ class DriveOffload(
         } else {
             id(ok(response).getString("id")).also { require(it == folderId) { "Unexpected Drive folder ID" } }
         }
+        folderIndex = null
         return DriveFolder(id = createdId, name = cleanName, parentId = normalizedParent)
     }
 
@@ -646,7 +769,7 @@ class DriveOffload(
         checkActive()
         val cleanId = id(folderId.trim())
         val r = requestWithRetry(
-            "$API/files/$cleanId?fields=id,name,mimeType,trashed,parents",
+            "$API/files/$cleanId?fields=id,name,mimeType,trashed,parents,shared,ownedByMe",
             acceptCodes = setOf(404)
         )
         if (r.code == 404) {
@@ -666,7 +789,13 @@ class DriveOffload(
         }
         val name = meta.optString("name").trim().ifEmpty { "Selected folder" }
         val parentId = meta.optJSONArray("parents")?.optString(0)?.trim()?.takeIf { it.isNotEmpty() && it != "root" }
-        return DriveFolder(id = cleanId, name = name, parentId = parentId)
+        return DriveFolder(
+            id = cleanId,
+            name = name,
+            parentId = parentId,
+            shared = meta.optBoolean("shared", false),
+            ownedByMe = meta.optBoolean("ownedByMe", true)
+        )
     }
 
     fun ensureDefaultOffloadRoot(): DriveFolder {

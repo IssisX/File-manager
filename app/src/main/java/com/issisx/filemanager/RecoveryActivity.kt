@@ -209,9 +209,6 @@ class RecoveryActivity : Activity() {
 
     // Google Drive state (Google Drive v3 REST API is the sole Drive transfer mechanism)
     private var driveContinuation: ((String) -> Unit)? = null
-    private var driveFolderPickerContinuation: ((String, List<String>) -> Unit)? = null
-    private var driveFolderPickerCancel: (() -> Unit)? = null
-    private var driveFolderPickerError: ((Exception) -> Unit)? = null
     private var pendingDriveStart: (() -> Unit)? = null
     @Volatile private var activeDriveClient: DriveOffload? = null
     private var driveAccount: DriveOffload.Account? = null
@@ -935,6 +932,7 @@ class RecoveryActivity : Activity() {
         if (searchable != null) phoneStatusSample = now to searchable
         val (plans, batches) = runCatching { goalStore.stats() }.getOrDefault(0 to 0)
         val summary = catalogSummary
+        val crash = CrashReport.last(this)
         return PhoneStatus.render(
             PhoneStatus.Facts(
                 writtenAtMillis = System.currentTimeMillis(),
@@ -967,8 +965,11 @@ class RecoveryActivity : Activity() {
                 goalPlans = plans,
                 claudeBatchesDone = batches,
                 claudeKeySaved = keys.configured(),
-                lastCrashTypes = PhoneStatus.crashTypes(CrashReport.last(this)),
-                lastCrashAtMillis = CrashReport.lastAt(this)
+                lastCrashTypes = PhoneStatus.crashTypes(crash),
+                lastCrashAtMillis = CrashReport.lastAt(this),
+                lastCrashFrames = PhoneStatus.crashFrames(crash),
+                lastCrashBuild = PhoneStatus.crashBuild(crash),
+                lastCrashDuring = PhoneStatus.crashScreen(crash)
             )
         )
     }
@@ -4135,12 +4136,8 @@ class RecoveryActivity : Activity() {
         val perBatchCapUsd = first.request.worstCaseUsd
         val options = (listOf(1, 2, 3).filter { it < remaining } + remaining).distinct()
         var chosen = 1
-        // Small amounts keep a third decimal so the estimate and the limit stay distinguishable.
-        fun usd(v: Double) = when {
-            v < 0.001 -> "under $0.001"
-            v < 0.1 -> String.format(Locale.US, "about $%.3f", v)
-            else -> String.format(Locale.US, "about $%.2f", v)
-        }
+        // Same format as the model chips' per-batch price, so the two screens quote matching numbers.
+        fun usd(v: Double) = Haiku.usdAbout(v)
         fun cap(v: Double) = claudeLimitLabel(v)
         fun batches(n: Int) = if (n == 1) "1 batch" else "$n batches"
         fun costLine(n: Int) = "${batches(n)} · up to ${UiKit.plural(minOf(n * GoalPlanner.DEFAULT_AI_BATCH_SIZE, perBatchSize + first.remainingAfterBatch), "file")} · " +
@@ -4545,44 +4542,6 @@ class RecoveryActivity : Activity() {
         .setRequestedScopes(listOf(com.google.android.gms.common.api.Scope(DriveOffload.SCOPE)))
         .build()
 
-    private fun driveFolderPickerRequest(accountEmail: String?): com.google.android.gms.auth.api.identity.AuthorizationRequest {
-        val builder = com.google.android.gms.auth.api.identity.AuthorizationRequest.builder()
-            .setRequestedScopes(listOf(com.google.android.gms.common.api.Scope(DriveOffload.SCOPE)))
-            .setOptOutIncludingGrantedScopes(true)
-            .setPrompt(com.google.android.gms.auth.api.identity.AuthorizationRequest.Prompt.CONSENT)
-            .addResourceParameter(
-                com.google.android.gms.auth.api.identity.AuthorizationRequest.ResourceParameter.PICKER_OAUTH_TRIGGER,
-                "true"
-            )
-            .addResourceParameter(
-                com.google.android.gms.auth.api.identity.AuthorizationRequest.ResourceParameter.PICKER_ALLOW_FOLDER_SELECTION,
-                "true"
-            )
-            .addResourceParameter(
-                com.google.android.gms.auth.api.identity.AuthorizationRequest.ResourceParameter.PICKER_MIMETYPES,
-                "application/vnd.google-apps.folder"
-            )
-        val cleanEmail = accountEmail?.trim().orEmpty()
-        if (cleanEmail.contains("@")) {
-            builder.setAccount(android.accounts.Account(cleanEmail, "com.google"))
-        }
-        return builder.build()
-    }
-
-    private fun parsePickedDriveIds(params: Bundle?): List<String> {
-        if (params == null) return emptyList()
-        val idPattern = Regex("[A-Za-z0-9_-]{1,200}")
-        val rawList = params.getStringArrayList("picked_file_ids")
-            ?: params.getStringArrayList("file_ids")
-        if (!rawList.isNullOrEmpty()) {
-            return rawList.map { it.trim() }.filter { idPattern.matches(it) }.distinct()
-        }
-        val rawCsv = params.getString("picked_file_ids")
-            ?: params.getString("file_ids")
-            ?: return emptyList()
-        return rawCsv.split(',').map { it.trim() }.filter { idPattern.matches(it) }.distinct()
-    }
-
     private fun describeAuthFailure(error: Exception): String {
         val api = error as? com.google.android.gms.common.api.ApiException
         return when (api?.statusCode) {
@@ -4661,115 +4620,7 @@ class RecoveryActivity : Activity() {
     }
 
     internal var driveAuthOverrideForTest: (((String) -> Unit) -> Unit)? = null
-    internal var driveFolderPickerOverrideForTest: (((String, List<String>) -> Unit, () -> Unit, (Exception) -> Unit) -> Unit)? = null
     internal var driveClientFactoryForTest: ((String) -> DriveOffload)? = null
-
-    private fun clearDriveFolderPickerCallbacks() {
-        driveFolderPickerContinuation = null
-        driveFolderPickerCancel = null
-        driveFolderPickerError = null
-    }
-
-    private fun pickDriveFolder(
-        accountEmail: String?,
-        onPicked: (token: String, folderIds: List<String>) -> Unit,
-        onCancel: () -> Unit,
-        onError: (Exception) -> Unit
-    ) {
-        if (driveFolderPickerContinuation != null) {
-            onCancel()
-            return
-        }
-        driveFolderPickerContinuation = onPicked
-        driveFolderPickerCancel = onCancel
-        driveFolderPickerError = onError
-        setStatus("Choose a Google Drive folder…")
-        driveFolderPickerOverrideForTest?.let { override ->
-            override(
-                { token, ids -> acceptDriveFolderPick(token, emptyList(), ids) },
-                { cancelDriveFolderPick() },
-                { err -> failDriveFolderPick(err) }
-            )
-            return
-        }
-        try {
-            com.google.android.gms.auth.api.identity.Identity.getAuthorizationClient(this)
-                .authorize(driveFolderPickerRequest(accountEmail))
-                .addOnSuccessListener(this) { result ->
-                    if (result.hasResolution()) {
-                        val sender = result.pendingIntent?.intentSender
-                        if (sender == null) {
-                            failDriveFolderPick(IllegalStateException("Could not open Google Drive folder picker"))
-                        } else {
-                            try {
-                                startIntentSenderForResult(sender, 973, null, 0, 0, 0)
-                            } catch (e: Exception) {
-                                failDriveFolderPick(e)
-                            }
-                        }
-                    } else {
-                        acceptDriveFolderPick(
-                            result.accessToken,
-                            result.grantedScopes,
-                            parsePickedDriveIds(result.tokenResponseParams)
-                        )
-                    }
-                }
-                .addOnFailureListener(this) { e ->
-                    failDriveFolderPick(e)
-                }
-        } catch (e: Exception) {
-            failDriveFolderPick(e)
-        }
-    }
-
-    private fun cancelDriveFolderPick() {
-        val cb = driveFolderPickerCancel
-        clearDriveFolderPickerCallbacks()
-        setStatus("Folder selection cancelled")
-        cb?.invoke()
-    }
-
-    private fun failDriveFolderPick(error: Exception) {
-        val cb = driveFolderPickerError
-        clearDriveFolderPickerCallbacks()
-        val msg = describeAuthFailure(error)
-        setStatus(msg)
-        cb?.invoke(error)
-        if (error is com.google.android.gms.common.api.ApiException &&
-            error.statusCode == com.google.android.gms.common.api.CommonStatusCodes.DEVELOPER_ERROR
-        ) {
-            handleDriveError(error)
-        }
-    }
-
-    private fun acceptDriveFolderPick(
-        token: String?,
-        grantedScopes: List<String>,
-        pickedIds: List<String>
-    ) {
-        val next = driveFolderPickerContinuation
-        val cancel = driveFolderPickerCancel
-        val err = driveFolderPickerError
-        clearDriveFolderPickerCallbacks()
-        if (next == null) return
-        if (token.isNullOrBlank()) {
-            setStatus("Folder selection cancelled")
-            cancel?.invoke()
-            return
-        }
-        if (grantedScopes.isNotEmpty() && DriveOffload.SCOPE !in grantedScopes) {
-            setStatus("Google Drive file access was not granted")
-            err?.invoke(IllegalStateException("Google Drive file access was not granted"))
-            return
-        }
-        if (pickedIds.isEmpty()) {
-            setStatus("No Google Drive folder was selected")
-            cancel?.invoke()
-            return
-        }
-        next(token, pickedIds)
-    }
 
     private fun driveAuthorize(next: (String) -> Unit) {
         if (!allowed()) return
@@ -4861,23 +4712,6 @@ class RecoveryActivity : Activity() {
                     ) {
                         handleDriveError(e)
                     }
-                }
-            }
-            973 -> {
-                if (resultCode != RESULT_OK) {
-                    cancelDriveFolderPick()
-                    return
-                }
-                try {
-                    val auth = com.google.android.gms.auth.api.identity.Identity.getAuthorizationClient(this)
-                        .getAuthorizationResultFromIntent(data)
-                    acceptDriveFolderPick(
-                        auth.accessToken,
-                        auth.grantedScopes,
-                        parsePickedDriveIds(auth.tokenResponseParams)
-                    )
-                } catch (e: Exception) {
-                    failDriveFolderPick(e)
                 }
             }
             975 -> {
@@ -5052,7 +4886,6 @@ class RecoveryActivity : Activity() {
                 ui {
                     driveAccount = account
                     setStatus("")
-                    var activeToken = token
                     DriveFlowUi.showDestinationBrowserDialog(
                         activity = this,
                         account = account,
@@ -5062,59 +4895,7 @@ class RecoveryActivity : Activity() {
                         journal = offloadJournal,
                         ioExecutor = browseWorker,
                         initialMirror = DriveDestinationStore.mirrorFolders(this),
-                        initialPromptDelete = DriveDestinationStore.promptDeleteAfterVerify(this),
-                        onPickExistingFolder = { onPicked, onCancelled, onFailed ->
-                            pickDriveFolder(
-                                accountEmail = account.email,
-                                onPicked = { pickedToken, folderIds ->
-                                    // Never guess between several returned folders.
-                                    if (folderIds.size != 1) {
-                                        onFailed("Choose exactly one folder in Google's window.", "Picker returned ${folderIds.size} items")
-                                        return@pickDriveFolder
-                                    }
-                                    val chosenId = folderIds.single()
-                                    browseWorker.submit {
-                                        try {
-                                            val verifyClient = driveClientFactoryForTest?.invoke(pickedToken)
-                                                ?: DriveOffload(
-                                                    initialToken = pickedToken,
-                                                    journal = offloadJournal,
-                                                    tokenRefresher = { refreshDriveTokenSync() },
-                                                    expectedAccountId = account.id
-                                                )
-                                            val pickedAccount = verifyClient.account()
-                                            require(pickedAccount.id == account.id) {
-                                                "You selected a folder from another Google account. Choose a folder in ${account.email}."
-                                            }
-                                            val folder = verifyClient.getFolder(chosenId)
-                                            ui {
-                                                if (pickedToken.isNotBlank()) {
-                                                    activeToken = pickedToken
-                                                    client.updateToken(pickedToken)
-                                                }
-                                                setStatus("Selected ${folder.name}")
-                                                onPicked(folder, pickedToken)
-                                            }
-                                        } catch (e: Exception) {
-                                            val plain = if (e is DriveOffload.DriveException && e.kind == DriveOffload.ErrorKind.AUTH_EXPIRED) {
-                                                "You selected a folder from another Google account. Choose a folder in ${account.email}."
-                                            } else {
-                                                e.message ?: "Could not open the selected Google Drive folder"
-                                            }
-                                            val tech = (e as? DriveOffload.DriveException)?.technicalDetail
-                                            ui {
-                                                setStatus(plain)
-                                                onFailed(plain, tech)
-                                            }
-                                        }
-                                    }
-                                },
-                                onCancel = { onCancelled() },
-                                onError = { err ->
-                                    onFailed(describeAuthFailure(err), (err as? com.google.android.gms.common.api.ApiException)?.let { "Google Play Services status code: ${it.statusCode}" })
-                                }
-                            )
-                        }
+                        initialPromptDelete = DriveDestinationStore.promptDeleteAfterVerify(this)
                     ) { destId, destName, mirrorFolders, promptDelete ->
                         val targets = items.map {
                             DriveOffload.TransferTarget(
@@ -5124,7 +4905,7 @@ class RecoveryActivity : Activity() {
                                 mirrorFolders = mirrorFolders
                             )
                         }
-                        uploadDriveTargets(activeToken, account, targets, extraNotes, promptDelete, goalHandoff)
+                        uploadDriveTargets(token, account, targets, extraNotes, promptDelete, goalHandoff)
                     }
                 }
             } catch (e: InterruptedException) {

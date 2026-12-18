@@ -1310,28 +1310,62 @@ class DriveOffloadTest {
     }
 
     @Test
-    fun pickerGrantedExistingFolderReceivesVerifiedUploadUnderDriveFileScope() {
-        assertEquals("https://www.googleapis.com/auth/drive.file", DriveOffload.SCOPE)
+    fun existingDriveFolderIsListedSearchableAndReceivesVerifiedUploadUnderFullDriveScope() {
+        assertEquals("https://www.googleapis.com/auth/drive", DriveOffload.SCOPE)
         val note = createFile("Documents/small_note.txt", "small test payload".toByteArray())
         val client = newClient()
         val acct = client.account()
 
-        // Existing folder created outside the app in Google Drive is hidden under fresh drive.file scope.
-        val externalFolderId = transport.seedUnsharedFolder("Tax Archive")
-        assertTrue(
-            "Fresh drive.file session must not enumerate unshared Drive folders",
-            client.listFolders(null).isEmpty()
-        )
-        try {
-            client.getFolder(externalFolderId)
-            fail("Expected unshared folder lookup to fail before Picker grant")
-        } catch (e: DriveOffload.DriveException) {
-            assertEquals(DriveOffload.ErrorKind.REMOTE_INVALID, e.kind)
-        }
+        // Folders made outside the app show up in the app's own list; no Google picker step.
+        val externalFolderId = transport.seedFolder("Tax Archive")
+        val nestedParentId = transport.seedFolder("Family")
+        val nestedId = transport.seedFolder("Tax Archive 2025", nestedParentId)
+        transport.seedFolder("Photos")
+        assertEquals(listOf("Family", "Photos", "Tax Archive"), client.listFolders(null).map { it.name })
 
-        // User grants per-folder drive.file access via Google Drive Android Picker.
-        transport.grantPickerAccess(externalFolderId)
-        client.updateToken(transport.validToken)
+        // Search matches any part of the name (not just the start of a word), any case, labelled by location.
+        val found = client.searchFolders("  tax ARCH ")
+        assertTrue(found.complete)
+        assertEquals(listOf(externalFolderId, nestedId), found.folders.map { it.id })
+        assertEquals("My Drive", found.folders[0].location)
+        assertEquals("Family", found.folders[1].location)
+        assertNull("A top-level folder has no parent below My Drive", found.folders[0].parentId)
+        assertEquals(nestedParentId, found.folders[1].parentId)
+        assertEquals("Middle-of-name match", listOf(externalFolderId, nestedId), client.searchFolders("chive").folders.map { it.id })
+        assertEquals(listOf(nestedId), client.searchFolders("2025").folders.map { it.id })
+        assertTrue(client.searchFolders("nothing like this").folders.isEmpty())
+        assertTrue(client.searchFolders("   ").folders.isEmpty())
+        transport.seedFolder("Bob's \\ stuff")
+        client.clearFolderIndex()
+        assertEquals(listOf("Bob's \\ stuff"), client.searchFolders("bob's \\").folders.map { it.name })
+
+        // Shared folders are marked and listed after private ones with the same name.
+        val teamId = transport.seedFolder("Tax Archive team", shared = true)
+        val fromOtherId = transport.seedSharedWithMeFolder("Tax Archive (from accountant)")
+        client.clearFolderIndex()
+        val withShared = client.searchFolders("tax archive").folders
+        assertEquals(listOf(externalFolderId, nestedId), withShared.take(2).map { it.id })
+        assertEquals(setOf(teamId, fromOtherId), withShared.drop(2).map { it.id }.toSet())
+        assertTrue(withShared.first { it.id == teamId }.visibleToOthers)
+        val fromOther = withShared.first { it.id == fromOtherId }
+        assertFalse(fromOther.ownedByMe)
+        assertEquals("Shared with you", fromOther.location)
+        assertFalse(withShared.first { it.id == externalFolderId }.visibleToOthers)
+        assertTrue(client.getFolder(teamId).shared)
+
+        // Folder lists that come back over several pages are read to the end before saying what matched.
+        transport.maxPageSize = 2
+        client.clearFolderIndex()
+        val paged = client.searchFolders("tax archive")
+        assertTrue(paged.complete)
+        assertEquals(withShared.map { it.id }, paged.folders.map { it.id })
+        transport.maxPageSize = Int.MAX_VALUE
+
+        // A new folder is found right away (the cached list is dropped on create).
+        client.searchFolders("fresh")
+        val fresh = client.createFolder("Fresh uploads", null)
+        assertEquals(listOf(fresh.id), client.searchFolders("fresh").folders.map { it.id })
+
         val picked = client.getFolder(externalFolderId)
         assertEquals(externalFolderId, picked.id)
         assertEquals("Tax Archive", picked.name)
@@ -1445,8 +1479,8 @@ class DriveOffloadTest {
             val fmPath: String,
             var parentId: String?,
             var trashed: Boolean = false,
-            val requiresPickerGrant: Boolean = false,
-            @Volatile var pickerGranted: Boolean = false
+            @Volatile var shared: Boolean = false,
+            val ownedByMe: Boolean = true
         )
 
         private data class UploadSession(
@@ -1489,20 +1523,30 @@ class DriveOffloadTest {
             folders.getValue(folderId).trashed = true
         }
 
-        fun seedFolder(name: String, parentId: String? = null): String {
+        /** While set, folder metadata reads wait on it (a slow sharing lookup). */
+        @Volatile var folderMetaGate: java.util.concurrent.CountDownLatch? = null
+        /** Folder ids whose metadata read is refused (a failed sharing lookup). */
+        val failFolderMetaIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+        /** Largest page the fake returns, whatever pageSize asks for (real Drive may return fewer too). */
+        @Volatile var maxPageSize: Int = Int.MAX_VALUE
+
+        fun seedFolder(name: String, parentId: String? = null, shared: Boolean = false, ownedByMe: Boolean = true): String {
             val id = "remote_folder_${idSeq.getAndIncrement()}"
-            folders[id] = StoredFolder(id, name, "", parentId)
+            folders[id] = StoredFolder(id, name, "", parentId, shared = shared, ownedByMe = ownedByMe)
             return id
         }
 
-        fun seedUnsharedFolder(name: String, parentId: String? = null): String {
-            val id = "remote_folder_${idSeq.getAndIncrement()}"
-            folders[id] = StoredFolder(id, name, "", parentId, requiresPickerGrant = true, pickerGranted = false)
-            return id
+        /** Shares or unshares a folder, as the owner might do in Drive outside the app. */
+        fun setFolderShared(folderId: String, shared: Boolean) {
+            folders.getValue(folderId).shared = shared
         }
 
-        fun grantPickerAccess(folderId: String) {
-            folders.getValue(folderId).pickerGranted = true
+        /** A folder someone else owns and shared with this account: Drive shows it with no parent. */
+        fun seedSharedWithMeFolder(name: String): String {
+            val id = "remote_folder_${idSeq.getAndIncrement()}"
+            folders[id] = StoredFolder(id, name, "", "\u0000not-visible", shared = true, ownedByMe = false)
+            return id
         }
 
         fun seedFile(id: String, name: String, bytes: ByteArray, parentId: String? = null) {
@@ -1599,12 +1643,14 @@ class DriveOffloadTest {
                 }
                 method == "GET" && path == "/drive/v3/files" -> {
                     val decodedQ = queryParam(query, "q").orEmpty()
-                    val pageSize = queryParam(query, "pageSize")?.toIntOrNull()?.coerceAtLeast(1) ?: 100
+                    val pageSize = (queryParam(query, "pageSize")?.toIntOrNull()?.coerceAtLeast(1) ?: 100).coerceAtMost(maxPageSize)
                     val offset = queryParam(query, "pageToken")?.toIntOrNull()?.coerceAtLeast(0) ?: 0
                     val fieldsParam = queryParam(query, "fields").orEmpty()
                     val fmPathMatch = Regex("value='([^']*)'").find(decodedQ)?.groupValues?.get(1)
                     val parentMatch = Regex("'([^']+)' in parents").find(decodedQ)?.groupValues?.get(1)
                     val nameMatch = Regex("name='((?:\\\\.|[^'\\\\])*)'").find(decodedQ)?.groupValues?.get(1)
+                        ?.replace("\\'", "'")?.replace("\\\\", "\\")
+                    val nameContains = Regex("name contains '((?:\\\\.|[^'\\\\])*)'").find(decodedQ)?.groupValues?.get(1)
                         ?.replace("\\'", "'")?.replace("\\\\", "\\")
                     val foldersOnly = decodedQ.contains("mimeType='application/vnd.google-apps.folder'")
                     if (foldersOnly && fmPathMatch == null) {
@@ -1612,22 +1658,24 @@ class DriveOffloadTest {
                     }
                     val allMatched: List<JSONObject> = if (foldersOnly) {
                         folders.values.filter { f ->
-                            val accessible = !f.requiresPickerGrant || f.pickerGranted
                             val parentMatches = when (parentMatch) {
                                 null -> true
                                 "root" -> f.parentId == null || f.parentId == "root" || f.parentId == rootFolderId
                                 else -> f.parentId == parentMatch
                             }
-                            accessible &&
-                                !f.trashed &&
+                            !f.trashed &&
                                 (fmPathMatch == null || f.fmPath == fmPathMatch) &&
                                 (nameMatch == null || f.name == nameMatch) &&
+                                (nameContains == null || f.name.contains(nameContains, ignoreCase = true)) &&
                                 parentMatches
                         }.sortedWith(compareBy<StoredFolder, String>(String.CASE_INSENSITIVE_ORDER) { it.name }.thenBy { it.id })
                             .map { f ->
-                                JSONObject().put("id", f.id).put("name", f.name).apply {
-                                    if (f.parentId != null) put("parents", JSONArray().put(f.parentId))
-                                }
+                                // Real Drive names a parent (the My Drive root for top-level folders) except
+                                // for a folder shared with this account, whose parent it cannot see.
+                                JSONObject().put("id", f.id).put("name", f.name)
+                                    .put("shared", f.shared).put("ownedByMe", f.ownedByMe).apply {
+                                        if (f.parentId != "\u0000not-visible") put("parents", JSONArray().put(f.parentId ?: rootFolderId))
+                                    }
                             }
                     } else {
                         files.values.filter { f ->
@@ -1694,15 +1742,18 @@ class DriveOffloadTest {
                     val id = path.removePrefix("/drive/v3/files/")
                     val folder = folders[id]
                     if (folder != null) {
-                        if (folder.requiresPickerGrant && !folder.pickerGranted) {
-                            return DriveOffload.Response(404, """{"error":{"code":404,"message":"File not found"}}""", null, null)
+                        folderMetaGate?.await(10, java.util.concurrent.TimeUnit.SECONDS)
+                        if (id in failFolderMetaIds) {
+                            return DriveOffload.Response(403, """{"error":{"code":403,"message":"Forbidden","errors":[{"reason":"forbidden"}]}}""", null, null)
                         }
                         val meta = JSONObject().put("id", folder.id)
                             .put("name", folder.name)
                             .put("mimeType", "application/vnd.google-apps.folder")
                             .put("trashed", folder.trashed)
                             .put("appProperties", JSONObject().put("fm_path", folder.fmPath))
-                            .put("parents", JSONArray().apply { folder.parentId?.let { put(it) } })
+                            .put("parents", JSONArray().apply { folder.parentId?.takeIf { it != "\u0000not-visible" }?.let { put(it) } })
+                            .put("shared", folder.shared)
+                            .put("ownedByMe", folder.ownedByMe)
                         return DriveOffload.Response(200, meta.toString(), null, null)
                     }
                     val stored = files[id]

@@ -9,11 +9,13 @@ object CrashReport {
     @Synchronized fun install(context:Context) {
         if(installed)return
         val prefs=context.applicationContext.getSharedPreferences("local_crash",Context.MODE_PRIVATE)
+        val build=runCatching{context.packageManager.getPackageInfo(context.packageName,0).longVersionCode}.getOrDefault(0L)
         val previous=Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread,error->
             try {
                 val text=buildString {
                     append("File Manager ").append(context.packageName).append('\n')
+                    append("Build: ").append(build).append('\n')
                     append("Operation: ").append(operation).append('\n')
                     append("Exception: ").append(error.javaClass.name).append('\n')
                     var cause:Throwable?=error
