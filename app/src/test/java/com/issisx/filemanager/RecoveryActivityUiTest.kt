@@ -423,6 +423,58 @@ class RecoveryActivityUiTest {
         }
     }
 
+    /** Resizing an open Files list across 840dp switches one/two columns at once and keeps the place. */
+    @Test
+    @Config(sdk = [35], qualifiers = "w700dp-h780dp-xhdpi")
+    fun resizingAcross840dpSwitchesListLayoutInPlace() {
+        val dir = File(tempStorageRoot, "ResizeList")
+        dir.mkdirs()
+        repeat(60) { i -> File(dir, "item_%02d.txt".format(i)).writeText("row") }
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also {
+            it.get().automaticIndexDownloadModelForTest = false
+        }.start().resume().visible()
+        try {
+            val activity = controller.get()
+            val decor = activity.window.decorView
+            var w = 1400
+            waitForText(activity, decor, w, 1560) { it.contains("Files") }
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Files" }.performClick()
+            waitForText(activity, decor, w, 1560) { it.contains("ResizeList") }
+            clickRow(decor, "ResizeList")
+            waitForText(activity, decor, w, 1560) { it.contains("item_00.txt") }
+
+            fun shown() = collectViews(decor).filterIsInstance<android.widget.AbsListView>().single { it.visibility == View.VISIBLE }
+            fun resize(qualifiers: String, px: Int) {
+                org.robolectric.RuntimeEnvironment.setQualifiers(qualifiers)
+                controller.configurationChange(activity.resources.configuration)
+                w = px
+                Shadows.shadowOf(activity.mainLooper).idle()
+                measureAndLayout(decor, w, 1560)
+            }
+            assertTrue("700dp: one column", shown() is ListView)
+            shown().setSelection(30)
+            Shadows.shadowOf(activity.mainLooper).idle()
+            measureAndLayout(decor, w, 1560)
+            val before = shown().firstVisiblePosition
+            assertTrue("List scrolled before resizing (first=$before)", before > 0)
+
+            resize("w900dp-h780dp-xhdpi", 1800)
+            val wide = shown()
+            assertTrue("900dp: two columns without another action (got ${wide.javaClass.simpleName})", wide is android.widget.GridView && wide.numColumns == 2)
+            Shadows.shadowOf(activity.mainLooper).idle()
+            measureAndLayout(decor, w, 1560)
+            assertTrue("Place kept at 900dp (${wide.firstVisiblePosition} vs $before)", kotlin.math.abs(wide.firstVisiblePosition - before) <= 2)
+
+            resize("w700dp-h780dp-xhdpi", 1400)
+            assertTrue("Back at 700dp: one column again", shown() is ListView)
+            Shadows.shadowOf(activity.mainLooper).idle()
+            measureAndLayout(decor, w, 1560)
+            assertTrue("Place kept back at 700dp (${shown().firstVisiblePosition} vs $before)", kotlin.math.abs(shown().firstVisiblePosition - before) <= 2)
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
     @Test
     @Config(sdk = [35], qualifiers = "w310dp-h760dp-xhdpi")
     fun coverRowsTapIconToSelectAndNameToOpen() = tapSelectsAndNameOpens(620, 1520)
