@@ -1220,7 +1220,7 @@ class RecoveryActivityUiTest {
 
             val composerTexts = waitForText(activity, decor, 720, 1600) { it.contains("Build local plan ($0)") }
             assertTrue("Local-first $0 CTA visible: $composerTexts", composerTexts.contains("Build local plan ($0)"))
-            assertTrue("Model selector visible in Goal planner: $composerTexts", composerTexts.contains("Haiku · $0.10"))
+            assertTrue("Model selector visible in Goal planner: $composerTexts", composerTexts.any { it.startsWith("Haiku ~$") })
             assertTrue("All four presets must be exposed: $composerTexts",
                 composerTexts.containsAll(listOf("Organize docs", "Recover space", "Archive media", "Find duplicates")))
 
@@ -1537,7 +1537,18 @@ class RecoveryActivityUiTest {
                 Thread.sleep(25)
             }
             assertNotNull("Batch picker opened", picker)
-            collectViews(picker!!.window!!.decorView).filterIsInstance<RadioButton>().last().performClick()
+            // The model chip quotes one full batch, in the same format as the picker's one-batch estimate; this
+            // batch has short text, so it can't cost more. Never the bare per-million-token rate ("Sonnet · $2.00").
+            measureAndLayout(picker!!.window!!.decorView, 700, 1600)
+            val oneBatch = visibleTexts(picker.window!!.decorView).first { it.startsWith("1 batch ·") }
+            val pickedModel = oneBatch.substringAfterLast("with ")
+            val chipText = collectViews(decor).filterIsInstance<Button>().map { it.text.toString() }
+                .first { it.startsWith("$pickedModel ~$") }
+            val chipUsd = chipText.substringAfter("~$").toDouble()
+            val pickerUsd = Regex("""about \$([0-9.]+)""").find(oneBatch)!!.groupValues[1].toDouble()
+            assertTrue("Picker one batch ($oneBatch) within the chip's full-batch price ($chipText)", pickerUsd <= chipUsd)
+            assertFalse("Chips never show the per-million rate", collectViews(decor).filterIsInstance<Button>().any { it.text.toString() == "Sonnet · $2.00" })
+            collectViews(picker.window!!.decorView).filterIsInstance<RadioButton>().last().performClick()
             measureAndLayout(picker.window!!.decorView, 700, 1600)
             val costLine = visibleTexts(picker.window!!.decorView).first { it.startsWith("3 batches ·") }
             assertTrue("Picker shows the estimate and its limit: $costLine", costLine.contains("(limit about $"))
@@ -2032,7 +2043,7 @@ class RecoveryActivityUiTest {
             // Enter text and switch Claude model -> goalInput EditText instance and draft text must stay intact!
             val goalInputBefore = collectViews(decor).filterIsInstance<EditText>().first { it.contentDescription == "File management goal" }
             goalInputBefore.setText("Organize invoice statements into Documents/Billing")
-            val sonnetChip = collectViews(decor).filterIsInstance<Button>().first { it.text == "Sonnet · $2.00" }
+            val sonnetChip = collectViews(decor).filterIsInstance<Button>().first { it.text.startsWith("Sonnet ~$") }
             sonnetChip.performClick()
             Shadows.shadowOf(activity.mainLooper).idle()
             measureAndLayout(decor, 720, 1600)
@@ -2885,7 +2896,7 @@ class RecoveryActivityUiTest {
 
             // Paid Claude CTA updates live when switching Haiku -> Sonnet without an API key configured
             val paidBtn = collectViews(decor).filterIsInstance<Button>().first { it.text == "Set up Haiku (paid)…" }
-            collectViews(decor).filterIsInstance<Button>().first { it.text == "Sonnet · $2.00" }.performClick()
+            collectViews(decor).filterIsInstance<Button>().first { it.text.startsWith("Sonnet ~$") }.performClick()
             Shadows.shadowOf(activity.mainLooper).idle()
             assertEquals("Paid CTA must update with the tier", "Set up Sonnet (paid)…", paidBtn.text.toString())
 

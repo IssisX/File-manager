@@ -220,7 +220,6 @@ object GoalPlanUi {
             parent = paidBox,
             selectedModel = selectedModel,
             disabled = busy,
-            subtitle = "You see the exact price before anything is sent.",
             onSelect = { chosen ->
                 activePaidModel = chosen
                 paidButton.text = paidCtaLabel(chosen)
@@ -606,7 +605,7 @@ object GoalPlanUi {
                 else -> "Analyze next batch with Claude (${plan.batchesCompleted + 1}/${maxOf(plan.batchCount, plan.batchesCompleted + 1)})"
             }
             lateinit var batchBtn: android.widget.Button
-            addModelSelector(activity, aiCard, selectedModel, busy) { chosen ->
+            addModelSelector(activity, aiCard, selectedModel, busy, batchFiles = plan.candidateFiles) { chosen ->
                 currentModel = chosen
                 batchBtn.text = labelFor(chosen)
                 callbacks.onModelChanged(chosen)
@@ -722,39 +721,49 @@ object GoalPlanUi {
         parent.addView(row)
     }
 
+    /** Chip text: the model and what one full batch costs, in the batch picker's format (never the per-million rate). */
+    fun modelChipLabel(model: Haiku.ClaudeModel, batchFiles: Int): String {
+        val usd = Haiku.goalBatchUsd(model, batchFiles)
+        return if (usd < 0.001) "${model.shortName} <$0.001" else "${model.shortName} ~${Haiku.usdAmount(usd)}"
+    }
+
+    /** Says what the chip price covers (one batch), that the total is approved later, and the plain rate. */
+    fun modelPriceNote(model: Haiku.ClaudeModel, batchFiles: Int): String {
+        val files = batchFiles.coerceIn(1, GoalPlanner.DEFAULT_AI_BATCH_SIZE)
+        val batch = if (files == 1) "1 file" else "up to $files files"
+        return "Paid Anthropic API, not $0. ${model.shortName} costs ${Haiku.usdAbout(Haiku.goalBatchUsd(model, files))} " +
+            "per batch of $batch, less when files have little text. You pick how many batches and see the total " +
+            "before anything is sent. " +
+            "Rate: ${model.plainRateLabel()}."
+    }
+
     fun addModelSelector(
         activity: Activity,
         parent: LinearLayout,
         selectedModel: Haiku.ClaudeModel,
         disabled: Boolean,
-        subtitle: String? = null,
+        batchFiles: Int = GoalPlanner.DEFAULT_AI_BATCH_SIZE,
         onSelect: (Haiku.ClaudeModel) -> Unit
     ) {
         parent.addView(
             UiKit.label(activity, "Claude, paid", 12.5f, UiKit.INK, bold = true).apply {
-                setPadding(0, 0, 0, UiKit.dp(activity, if (subtitle != null) 2 else 6))
+                setPadding(0, 0, 0, UiKit.dp(activity, 6))
             }
         )
-        if (!subtitle.isNullOrBlank()) {
-            parent.addView(
-                UiKit.label(activity, subtitle, 11.5f, UiKit.MUTED).apply {
-                    setPadding(0, 0, 0, UiKit.dp(activity, 8))
-                }
-            )
-        }
         val chipRow = UiKit.FlowRow(activity, horizontalGapDp = 4, verticalGapDp = 0)
-        val guidanceLabel = UiKit.label(activity, selectedModel.costGuidance, 11.5f, UiKit.MUTED)
+        val files = batchFiles.coerceIn(1, GoalPlanner.DEFAULT_AI_BATCH_SIZE)
+        val guidanceLabel = UiKit.label(activity, modelPriceNote(selectedModel, files), 11.5f, UiKit.MUTED)
         val buttons = ArrayList<Pair<Haiku.ClaudeModel, android.widget.Button>>()
 
         fun refreshChips(current: Haiku.ClaudeModel) {
-            guidanceLabel.text = current.costGuidance
+            guidanceLabel.text = modelPriceNote(current, files)
             for ((m, b) in buttons) {
                 UiKit.applyChipStyle(activity, b, m == current)
             }
         }
 
         Haiku.ClaudeModel.entries.forEach { model ->
-            val label = model.pickerLabel()
+            val label = modelChipLabel(model, files)
             val chip = UiKit.chip(activity, label, selected = model == selectedModel) {
                 if (!disabled) {
                     refreshChips(model)

@@ -4028,12 +4028,8 @@ class RecoveryActivity : Activity() {
         val perBatchCapUsd = first.request.worstCaseUsd
         val options = (listOf(1, 2, 3).filter { it < remaining } + remaining).distinct()
         var chosen = 1
-        // Small amounts keep a third decimal so the estimate and the limit stay distinguishable.
-        fun usd(v: Double) = when {
-            v < 0.001 -> "under $0.001"
-            v < 0.1 -> String.format(Locale.US, "about $%.3f", v)
-            else -> String.format(Locale.US, "about $%.2f", v)
-        }
+        // Same format as the model chips' per-batch price, so the two screens quote matching numbers.
+        fun usd(v: Double) = Haiku.usdAbout(v)
         fun cap(v: Double) = claudeLimitLabel(v)
         fun batches(n: Int) = if (n == 1) "1 batch" else "$n batches"
         fun costLine(n: Int) = "${batches(n)} · up to ${UiKit.plural(minOf(n * GoalPlanner.DEFAULT_AI_BATCH_SIZE, perBatchSize + first.remainingAfterBatch), "file")} · " +

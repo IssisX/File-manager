@@ -21,7 +21,6 @@ object Haiku {
         val inputUsdPerMTok: Double,
         val outputUsdPerMTok: Double,
         val relativeCostLabel: String,
-        val costGuidance: String,
         /** Prompts longer than this many input tokens are billed at the long-prompt rates (0 = no long tier). */
         val longPromptTokens: Int = 0,
         val longInputUsdPerMTok: Double = inputUsdPerMTok,
@@ -33,8 +32,6 @@ object Haiku {
             inputUsdPerMTok = 0.10,
             outputUsdPerMTok = 0.50,
             relativeCostLabel = "lowest price",
-            costGuidance = "Paid Anthropic API (billed per token, not $0). Lowest Claude rate. $0.10/M in · $0.50/M out " +
-                "for prompts up to 100,000 tokens; $0.50/M in · $2.50/M out above that.",
             longPromptTokens = 100_000,
             longInputUsdPerMTok = 0.50,
             longOutputUsdPerMTok = 2.50
@@ -44,19 +41,15 @@ object Haiku {
             shortName = "Sonnet",
             inputUsdPerMTok = 2.00,
             outputUsdPerMTok = 10.00,
-            relativeCostLabel = "20× the price",
-            costGuidance = "Paid Anthropic API, about 20× the lowest Claude rate. $2.00/M in · $10.00/M out."
+            relativeCostLabel = "20× the price"
         ),
         OPUS(
             id = "claude-opus-5-5",
             shortName = "Opus",
             inputUsdPerMTok = 4.00,
             outputUsdPerMTok = 20.00,
-            relativeCostLabel = "40× the price",
-            costGuidance = "Paid Anthropic API, about 40× the lowest Claude rate. $4.00/M in · $20.00/M out."
+            relativeCostLabel = "40× the price"
         );
-
-        fun inputPriceLabel(): String = String.format(Locale.US, "$%.2f", inputUsdPerMTok)
 
         fun rateLabel(): String = String.format(
             Locale.US,
@@ -65,7 +58,13 @@ object Haiku {
             outputUsdPerMTok
         )
 
-        fun pickerLabel(): String = "$shortName · ${inputPriceLabel()}"
+        /** The rate in plain words, so it can't be read as the price of a run. */
+        fun plainRateLabel(): String = String.format(
+            Locale.US,
+            "$%.2f per million tokens sent, $%.2f per million back",
+            inputUsdPerMTok,
+            outputUsdPerMTok
+        )
 
         /** Dollar cost of one request, using the long-prompt rates when the prompt is over the threshold. */
         fun usdFor(inputTokens: Int, outputTokens: Int): Double {
@@ -142,6 +141,40 @@ object Haiku {
     fun actualUsd(model: ClaudeModel, inputTokens: Int, outputTokens: Int): Double {
         if (inputTokens < 0 || outputTokens < 0) return 0.0
         return model.usdFor(inputTokens, outputTokens)
+    }
+
+    /** One dollar format for the Goal planner's Claude prices: "$0.16" from ten cents up, "$0.053" below. */
+    fun usdAmount(v: Double): String = when {
+        v < 0.001 -> "<$0.001"
+        v < 0.1 -> String.format(Locale.US, "$%.3f", v)
+        else -> String.format(Locale.US, "$%.2f", v)
+    }
+
+    fun usdAbout(v: Double): String = if (v < 0.001) "under $0.001" else "about ${usdAmount(v)}"
+
+    private val goalBatchUsdCache = java.util.concurrent.ConcurrentHashMap<String, Double>()
+    private val SAMPLE_EXCERPT =
+        "Invoice 2026-03 for project work. Total due 30 days after receipt; late fees apply after that. ".repeat(6).take(500)
+
+    /**
+     * Estimated price of one Goal planner batch of [files] files, worked out the same way as the batch picker's
+     * estimate: the real request builder with phone-like paths and a full-length text excerpt for every file.
+     * The model chips show this, so they quote what a batch costs rather than the per-million-token rate.
+     * Files with no text (photos, videos) send less, so a real batch usually costs the same or less.
+     */
+    fun goalBatchUsd(model: ClaudeModel, files: Int): Double {
+        val n = files.coerceIn(1, 80)
+        return goalBatchUsdCache.getOrPut("${model.name}:$n") {
+            val candidates = List(n) { i ->
+                Candidate(
+                    path = "Documents/Projects/2026/Planning notes and receipts ${i + 1}.pdf",
+                    excerpt = SAMPLE_EXCERPT,
+                    bytes = 2_400_000L,
+                    modified = 1_765_000_000_000L
+                )
+            }
+            prepareGoalPlan("Gather tax receipts into Documents/Taxes", candidates, model).costEstimate.estimatedUsd
+        }
     }
 
     // -------------------------------------------------------------------------
