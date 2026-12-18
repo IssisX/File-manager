@@ -172,6 +172,7 @@ class RecoveryActivity : Activity() {
     private lateinit var listControls: LinearLayout
     private lateinit var listFooterBar: LinearLayout
     private var loadingMoreCatalog = false
+    private var revealAfterMore: Set<String>? = null
     private lateinit var fileList: ListView
     private lateinit var fileGrid: GridView
     private lateinit var fileColumns: GridView
@@ -1832,7 +1833,8 @@ class RecoveryActivity : Activity() {
             R.drawable.ic_file_outline,
             "Largest files",
             "Ranked by size",
-            if (largestItems.isEmpty()) "" else bytes(largestItems.sumOf { it.bytes })
+            // Always the biggest 160, so the number stays put however many rows "Show more" loaded.
+            if (largestItems.isEmpty()) "" else bytes(largestItems.take(LARGEST_HOME_COUNT).sumOf { it.bytes })
         ) { switch("Largest") }
         recoveryRow(
             recovery,
@@ -2822,8 +2824,43 @@ class RecoveryActivity : Activity() {
     private fun requestMoreLargestFiles() {
         if (loadingMoreCatalog || !granted()) return
         loadingMoreCatalog = true
+        revealAfterMore = largestItems.mapTo(HashSet()) { it.path }
         limit = largestItems.size + 160
         refreshCatalogView()
+    }
+
+    /**
+     * Rows loaded by "Show more" land below the ones on screen, so tapping it looked like nothing
+     * happened. Returns the row to put at the top (the last old one, so the new rows fill the
+     * screen), or -1 when the new rows aren't below the old ones.
+     */
+    private fun newLargestRowsTop(before: Set<String>, loaded: List<Recovery.Item>): Int {
+        if (page != "Largest" || before.isEmpty()) return -1
+        val shown = largestSort.sorted(loaded.filter { largestCategory.matches(it) }) { it }
+        val firstNew = shown.indexOfFirst { it.path !in before }
+        // Only when the new rows all come after the old ones (largest first); in a name or date
+        // order they are spread through the list, and jumping would lose your place.
+        if (firstNew <= 0 || shown.drop(firstNew).any { it.path in before }) return -1
+        return firstNew - 1
+    }
+
+    /**
+     * A position set right after the list's data changed can be lost when the list re-syncs to its
+     * old top row on its next layout, so set it again once that layout has happened.
+     */
+    private fun scrollListAfterLayout(position: Int) {
+        val active = activeFileView()
+        active.addOnLayoutChangeListener(object : View.OnLayoutChangeListener {
+            override fun onLayoutChange(v: View, l: Int, t: Int, r: Int, b: Int, ol: Int, ot: Int, orr: Int, ob: Int) {
+                v.removeOnLayoutChangeListener(this)
+                // Outside the layout pass, so the list lays out again with the new position.
+                resultHandler.post {
+                    if (page != "Largest" || active !== activeFileView() || position > listEntries.lastIndex) return@post
+                    if (active.firstVisiblePosition == position) return@post
+                    if (active is ListView) active.setSelectionFromTop(position, 0) else active.setSelection(position)
+                }
+            }
+        })
     }
 
     private fun largestPage() {
@@ -3365,6 +3402,9 @@ class RecoveryActivity : Activity() {
             return
         }
         val count = maxOf(160, limit + 80)
+        // Only the load "Show more" asked for scrolls to its new rows, not one already on its way.
+        val reveal = revealAfterMore
+        revealAfterMore = null
         catalogWorker.submit {
             try {
                 val summary = files.summary()
@@ -3376,7 +3416,13 @@ class RecoveryActivity : Activity() {
                         catalogSummary = summary
                         largestItems = largest
                         homeFolders = folders
+                        val revealAt = if (reveal != null) newLargestRowsTop(reveal, largest) else -1
+                        if (revealAt >= 0) {
+                            pendingListFirst = revealAt
+                            pendingListOffset = 0
+                        }
                         if (page == "Home" || page == "Largest") render(false)
+                        if (revealAt >= 0) scrollListAfterLayout(revealAt)
                     }
                 }
             } catch (e: Exception) {
@@ -4831,7 +4877,7 @@ class RecoveryActivity : Activity() {
     private fun startOffloadSelection() {
         if (!hasSelection()) return
         if (selectedFolders.isEmpty()) {
-            startOffload(selected.values.toList())
+            startOffload(selected.values.toList(), fromSelection = true)
             return
         }
         if (!mutationReady()) return
@@ -4873,7 +4919,7 @@ class RecoveryActivity : Activity() {
                         )
                     } else {
                         driveAuthorize { token ->
-                            openDriveDestinationBrowser(token, combined, rejected, null)
+                            openDriveDestinationBrowser(token, combined, rejected, null, selectionFolders = foldersSnapshot)
                         }
                     }
                 }
@@ -4881,9 +4927,11 @@ class RecoveryActivity : Activity() {
         }
     }
 
+    /** [fromSelection]: these are the selected files, so a started upload clears them from the selection. */
     private fun startOffload(
         items: List<Recovery.Item>,
-        goalHandoff: DriveTransferService.GoalHandoff? = null
+        goalHandoff: DriveTransferService.GoalHandoff? = null,
+        fromSelection: Boolean = false
     ) {
         if (!mutationReady() || items.isEmpty()) return
         if (DriveTransferService.isRunning()) {
@@ -4905,7 +4953,7 @@ class RecoveryActivity : Activity() {
                         )
                     } else {
                         driveAuthorize { token ->
-                            openDriveDestinationBrowser(token, valid, rejected, goalHandoff)
+                            openDriveDestinationBrowser(token, valid, rejected, goalHandoff, selectionFolders = if (fromSelection) emptyList() else null)
                         }
                     }
                 }
@@ -4917,7 +4965,8 @@ class RecoveryActivity : Activity() {
         token: String,
         items: List<Recovery.Item>,
         extraNotes: List<String>,
-        goalHandoff: DriveTransferService.GoalHandoff? = null
+        goalHandoff: DriveTransferService.GoalHandoff? = null,
+        selectionFolders: List<String>? = null
     ) {
         runLaneTask(TaskLane.MUTATION, "Checking Google Drive account…") { _ ->
             val client = driveClientFactoryForTest?.invoke(token)
@@ -4948,7 +4997,7 @@ class RecoveryActivity : Activity() {
                                 mirrorFolders = mirrorFolders
                             )
                         }
-                        uploadDriveTargets(token, account, targets, extraNotes, promptDelete, goalHandoff)
+                        uploadDriveTargets(token, account, targets, extraNotes, promptDelete, goalHandoff, selectionFolders)
                     }
                 }
             } catch (e: InterruptedException) {
@@ -4975,7 +5024,9 @@ class RecoveryActivity : Activity() {
         targets: List<DriveOffload.TransferTarget>,
         extraNotes: List<String> = emptyList(),
         promptDelete: Boolean = DriveDestinationStore.promptDeleteAfterVerify(this),
-        goalHandoff: DriveTransferService.GoalHandoff? = null
+        goalHandoff: DriveTransferService.GoalHandoff? = null,
+        /** Non-null when the upload came from the selection bar: the selected folders it covered. */
+        selectionFolders: List<String>? = null
     ) {
         if (DriveTransferService.isRunning()) {
             setStatus("An upload is already running")
@@ -4985,7 +5036,7 @@ class RecoveryActivity : Activity() {
         if (isFinishing || isDestroyed) return
         if (!inForeground) {
             // Returning from OAuth consent can fire onActivityResult right before onResume.
-            pendingDriveStart = { uploadDriveTargets(token, account, targets, extraNotes, promptDelete, goalHandoff) }
+            pendingDriveStart = { uploadDriveTargets(token, account, targets, extraNotes, promptDelete, goalHandoff, selectionFolders) }
             return
         }
         requestNotificationPermissionIfNeeded()
@@ -5004,6 +5055,12 @@ class RecoveryActivity : Activity() {
         )
         if (!started) {
             setStatus(DriveTransferService.lastStartError ?: "Could not start upload")
+        } else if (selectionFolders != null) {
+            // The selection was handed to the upload, so it leaves the selection; otherwise the bar
+            // follows you into Files and the next tap adds to an upload that already started.
+            // Other uploads (Resume, goal handoff, Upload all shown) leave the selection alone.
+            targets.forEach { selected.remove(it.item.path) }
+            selectedFolders.removeAll(selectionFolders.toSet())
         }
         openDrivePage()
     }
@@ -5012,6 +5069,7 @@ class RecoveryActivity : Activity() {
     private fun onDriveServiceState(next: DriveTransferService.ProgressState) {
         if (isDestroyed || isFinishing) return
         val prevRunning = driveTransferState.running
+        val prevIndex = driveTransferState.currentIndex
         driveTransferState = next
         next.lastAccount?.let { driveAccount = it }
         refreshLiveDriveBanner()
@@ -5023,6 +5081,9 @@ class RecoveryActivity : Activity() {
                 if (cardHolder != null && prevRunning) {
                     // In-place update: zero layout rebuilds, zero scroll jump, zero flicker!
                     cardHolder.bind(next)
+                    // A new file starting changes which row reads "Uploading" and the last one is now
+                    // backed up, so re-read the rows from the journal then (once per file, not per tick).
+                    if (next.currentIndex != prevIndex) loadLocalReceipts(reconcile = false)
                 } else {
                     // Transition from idle -> running while on Transfers page: render once to attach LiveCardHolder.
                     render(false)
@@ -6431,6 +6492,8 @@ class RecoveryActivity : Activity() {
     }
 
     companion object {
+        /** The home tile totals this many of the biggest files, whatever the Largest page has loaded. */
+        private const val LARGEST_HOME_COUNT = 160
         const val RESCAN_LABEL = "Rescan storage"
         const val RESULT_LINGER_MS = 6_000L
         internal fun duplicateOffloadTargets(members: List<Recovery.Item>, selectedPaths: Set<String>): List<Recovery.Item> {

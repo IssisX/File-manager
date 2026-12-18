@@ -943,6 +943,9 @@ object DriveFlowUi {
             }
             .create()
         dialogHolder[0] = dialog
+        // A stray tap beside this tall window used to close it and throw away the folder you had
+        // browsed to; Cancel and Back still close it.
+        dialog.setCanceledOnTouchOutside(false)
         dialog.show()
         UiKit.styleDialog(activity, dialog)
         updateDestinationSummary()
@@ -976,7 +979,11 @@ object DriveFlowUi {
             }
         }
 
-        val pending = receipts.filter { it.isPending }
+        // The file the running upload is sending right now, and the rest of its batch. Their saved
+        // rows still read "uploading" from the journal, which used to show as "Paused" and "Waiting".
+        val livePaths = if (live.running) live.jobPaths.toSet() else emptySet()
+        val currentPath = if (live.running) live.jobTargets.getOrNull(live.currentIndex - 1)?.item?.path else null
+        val pending = receipts.filter { it.isPending && it.path != currentPath }
         val failed = pending.filter { it.status == OffloadJournal.Status.FAILED }
         val ready = receipts.filter { it.isReadyForRemoval }
         val removedHistory = receipts.filter { it.removed }
@@ -1128,6 +1135,8 @@ object DriveFlowUi {
                 entry.removed -> Triple("Local freed", UiKit.MUTED, UiKit.RAISED)
                 entry.verified -> Triple("Backed up", UiKit.SUCCESS, UiKit.SUCCESS_BG)
                 entry.status == OffloadJournal.Status.FAILED -> Triple("Needs attention", UiKit.DANGER, UiKit.DANGER_BG)
+                entry.path == currentPath -> Triple("Uploading", UiKit.ACCENT, UiKit.ACCENT_BG)
+                entry.path in livePaths -> Triple("Up next", UiKit.ACCENT, UiKit.ACCENT_BG)
                 entry.status == OffloadJournal.Status.QUEUED -> Triple("Queued", UiKit.ACCENT, UiKit.ACCENT_BG)
                 else -> Triple("Paused", UiKit.ACCENT, UiKit.ACCENT_BG)
             }
@@ -1151,7 +1160,7 @@ object DriveFlowUi {
                 }
             )
 
-            if (entry.isPending && entry.bytes > 0L && entry.bytesUploaded > 0L) {
+            if (entry.isPending && entry.path !in livePaths && entry.bytes > 0L && entry.bytesUploaded > 0L) {
                 val pct = ((entry.bytesUploaded * 100L) / entry.bytes).toInt().coerceIn(0, 100)
                 val bar = UiKit.progressBar(activity).apply {
                     progress = pct
@@ -1197,7 +1206,7 @@ object DriveFlowUi {
                 if (!entry.removed) {
                     addCardBtn("Delete local", enabled = !live.running, dangerText = true) { onConfirmRemoval(listOf(entry)) }
                 }
-            } else if (!entry.removed) {
+            } else if (!entry.removed && entry.path !in livePaths) {
                 addCardBtn("Resume", primary = true, enabled = !live.running) { onResumeEntries(listOf(entry)) }
                 addCardBtn("Remove", enabled = !live.running) { onRemovePending(entry) }
             }
