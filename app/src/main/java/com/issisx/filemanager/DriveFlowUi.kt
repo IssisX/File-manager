@@ -848,7 +848,13 @@ object DriveFlowUi {
         refreshButton.setOnClickListener {
             if (loading || creatingFolder) return@setOnClickListener
             val term = searchTerm
-            if (term != null) runFolderSearch(term) else loadCurrentFolder(false)
+            if (term != null) {
+                // Refresh means read Drive again, not reuse the folder list from the last search.
+                client.clearFolderIndex()
+                runFolderSearch(term)
+            } else {
+                loadCurrentFolder(false)
+            }
         }
 
         val startSearch = {

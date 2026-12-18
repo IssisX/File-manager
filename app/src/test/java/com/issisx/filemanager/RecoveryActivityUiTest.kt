@@ -1218,6 +1218,11 @@ class RecoveryActivityUiTest {
             assertEquals("Back", collectViews(dlgRoot).filterIsInstance<Button>().first { it.text == "Back" }.text.toString())
             assertFalse("Search alone chooses nothing", browserDlg.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled)
 
+            // Refresh re-reads Drive: a folder made elsewhere after the first search shows up.
+            transport.seedFolder("Taxes added elsewhere")
+            collectViews(dlgRoot).filterIsInstance<Button>().first { it.text == "Refresh" }.performClick()
+            waitForText(activity, dlgRoot, 700, 1400) { it.contains("Taxes added elsewhere") }
+
             // A search with no hits says so plainly.
             findInput.setText("zzz-none")
             findBtn.performClick()
