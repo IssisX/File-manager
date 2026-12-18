@@ -1401,6 +1401,7 @@ class RecoveryActivityUiTest {
             }
             assertNotNull("Expected destination browser with the Drive folder search box", browserDlg)
 
+            assertFalse("A stray tap beside the upload window must not close it", Shadows.shadowOf(browserDlg).isCancelableOnTouchOutside)
             val dlgRoot = browserDlg!!.window!!.decorView
             // Folders made outside the app are listed at once (full Drive access, no Google picker).
             waitForText(activity, dlgRoot, 700, 1400) { it.contains("Paperwork") }
@@ -1463,6 +1464,14 @@ class RecoveryActivityUiTest {
 
             val startIntent = Shadows.shadowOf(activity.application).nextStartedService
             assertNotNull("Expected DriveTransferService start intent after confirming picked folder", startIntent)
+            // The uploaded file leaves the selection, so the bar does not follow you back into Files.
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Files" }.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            measureAndLayout(decor, 720, 1600)
+            assertFalse(
+                "Selection bar must be gone after the upload starts: ${visibleTexts(decor)}",
+                collectViews(decor).any { it is Button && it.contentDescription == "Clear selection" && it.isShown }
+            )
             val svcController = Robolectric.buildService(DriveTransferService::class.java, startIntent)
                 .create()
                 .startCommand(0, 1)
@@ -1488,6 +1497,114 @@ class RecoveryActivityUiTest {
         } finally {
             journal.close()
             controller.get().deleteDatabase(dbName)
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun transfersShowTheFileBeingSentAsUploadingNotPausedOrWaiting() {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        fun item(path: String) = Recovery.Item(File(tempStorageRoot, path), path, 1_000L, 0L)
+        fun entry(path: String) = OffloadJournal.Entry(
+            account = "acct-1", path = path, bytes = 1_000L, modified = 0L, sha = "", remote = "", session = "s",
+            verified = false, removed = false, status = OffloadJournal.Status.UPLOADING, bytesUploaded = 400L
+        )
+        val live = DriveTransferService.ProgressState(
+            running = true,
+            currentIndex = 1,
+            totalItems = 2,
+            currentFileName = "big.zip",
+            jobTargets = listOf(DriveOffload.TransferTarget(item("Download/big.zip")), DriveOffload.TransferTarget(item("Download/next.zip")))
+        )
+        val parent = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        DriveFlowUi.renderTransfersPage(
+            activity = activity, parent = parent, live = live, driveAccount = null,
+            receipts = listOf(entry("Download/big.zip"), entry("Download/next.zip"), entry("Download/old.zip")),
+            selectedCount = 0, limit = 10,
+            onConnectAccount = {}, onUploadSelected = {}, onResumeEntries = {}, onRemovePending = {},
+            onConfirmRemoval = {}, onOpenInDrive = {}, onClearRemoved = {}, onLoadMore = {}
+        )
+        measureAndLayout(parent, 720, 4000)
+        val texts = visibleTexts(parent)
+        assertTrue("Current file reads Uploading: $texts", texts.contains("Uploading"))
+        assertTrue("Rest of the batch reads Up next: $texts", texts.contains("Up next"))
+        assertEquals("Only the interrupted older upload reads Paused: $texts", 1, texts.count { it == "Paused" })
+        // Waiting counts next.zip and old.zip, never the file being sent.
+        val waitingIdx = texts.indexOf("Waiting")
+        assertEquals("2", texts[waitingIdx - 1])
+        // Resume and Remove only for the older row; the live batch has none.
+        assertEquals(1, collectViews(parent).count { it is Button && it.text == "Resume" })
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun oldFileListPlanForAFolderGoalOffersAFreeRebuildAndCountsFilesChecked() {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val goal = "Find all of my old Orion Atlas project folders, don't show all individual files, just the folders"
+        val planId = "old-plan"
+        val actions = (1..3).map { n ->
+            GoalPlanStore.PlanAction(
+                planId = planId, ordinal = n, title = "Move", actionType = GoalPlanStore.ActionType.MOVE,
+                targetDir = "Documents/Orion Atlas", newName = "", topic = "Orion Atlas", projectTag = "Orion Atlas",
+                sourcePath = "Download/Orion Atlas $n/notes_$n.md", sourceBytes = 100L, sourceModified = 0L,
+                evidence = "", uncertainty = "", confidence = GoalPlanStore.Confidence.HIGH, sourceBatch = 0
+            )
+        }
+        val plan = GoalPlanStore.PlanRecord(
+            id = planId, goalText = goal, scopeFolder = "Download", modelId = Haiku.ClaudeModel.HAIKU.id, usedAi = false,
+            status = GoalPlanStore.PlanStatus.READY, totalCatalogFiles = 219_420, candidateFiles = 3, analyzedFiles = 3,
+            indexedFiles = 0, reusedIntelFiles = 0, batchCount = 0, batchesCompleted = 0, coverageSummary = "",
+            aiSummary = "", aiUsageSummary = "", actions = actions
+        )
+        var rebuilt: Pair<String, String>? = null
+        val container = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        GoalPlanUi.render(
+            activity = activity, container = container, activePlan = plan, savedPlans = listOf(plan), draftGoal = "",
+            scopeFolder = "", knownFolders = emptyList(), selectedModel = Haiku.ClaudeModel.HAIKU, apiKeyConfigured = false,
+            intelCount = 0, busy = false,
+            callbacks = GoalPlanUi.Callbacks(
+                onDraftGoalChanged = {}, onScopeChanged = {}, onModelChanged = {}, onBuildLocalPlan = { _, _ -> },
+                onOpenPlan = {}, onClosePlan = {}, onDeletePlan = {}, onRefineWithClaude = { _, _ -> }, onUpdateAction = {},
+                onToggleGroup = { _, _, _ -> }, onApplyApproved = {}, onOpenSettings = {},
+                onEditGoal = { id, text -> rebuilt = id to text }
+            )
+        )
+        measureAndLayout(container, 720, 4000)
+        val texts = visibleTexts(container)
+        // "Files checked" is every file in scope, not the 3 matches ("3 of 219,420" read as 3 checked).
+        assertTrue("Files checked shows the scope total: $texts", texts.contains("219,420"))
+        assertTrue("Matches are said as matches: $texts", texts.any { it.startsWith("3 matched") })
+        val rebuild = collectViews(container).filterIsInstance<Button>().first { it.text == "Rebuild as folders (\$0)" }
+        rebuild.performClick()
+        assertEquals(planId to goal, rebuilt)
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun largestFilesShowMoreScrollsToTheRowsItAdded() {
+        // More than one page (160) of files, each a different size so the order is fixed.
+        (1..200).forEach { n -> File(tempStorageRoot, "Bulk/bulk_$n.bin").apply { parentFile?.mkdirs(); writeBytes(ByteArray(10 + n)) } }
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
+        try {
+            val activity = controller.get()
+            val decor = activity.window.decorView
+            waitForText(activity, decor, 720, 1600) { it.contains("Rescan storage") && it.contains("Largest files") }
+            clickRow(decor, "Largest files")
+            waitForText(activity, decor, 720, 1600) { texts -> texts.any { it.startsWith("Show more ·") } }
+            val list = collectViews(decor).filterIsInstance<ListView>().first { it.visibility == View.VISIBLE }
+            assertEquals(0, list.firstVisiblePosition)
+            collectViews(decor).filterIsInstance<Button>().first { it.text.startsWith("Show more ·") }.performClick()
+            // All 203 files fit in the next page, so the button goes away once they are in.
+            waitForText(activity, decor, 720, 1600) { texts -> texts.none { it.startsWith("Show more") || it.startsWith("Loading more") } }
+            // Two more frames: the list moves on the pass after the new rows are laid out.
+            repeat(2) {
+                Shadows.shadowOf(activity.mainLooper).idle()
+                measureAndLayout(decor, 720, 1600)
+            }
+            val shown = collectViews(decor).filterIsInstance<ListView>().first { it.visibility == View.VISIBLE }
+            assertTrue("The list should jump to the new rows, not stay at the top (first=${shown.firstVisiblePosition})", shown.firstVisiblePosition >= 150)
+        } finally {
             controller.pause().stop().destroy()
         }
     }

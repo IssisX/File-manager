@@ -385,6 +385,20 @@ object GoalPlanUi {
             renderFolderPlan(activity, container, summaryCard, plan, busy, callbacks)
             return
         }
+        // A plan saved before folder goals existed still lists single files for a goal that asks for
+        // folders. Say so and offer the free rebuild instead of leaving the old rows as the answer.
+        val onEditGoal = callbacks.onEditGoal
+        if (!plan.usedAi && onEditGoal != null && plan.actions.isNotEmpty() && GoalPlanner.isFolderGoal(intent)) {
+            summaryCard.addView(
+                UiKit.label(activity, "This plan was made before folder goals and lists single files. Rebuild it to see the folders.", 12.5f, UiKit.ACCENT).apply {
+                    setPadding(0, 0, 0, UiKit.dp(activity, 6))
+                }
+            )
+            summaryCard.addView(
+                UiKit.button(activity, "Rebuild as folders ($0)", primary = true, enabled = !busy) { onEditGoal(plan.id, plan.goalText) },
+                LinearLayout.LayoutParams(-1, UiKit.dp(activity, UiKit.CONTROL)).apply { bottomMargin = UiKit.dp(activity, 8) }
+            )
+        }
         val planSummary = if (plan.usedAi || intent.duplicateOnly) {
             plan.aiSummary
         } else {
@@ -447,7 +461,10 @@ object GoalPlanUi {
         covBox.addView(
             UiKit.label(
                 activity,
-                "${WorkStatus.count(plan.analyzedFiles.toLong())} of ${WorkStatus.count(plan.totalCatalogFiles.toLong())}",
+                // A local plan checks every file in scope by name; its analyzedFiles is the match count,
+                // which read as "40 of 219,420 checked". Claude plans count the files Claude read.
+                if (plan.usedAi) "${WorkStatus.count(plan.analyzedFiles.toLong())} of ${WorkStatus.count(plan.totalCatalogFiles.toLong())}"
+                else WorkStatus.count(plan.totalCatalogFiles.toLong()),
                 15f,
                 UiKit.INK,
                 bold = true
@@ -456,7 +473,8 @@ object GoalPlanUi {
         covBox.addView(
             UiKit.label(
                 activity,
-                "${UiKit.plural(plan.distinctDirectories, "folder")} · ${WorkStatus.count(plan.reusedIntelFiles.toLong())} read inside",
+                if (plan.usedAi) "${UiKit.plural(plan.distinctDirectories, "folder")} · ${WorkStatus.count(plan.reusedIntelFiles.toLong())} read inside"
+                else "${WorkStatus.count(plan.analyzedFiles.toLong())} matched · ${UiKit.plural(plan.distinctDirectories, "folder")}",
                 11f,
                 UiKit.MUTED
             )

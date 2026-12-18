@@ -172,6 +172,7 @@ class RecoveryActivity : Activity() {
     private lateinit var listControls: LinearLayout
     private lateinit var listFooterBar: LinearLayout
     private var loadingMoreCatalog = false
+    private var revealAfterMore: Set<String>? = null
     private lateinit var fileList: ListView
     private lateinit var fileGrid: GridView
     private lateinit var fileColumns: GridView
@@ -1832,7 +1833,8 @@ class RecoveryActivity : Activity() {
             R.drawable.ic_file_outline,
             "Largest files",
             "Ranked by size",
-            if (largestItems.isEmpty()) "" else bytes(largestItems.sumOf { it.bytes })
+            // Always the biggest 160, so the number stays put however many rows "Show more" loaded.
+            if (largestItems.isEmpty()) "" else bytes(largestItems.take(LARGEST_HOME_COUNT).sumOf { it.bytes })
         ) { switch("Largest") }
         recoveryRow(
             recovery,
@@ -2822,8 +2824,40 @@ class RecoveryActivity : Activity() {
     private fun requestMoreLargestFiles() {
         if (loadingMoreCatalog || !granted()) return
         loadingMoreCatalog = true
+        revealAfterMore = largestItems.mapTo(HashSet()) { it.path }
         limit = largestItems.size + 160
         refreshCatalogView()
+    }
+
+    /**
+     * Rows loaded by "Show more" land below the ones on screen, so tapping it looked like nothing
+     * happened. Returns the row to put at the top (the last old one, so the new rows fill the
+     * screen), or -1 when the new rows aren't below the old ones.
+     */
+    private fun newLargestRowsTop(before: Set<String>, loaded: List<Recovery.Item>): Int {
+        if (page != "Largest" || before.isEmpty()) return -1
+        val shown = largestSort.sorted(loaded.filter { largestCategory.matches(it) }) { it }
+        val firstNew = shown.indexOfFirst { it.path !in before }
+        return if (firstNew <= 0) -1 else firstNew - 1
+    }
+
+    /**
+     * A position set right after the list's data changed can be lost when the list re-syncs to its
+     * old top row on its next layout, so set it again once that layout has happened.
+     */
+    private fun scrollListAfterLayout(position: Int) {
+        val active = activeFileView()
+        active.addOnLayoutChangeListener(object : View.OnLayoutChangeListener {
+            override fun onLayoutChange(v: View, l: Int, t: Int, r: Int, b: Int, ol: Int, ot: Int, orr: Int, ob: Int) {
+                v.removeOnLayoutChangeListener(this)
+                // Outside the layout pass, so the list lays out again with the new position.
+                resultHandler.post {
+                    if (page != "Largest" || active !== activeFileView() || position > listEntries.lastIndex) return@post
+                    if (active.firstVisiblePosition == position) return@post
+                    if (active is ListView) active.setSelectionFromTop(position, 0) else active.setSelection(position)
+                }
+            }
+        })
     }
 
     private fun largestPage() {
@@ -3365,6 +3399,9 @@ class RecoveryActivity : Activity() {
             return
         }
         val count = maxOf(160, limit + 80)
+        // Only the load "Show more" asked for scrolls to its new rows, not one already on its way.
+        val reveal = revealAfterMore
+        revealAfterMore = null
         catalogWorker.submit {
             try {
                 val summary = files.summary()
@@ -3376,7 +3413,13 @@ class RecoveryActivity : Activity() {
                         catalogSummary = summary
                         largestItems = largest
                         homeFolders = folders
+                        val revealAt = if (reveal != null) newLargestRowsTop(reveal, largest) else -1
+                        if (revealAt >= 0) {
+                            pendingListFirst = revealAt
+                            pendingListOffset = 0
+                        }
                         if (page == "Home" || page == "Largest") render(false)
+                        if (revealAt >= 0) scrollListAfterLayout(revealAt)
                     }
                 }
             } catch (e: Exception) {
@@ -5004,6 +5047,12 @@ class RecoveryActivity : Activity() {
         )
         if (!started) {
             setStatus(DriveTransferService.lastStartError ?: "Could not start upload")
+        } else {
+            // Handed to the upload, so they leave the selection; otherwise the bar follows you
+            // into Files and the next tap adds to an upload that already started.
+            val sent = targets.map { it.item.path }
+            sent.forEach { selected.remove(it) }
+            selectedFolders.removeAll { rel -> sent.any { it.startsWith("$rel/") } }
         }
         openDrivePage()
     }
@@ -6431,6 +6480,8 @@ class RecoveryActivity : Activity() {
     }
 
     companion object {
+        /** The home tile totals this many of the biggest files, whatever the Largest page has loaded. */
+        private const val LARGEST_HOME_COUNT = 160
         const val RESCAN_LABEL = "Rescan storage"
         const val RESULT_LINGER_MS = 6_000L
         internal fun duplicateOffloadTargets(members: List<Recovery.Item>, selectedPaths: Set<String>): List<Recovery.Item> {
