@@ -2,12 +2,16 @@ package com.issisx.filemanager
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.net.Uri
 import android.text.TextUtils
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.HorizontalScrollView
@@ -241,13 +245,21 @@ object DriveFlowUi {
      * Supports browsing folders, navigating up, creating new folders, recent destinations,
      * keeping source subfolders, and confirming account/quota before uploading.
      */
-    internal const val PICKER_HINT =
-        "In Google's window, tap the folder once so it is highlighted, then tap Select. " +
-        "Do not open it: an opened folder, especially an empty one, cannot be chosen. " +
-        "Tip: type the folder's name in Google's search to find it fast."
-    internal const val PICKER_NOTHING_CHOSEN =
-        "No folder came back from Google's window, so nothing is chosen. Go back to the list the folder " +
-        "sits in, tap it once so it is highlighted, then tap Select."
+    internal const val FIND_HINT = "Find a Drive folder by name"
+    internal const val SHARING_CHECK_FAILED_NOTE =
+        "Could not check who can see this folder, so Upload is off. Tap Refresh to try again."
+    internal const val SHARED_DEST_NOTE = "This folder is shared: people who can open it will see the uploaded files."
+
+    /** Second line under a folder row, or null for a plain private folder while browsing. */
+    internal fun folderSubtitle(folder: DriveOffload.DriveFolder, isSearchResult: Boolean): String? {
+        val parts = ArrayList<String>(2)
+        if (isSearchResult) parts.add(folder.location?.let { if (it == "Shared with you") it else "in $it" } ?: "in a Drive folder")
+        when {
+            !folder.ownedByMe -> if (parts.none { it == "Shared with you" }) parts.add("someone else's, shared")
+            folder.shared -> parts.add("shared with others")
+        }
+        return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
+    }
 
     internal fun uploadButtonLabel(destination: String): String {
         val name = destination.substringAfterLast(" / ").trim().ifEmpty { "My Drive" }
@@ -264,11 +276,6 @@ object DriveFlowUi {
         ioExecutor: ExecutorService,
         initialMirror: Boolean,
         initialPromptDelete: Boolean,
-        onPickExistingFolder: ((
-            onPicked: (folder: DriveOffload.DriveFolder, refreshedToken: String?) -> Unit,
-            onCancelled: () -> Unit,
-            onFailed: (message: String, technicalDetail: String?) -> Unit
-        ) -> Unit)? = null,
         onConfirm: (destinationId: String, destinationName: String, mirrorFolders: Boolean, promptDelete: Boolean) -> Unit
     ): AlertDialog {
         val batchBytes = items.sumOf { it.bytes }
@@ -283,13 +290,17 @@ object DriveFlowUi {
         // version silently pre-selected the last used folder, so a picker that returned
         // nothing left an old folder in place and files went somewhere else.
         var destinationChosen = false
-        var pickNotice: String? = null
+        // Non-null while the list shows folder-name search results instead of one folder's subfolders.
+        var searchTerm: String? = null
+        var searchComplete = true
+        // Whether people other than this account can see files put in the chosen folder; null = not checked yet.
+        var selectedVisibleToOthers: Boolean? = null
+        var sharingCheckFailed = false
         var currentFolders = emptyList<DriveOffload.DriveFolder>()
         var loadError: String? = null
         var loadErrorDetail: String? = null
         var loading = true
         var creatingFolder = false
-        var pickingFolder = false
         var loadSeq = 0L
         var createSeq = 0L
 
@@ -387,21 +398,20 @@ object DriveFlowUi {
         navBar.addView(refreshButton, LinearLayout.LayoutParams(0, UiKit.dp(activity, 48), 1f).apply { marginStart = UiKit.dp(activity, 6) })
         browserCard.addView(navBar)
 
-        val chooseExistingButton = if (onPickExistingFolder != null) {
-            UiKit.button(activity, "Choose existing Drive folder", primary = false) {}.also { btn ->
-                browserCard.addView(
-                    btn,
-                    LinearLayout.LayoutParams(-1, UiKit.dp(activity, 48)).apply { bottomMargin = UiKit.dp(activity, 4) }
-                )
-                browserCard.addView(
-                    UiKit.label(activity, PICKER_HINT, 12f, UiKit.MUTED).apply {
-                        setPadding(0, 0, 0, UiKit.dp(activity, 8))
-                    }
-                )
-            }
-        } else {
-            null
+        val findRow = UiKit.horizontal(activity).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, UiKit.dp(activity, 8))
         }
+        val findInput = UiKit.styledInput(activity, FIND_HINT).apply {
+            imeOptions = EditorInfo.IME_ACTION_SEARCH
+            contentDescription = FIND_HINT
+        }
+        val findButton = UiKit.button(activity, "Find", primary = false) {}.apply {
+            setPadding(UiKit.dp(activity, 8), 0, UiKit.dp(activity, 8), 0)
+        }
+        findRow.addView(findInput, LinearLayout.LayoutParams(0, UiKit.dp(activity, 48), 1f))
+        findRow.addView(findButton, LinearLayout.LayoutParams(-2, UiKit.dp(activity, 48)).apply { marginStart = UiKit.dp(activity, 6) })
+        browserCard.addView(findRow, 1)
 
         val folderListContainer = UiKit.vertical(activity)
         browserCard.addView(folderListContainer)
@@ -438,16 +448,20 @@ object DriveFlowUi {
 
         val dialogHolder = arrayOfNulls<AlertDialog>(1)
 
+        // Upload stays off until it is known who can see the chosen folder (My Drive itself is private).
+        fun canUpload(): Boolean =
+            destinationChosen && !creatingFolder && (selectedDestId.isEmpty() || selectedVisibleToOthers != null)
+
         fun updateDestinationSummary() {
             val mirror = mirrorBox.isChecked
             val baseDest = if (selectedDestId.isEmpty()) "My Drive" else selectedDestName
             dialogHolder[0]?.getButton(AlertDialog.BUTTON_POSITIVE)?.let { pos ->
                 pos.text = if (destinationChosen) uploadButtonLabel(baseDest) else "Upload"
-                UiKit.applyEnabledState(pos, destinationChosen && !pickingFolder && !creatingFolder)
+                UiKit.applyEnabledState(pos, canUpload())
             }
             if (!destinationChosen) {
                 confirmDestView.text = "Destination: not chosen yet"
-                confirmNoteView.text = "Tap My Drive, a recent folder, a folder below, or Choose existing Drive folder."
+                confirmNoteView.text = "Tap My Drive, a recent folder, or a folder below. Use Find to search every Drive folder by name."
                 return
             }
             confirmDestView.text = if (mirror) {
@@ -469,7 +483,15 @@ object DriveFlowUi {
                 val e = matching[Triple(it.path, it.bytes, it.modified)]
                 e != null && e.isReadyForRemoval
             }
+            val sharedDest = selectedDestId.isNotEmpty() && selectedVisibleToOthers == true
+            val sharingUnknown = selectedDestId.isNotEmpty() && selectedVisibleToOthers == null
+            confirmNoteView.setTextColor(if (sharedDest || (sharingUnknown && sharingCheckFailed)) UiKit.DANGER else UiKit.MUTED)
+            if (sharingUnknown) {
+                confirmNoteView.text = if (sharingCheckFailed) SHARING_CHECK_FAILED_NOTE else "Checking who can see this folder…"
+                return
+            }
             confirmNoteView.text = buildString {
+                if (sharedDest) append(SHARED_DEST_NOTE).append(' ')
                 if (resumable > 0) append("$resumable ${if (resumable == 1) "file" else "files"} will resume where left off. ")
                 if (alreadyVerified > 0) append("$alreadyVerified ${if (alreadyVerified == 1) "file is" else "files are"} already backed up to this folder and will be re-checked. ")
                 append("Uploads continue in the background. Local files are never deleted automatically.")
@@ -477,45 +499,40 @@ object DriveFlowUi {
         }
 
         lateinit var loadCurrentFolder: (Boolean) -> Unit
+        lateinit var runFolderSearch: (String) -> Unit
         lateinit var renderQuickChips: () -> Unit
 
         fun renderFolderList() {
-            breadcrumbView.text = if (pathStack.isEmpty()) {
-                "My Drive"
-            } else {
-                "My Drive › " + pathStack.joinToString(" › ") { it.name }
+            val term = searchTerm
+            breadcrumbView.text = when {
+                term != null -> "Folders matching \u201c$term\u201d"
+                pathStack.isEmpty() -> "My Drive"
+                // A folder reached by search or a recent chip: its full path above it is not known.
+                pathStack.first().parentId != null -> "… › " + pathStack.joinToString(" › ") { it.name }
+                else -> "My Drive › " + pathStack.joinToString(" › ") { it.name }
             }
-            val controlsBusy = creatingFolder || pickingFolder
-            UiKit.applyEnabledState(upButton, pathStack.isNotEmpty() && !loading && !controlsBusy)
-            UiKit.applyEnabledState(newFolderButton, !loading && !controlsBusy)
+            val controlsBusy = creatingFolder
+            UiKit.applyEnabledState(upButton, (term != null || pathStack.isNotEmpty()) && !loading && !controlsBusy)
+            upButton.text = if (term != null) "Back" else "Up"
+            UiKit.applyEnabledState(newFolderButton, term == null && !loading && !controlsBusy)
             UiKit.applyEnabledState(refreshButton, !loading && !controlsBusy)
-            chooseExistingButton?.let { UiKit.applyEnabledState(it, !loading && !controlsBusy) }
+            UiKit.applyEnabledState(findButton, !loading && !controlsBusy)
             for (i in 0 until quickRow.childCount) {
                 UiKit.applyEnabledState(quickRow.getChildAt(i), !controlsBusy)
             }
             dialogHolder[0]?.getButton(AlertDialog.BUTTON_POSITIVE)?.let { pos ->
-                UiKit.applyEnabledState(pos, !controlsBusy && destinationChosen)
+                UiKit.applyEnabledState(pos, canUpload())
             }
 
             folderListContainer.removeAllViews()
-            pickNotice?.let { notice ->
-                if (!pickingFolder) {
-                    folderListContainer.addView(
-                        UiKit.label(activity, notice, 12.5f, UiKit.DANGER).apply {
-                            setPadding(0, UiKit.dp(activity, 4), 0, UiKit.dp(activity, 8))
-                        }
-                    )
-                }
-            }
             when {
                 creatingFolder -> {
                     folderListContainer.addView(UiKit.loadingRow(activity, "Creating Google Drive folder…"))
                 }
-                pickingFolder -> {
-                    folderListContainer.addView(UiKit.loadingRow(activity, "Waiting for Google Drive folder selection…"))
-                }
                 loading -> {
-                    folderListContainer.addView(UiKit.loadingRow(activity, "Loading Google Drive folders…"))
+                    folderListContainer.addView(
+                        UiKit.loadingRow(activity, if (term != null) "Searching your Drive folders…" else "Loading Google Drive folders…")
+                    )
                 }
                 loadError != null -> {
                     folderListContainer.addView(
@@ -535,14 +552,11 @@ object DriveFlowUi {
                     }
                 }
                 currentFolders.isEmpty() -> {
-                    val emptyCopy = if (pathStack.isEmpty()) {
-                        if (onPickExistingFolder != null) {
-                            "Only folders created or selected in this app appear here. Tap Choose existing Drive folder to pick one from Google Drive, tap + New folder, or upload to My Drive."
-                        } else {
-                            "No subfolders here yet. Upload directly into My Drive or tap + New folder."
-                        }
-                    } else {
-                        "No subfolders here yet. Upload directly into this folder or tap + New folder."
+                    val emptyCopy = when {
+                        term != null && !searchComplete -> "None of your first 20,000 Drive folders has \u201c$term\u201d in its name. Try a longer part of the name."
+                        term != null -> "No Drive folder name contains \u201c$term\u201d. Check the spelling or try part of the name."
+                        pathStack.isEmpty() -> "No folders in My Drive yet. Upload directly into My Drive or tap + New folder."
+                        else -> "No subfolders here yet. Upload directly into this folder or tap + New folder."
                     }
                     folderListContainer.addView(
                         UiKit.label(
@@ -554,6 +568,13 @@ object DriveFlowUi {
                     )
                 }
                 else -> {
+                    if (term != null && !searchComplete) {
+                        folderListContainer.addView(
+                            UiKit.label(activity, "Searched your first 20,000 Drive folders.", 12f, UiKit.MUTED).apply {
+                                setPadding(0, 0, 0, UiKit.dp(activity, 6))
+                            }
+                        )
+                    }
                     currentFolders.forEachIndexed { idx, folder ->
                         val row = UiKit.horizontal(activity).apply {
                             gravity = Gravity.CENTER_VERTICAL
@@ -565,23 +586,47 @@ object DriveFlowUi {
                             UiKit.iconBadge(activity, R.drawable.ic_folder_outline, UiKit.FOLDER_TINT, 32),
                             LinearLayout.LayoutParams(UiKit.dp(activity, 32), UiKit.dp(activity, 32)).apply { marginEnd = UiKit.dp(activity, 10) }
                         )
-                        row.addView(
-                            UiKit.label(activity, folder.name, 14f, UiKit.INK, bold = selectedDestId == folder.id).apply {
-                                maxLines = 1
-                                ellipsize = TextUtils.TruncateAt.END
-                            },
-                            LinearLayout.LayoutParams(0, -2, 1f)
-                        )
+                        val nameLabel = UiKit.label(activity, folder.name, 14f, UiKit.INK, bold = selectedDestId == folder.id).apply {
+                            maxLines = 1
+                            ellipsize = TextUtils.TruncateAt.END
+                        }
+                        // Search results say where each folder sits, so same-named folders can be told apart,
+                        // and any folder other people can see says so before it is chosen.
+                        val subtitle = folderSubtitle(folder, isSearchResult = term != null)
+                        if (subtitle == null) {
+                            row.addView(nameLabel, LinearLayout.LayoutParams(0, -2, 1f))
+                        } else {
+                            val rowText = UiKit.vertical(activity)
+                            rowText.addView(nameLabel)
+                            rowText.addView(
+                                UiKit.label(activity, subtitle, 12f, if (folder.visibleToOthers) UiKit.DANGER else UiKit.MUTED).apply {
+                                    maxLines = 1
+                                    ellipsize = TextUtils.TruncateAt.END
+                                }
+                            )
+                            row.addView(rowText, LinearLayout.LayoutParams(0, -2, 1f))
+                        }
                         row.addView(UiKit.label(activity, "›", 18f, UiKit.MUTED).apply {
                             setPadding(UiKit.dp(activity, 8), 0, UiKit.dp(activity, 4), 0)
                         })
                         row.setOnClickListener {
-                            if (loading || creatingFolder || pickingFolder) return@setOnClickListener
-                            pathStack.add(folder)
+                            if (loading || creatingFolder) return@setOnClickListener
+                            if (searchTerm != null) {
+                                // A search result: open it as the top of a new path.
+                                searchTerm = null
+                                findInput.setText("")
+                                pathStack.clear()
+                                pathStack.add(folder)
+                                DriveDestinationStore.recordDestination(activity, account.id, folder.id, folder.name)
+                            } else {
+                                pathStack.add(folder)
+                            }
                             selectedDestId = folder.id
                             selectedDestName = pathStack.joinToString(" / ") { it.name }
+                            // One gate for every destination: sharing comes only from the fresh read in loadCurrentFolder.
+                            selectedVisibleToOthers = null
+                            sharingCheckFailed = false
                             destinationChosen = true
-                            pickNotice = null
                             renderQuickChips()
                             updateDestinationSummary()
                             loadCurrentFolder(false)
@@ -604,10 +649,10 @@ object DriveFlowUi {
             var chipCount = 0
             fun addChip(label: String, isSelected: Boolean, onClick: () -> Unit) {
                 val c = UiKit.chip(activity, label, isSelected) {
-                    if (creatingFolder || pickingFolder) return@chip
+                    if (creatingFolder) return@chip
                     onClick()
                 }
-                UiKit.applyEnabledState(c, !creatingFolder && !pickingFolder)
+                UiKit.applyEnabledState(c, !creatingFolder)
                 quickRow.addView(
                     c,
                     LinearLayout.LayoutParams(-2, UiKit.dp(activity, 48)).apply {
@@ -617,12 +662,12 @@ object DriveFlowUi {
                 chipCount++
             }
             addChip("My Drive", destinationChosen && selectedDestId.isEmpty()) {
-                if (creatingFolder || pickingFolder) return@addChip
+                if (creatingFolder) return@addChip
+                searchTerm = null
                 pathStack.clear()
                 selectedDestId = ""
                 selectedDestName = "My Drive"
                 destinationChosen = true
-                pickNotice = null
                 renderQuickChips()
                 updateDestinationSummary()
                 loadCurrentFolder(false)
@@ -630,7 +675,7 @@ object DriveFlowUi {
             val defaultInRecents = recents.firstOrNull { it.name == DriveOffload.OFFLOAD_ROOT_FOLDER && it.id.isNotEmpty() }
             if (defaultInRecents == null) {
                 addChip(DriveOffload.OFFLOAD_ROOT_FOLDER, destinationChosen && selectedDestName == DriveOffload.OFFLOAD_ROOT_FOLDER) {
-                    if (loading || creatingFolder || pickingFolder) return@addChip
+                    if (loading || creatingFolder) return@addChip
                     creatingFolder = true
                     loading = true
                     val seq = ++loadSeq
@@ -640,6 +685,8 @@ object DriveFlowUi {
                         try {
                             val rootFolder = client.ensureDefaultOffloadRoot()
                             val kids = client.listFolders(rootFolder.id)
+                            // It may already exist and have been shared in Drive: read its sharing fresh.
+                            val rootMeta = runCatching { client.getFolder(rootFolder.id) }.getOrNull()
                             activity.runOnUiThread {
                                 if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
                                 if (seq == createSeq) creatingFolder = false
@@ -653,9 +700,11 @@ object DriveFlowUi {
                                 pathStack.clear()
                                 pathStack.add(rootFolder)
                                 selectedDestId = rootFolder.id
+                                selectedVisibleToOthers = rootMeta?.visibleToOthers
+                                sharingCheckFailed = rootMeta == null
                                 selectedDestName = rootFolder.name
                                 destinationChosen = true
-                                pickNotice = null
+                                searchTerm = null
                                 currentFolders = kids
                                 renderQuickChips()
                                 updateDestinationSummary()
@@ -680,13 +729,15 @@ object DriveFlowUi {
             }
             recents.filter { !it.isRoot }.forEach { dest ->
                 addChip(dest.displayName(), selectedDestId == dest.id) {
-                    if (creatingFolder || pickingFolder) return@addChip
+                    if (creatingFolder) return@addChip
+                    searchTerm = null
                     pathStack.clear()
                     pathStack.add(DriveOffload.DriveFolder(dest.id, dest.displayName(), null))
                     selectedDestId = dest.id
+                    selectedVisibleToOthers = null
+                    sharingCheckFailed = false
                     selectedDestName = dest.displayName()
                     destinationChosen = true
-                    pickNotice = null
                     renderQuickChips()
                     updateDestinationSummary()
                     loadCurrentFolder(false)
@@ -694,8 +745,43 @@ object DriveFlowUi {
             }
         }
 
+        runFolderSearch = { term ->
+            val seq = ++loadSeq
+            searchTerm = term
+            loading = true
+            loadError = null
+            loadErrorDetail = null
+            currentFolders = emptyList()
+            renderFolderList()
+            ioExecutor.execute {
+                try {
+                    val found = client.searchFolders(term)
+                    activity.runOnUiThread {
+                        if (seq != loadSeq || activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+                        loading = false
+                        searchComplete = found.complete
+                        currentFolders = found.folders
+                        renderFolderList()
+                    }
+                } catch (e: Exception) {
+                    activity.runOnUiThread {
+                        if (seq != loadSeq || activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+                        loading = false
+                        loadError = e.message ?: "Could not search Drive folders"
+                        loadErrorDetail = (e as? DriveOffload.DriveException)?.technicalDetail
+                        renderFolderList()
+                    }
+                }
+            }
+        }
+
         loadCurrentFolder = { silent ->
             val seq = ++loadSeq
+            searchTerm = null
+            if (sharingCheckFailed) {
+                sharingCheckFailed = false
+                updateDestinationSummary()
+            }
             val targetParentId = pathStack.lastOrNull()?.id
             if (!silent) {
                 loading = true
@@ -706,12 +792,20 @@ object DriveFlowUi {
             ioExecutor.execute {
                 try {
                     val folders = client.listFolders(targetParentId)
+                    // Recheck who can see the open folder: recents and new folders carry no sharing flags.
+                    val openFolder = targetParentId?.let { id -> runCatching { client.getFolder(id) }.getOrNull() }
+                    val checkFailed = targetParentId != null && openFolder == null
                     activity.runOnUiThread {
                         if (seq != loadSeq || activity.isFinishing || activity.isDestroyed) return@runOnUiThread
                         loading = false
                         loadError = null
                         loadErrorDetail = null
                         currentFolders = folders
+                        if (targetParentId == selectedDestId) {
+                            if (openFolder != null) selectedVisibleToOthers = openFolder.visibleToOthers
+                            sharingCheckFailed = checkFailed && selectedVisibleToOthers == null
+                            updateDestinationSummary()
+                        }
                         renderFolderList()
                     }
                 } catch (e: Exception) {
@@ -720,6 +814,10 @@ object DriveFlowUi {
                         loading = false
                         loadError = e.message ?: "Could not load Drive folders"
                         loadErrorDetail = (e as? DriveOffload.DriveException)?.technicalDetail
+                        if (targetParentId == selectedDestId && selectedVisibleToOthers == null) {
+                            sharingCheckFailed = true
+                            updateDestinationSummary()
+                        }
                         renderFolderList()
                     }
                 }
@@ -727,12 +825,20 @@ object DriveFlowUi {
         }
 
         upButton.setOnClickListener {
-            if (pathStack.isEmpty() || loading || creatingFolder || pickingFolder) return@setOnClickListener
+            if (loading || creatingFolder) return@setOnClickListener
+            if (searchTerm != null) {
+                // Back from search results to the folder that was open before.
+                searchTerm = null
+                loadCurrentFolder(false)
+                return@setOnClickListener
+            }
+            if (pathStack.isEmpty()) return@setOnClickListener
             pathStack.removeAt(pathStack.lastIndex)
             val top = pathStack.lastOrNull()
             selectedDestId = top?.id.orEmpty()
+            selectedVisibleToOthers = null
+            sharingCheckFailed = false
             destinationChosen = true
-            pickNotice = null
             selectedDestName = if (pathStack.isEmpty()) "My Drive" else pathStack.joinToString(" / ") { it.name }
             renderQuickChips()
             updateDestinationSummary()
@@ -740,59 +846,41 @@ object DriveFlowUi {
         }
 
         refreshButton.setOnClickListener {
-            if (!loading && !creatingFolder && !pickingFolder) loadCurrentFolder(false)
+            if (loading || creatingFolder) return@setOnClickListener
+            val term = searchTerm
+            if (term != null) {
+                // Refresh means read Drive again, not reuse the folder list from the last search.
+                client.clearFolderIndex()
+                runFolderSearch(term)
+            } else {
+                loadCurrentFolder(false)
+            }
         }
 
-        chooseExistingButton?.setOnClickListener {
-            if (loading || creatingFolder || pickingFolder) return@setOnClickListener
-            val picker = onPickExistingFolder ?: return@setOnClickListener
-            pickingFolder = true
-            loadError = null
-            loadErrorDetail = null
-            renderFolderList()
-            picker(
-                { folder, _ ->
-                    pickingFolder = false
-                    if (activity.isFinishing || activity.isDestroyed) return@picker
-                    DriveDestinationStore.recordDestination(activity, account.id, folder.id, folder.name)
-                    pathStack.clear()
-                    pathStack.add(folder)
-                    selectedDestId = folder.id
-                    selectedDestName = folder.name
-                    destinationChosen = true
-                    pickNotice = null
-                    loadError = null
-                    loadErrorDetail = null
-                    renderQuickChips()
-                    updateDestinationSummary()
-                    loadCurrentFolder(false)
-                },
-                {
-                    pickingFolder = false
-                    if (activity.isFinishing || activity.isDestroyed) return@picker
-                    // Never fall back to an earlier choice: nothing came back, so nothing is chosen.
-                    destinationChosen = false
-                    pickNotice = PICKER_NOTHING_CHOSEN
-                    renderQuickChips()
-                    renderFolderList()
-                    updateDestinationSummary()
-                },
-                { message, technicalDetail ->
-                    pickingFolder = false
-                    if (activity.isFinishing || activity.isDestroyed) return@picker
-                    destinationChosen = false
-                    pickNotice = null
-                    loadError = message
-                    loadErrorDetail = technicalDetail
-                    renderQuickChips()
-                    renderFolderList()
-                    updateDestinationSummary()
-                }
-            )
+        val startSearch = {
+            val term = findInput.text.toString().trim()
+            if (term.isEmpty()) {
+                findInput.error = "Type part of a folder name"
+            } else if (!loading && !creatingFolder) {
+                findInput.error = null
+                (activity.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager)
+                    ?.hideSoftInputFromWindow(findInput.windowToken, 0)
+                runFolderSearch(term)
+            }
+        }
+        findButton.setOnClickListener { startSearch() }
+        findInput.setOnEditorActionListener { _, actionId, event ->
+            val enter = event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN
+            if (actionId == EditorInfo.IME_ACTION_SEARCH || enter) {
+                startSearch()
+                true
+            } else {
+                false
+            }
         }
 
         newFolderButton.setOnClickListener {
-            if (loading || creatingFolder || pickingFolder) return@setOnClickListener
+            if (loading || creatingFolder || searchTerm != null) return@setOnClickListener
             val box = UiKit.vertical(activity).apply {
                 setPadding(UiKit.dp(activity, 16), UiKit.dp(activity, 10), UiKit.dp(activity, 16), UiKit.dp(activity, 6))
                 setBackgroundColor(UiKit.SURFACE)
@@ -830,6 +918,8 @@ object DriveFlowUi {
                     try {
                         val created = client.createFolder(raw, parentId)
                         val kids = client.listFolders(created.id)
+                        // A new folder inherits its parent's sharing: read it fresh like any other destination.
+                        val createdMeta = runCatching { client.getFolder(created.id) }.getOrNull()
                         activity.runOnUiThread {
                             if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
                             if (seq == createSeq) creatingFolder = false
@@ -842,9 +932,10 @@ object DriveFlowUi {
                             loadErrorDetail = null
                             pathStack.add(created)
                             selectedDestId = created.id
+                            selectedVisibleToOthers = createdMeta?.visibleToOthers
+                            sharingCheckFailed = createdMeta == null
                             selectedDestName = pathStack.joinToString(" / ") { it.name }
                             destinationChosen = true
-                            pickNotice = null
                             currentFolders = kids
                             renderQuickChips()
                             updateDestinationSummary()
@@ -880,7 +971,7 @@ object DriveFlowUi {
             .setView(ScrollView(activity).apply { addView(outer) })
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Upload") { _, _ ->
-                if (!destinationChosen) return@setPositiveButton
+                if (!canUpload()) return@setPositiveButton
                 val mirror = mirrorBox.isChecked
                 val promptDelete = moveBox.isChecked
                 val finalName = if (selectedDestId.isEmpty()) "My Drive" else selectedDestName

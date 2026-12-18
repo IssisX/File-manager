@@ -30,6 +30,8 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.fail
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -797,6 +799,124 @@ class RecoveryActivityUiTest {
 
     @Test
     @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun sharedRecentFolderKeepsUploadOffUntilSharingIsKnownAndWarns() {
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
+        val rootDir = Files.createTempDirectory("drive-share-test-").toFile().canonicalFile
+        val dbName = "drive-share-test-${UUID.randomUUID()}.db"
+        val journal = OffloadJournal(controller.get(), dbName)
+        val exec = Executors.newSingleThreadExecutor()
+        try {
+            val activity = controller.get()
+            val transport = DriveOffloadTest.LocalDriveTransport()
+            val client = DriveOffload(transport.validToken, journal, transport = transport, storageAllowed = { true }, sleepMillis = {})
+            val account = client.account()
+            val teamId = transport.seedFolder("Team share", shared = true)
+            DriveDestinationStore.recordDestination(activity, account.id, teamId, "Team share")
+            val f = File(rootDir, "Download/bill.pdf").apply { parentFile?.mkdirs(); writeBytes("pdf".toByteArray()) }
+            val item = Recovery.Item(f, "Download/bill.pdf", f.length(), f.lastModified())
+            var confirmedId: String? = null
+            val dialog = DriveFlowUi.showDestinationBrowserDialog(
+                activity = activity, account = account, items = listOf(item), extraNotes = emptyList(),
+                client = client, journal = journal, ioExecutor = exec, initialMirror = false, initialPromptDelete = true
+            ) { id, _, _, _ -> confirmedId = id }
+            val dlgRoot = dialog.window!!.decorView
+            val upload = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            fun waitUntil(what: String, pred: () -> Boolean) {
+                val deadline = System.currentTimeMillis() + 5_000L
+                while (System.currentTimeMillis() < deadline) {
+                    Shadows.shadowOf(activity.mainLooper).idle()
+                    measureAndLayout(dlgRoot, 700, 1400)
+                    if (pred()) return
+                    Thread.sleep(20)
+                }
+                fail("Timed out waiting for $what: ${visibleTexts(dlgRoot)}")
+            }
+            fun tapChip(label: String) {
+                collectViews(dlgRoot).filterIsInstance<Button>().first { it.text == label }.performClick()
+                Shadows.shadowOf(activity.mainLooper).idle()
+            }
+            waitUntil("folder list") { visibleTexts(dlgRoot).contains("Team share") }
+
+            // Slow lookup: the recent is chosen, but Upload stays off until sharing is known.
+            val gate = java.util.concurrent.CountDownLatch(1)
+            transport.folderMetaGate = gate
+            tapChip("Team share")
+            measureAndLayout(dlgRoot, 700, 1400)
+            assertFalse("Upload must wait for the sharing check", upload.isEnabled)
+            assertTrue(visibleTexts(dlgRoot).contains("Checking who can see this folder…"))
+            upload.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            assertNull("Nothing uploads while sharing is unknown", confirmedId)
+            gate.countDown()
+            transport.folderMetaGate = null
+            waitUntil("shared warning") { visibleTexts(dlgRoot).any { it.startsWith(DriveFlowUi.SHARED_DEST_NOTE) } }
+            assertTrue("Upload allowed once the sharing is known and shown", upload.isEnabled)
+
+            // Failed lookup: Upload stays off with a plain reason; Refresh retries.
+            tapChip("My Drive")
+            transport.failFolderMetaIds.add(teamId)
+            tapChip("Team share")
+            waitUntil("failed check") { visibleTexts(dlgRoot).contains(DriveFlowUi.SHARING_CHECK_FAILED_NOTE) }
+            assertFalse("Upload stays off when sharing could not be checked", upload.isEnabled)
+            transport.failFolderMetaIds.clear()
+            tapChip("Refresh")
+            waitUntil("shared warning after retry") { visibleTexts(dlgRoot).any { it.startsWith(DriveFlowUi.SHARED_DEST_NOTE) } }
+            assertTrue(upload.isEnabled)
+            upload.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            assertEquals(teamId, confirmedId)
+
+            // The default Offloads shortcut gets the same gate: it already exists, was shared in Drive, and is not a recent.
+            val offloads = client.ensureDefaultOffloadRoot()
+            transport.setFolderShared(offloads.id, true)
+            confirmedId = null
+            val dialog2 = DriveFlowUi.showDestinationBrowserDialog(
+                activity = activity, account = account, items = listOf(item), extraNotes = emptyList(),
+                client = client, journal = journal, ioExecutor = exec, initialMirror = false, initialPromptDelete = true
+            ) { id, _, _, _ -> confirmedId = id }
+            val root2 = dialog2.window!!.decorView
+            val upload2 = dialog2.getButton(AlertDialog.BUTTON_POSITIVE)
+            val deadline2 = System.currentTimeMillis() + 5_000L
+            while (System.currentTimeMillis() < deadline2) {
+                Shadows.shadowOf(activity.mainLooper).idle()
+                measureAndLayout(root2, 700, 1400)
+                if (visibleTexts(root2).contains(DriveOffload.OFFLOAD_ROOT_FOLDER)) break
+                Thread.sleep(20)
+            }
+            transport.failFolderMetaIds.add(offloads.id)
+            collectViews(root2).filterIsInstance<Button>().first { it.text == DriveOffload.OFFLOAD_ROOT_FOLDER }.performClick()
+            val deadline3 = System.currentTimeMillis() + 5_000L
+            while (System.currentTimeMillis() < deadline3) {
+                Shadows.shadowOf(activity.mainLooper).idle()
+                measureAndLayout(root2, 700, 1400)
+                if (visibleTexts(root2).contains(DriveFlowUi.SHARING_CHECK_FAILED_NOTE)) break
+                Thread.sleep(20)
+            }
+            assertTrue("Failed check on the Offloads shortcut is shown: ${visibleTexts(root2)}", visibleTexts(root2).contains(DriveFlowUi.SHARING_CHECK_FAILED_NOTE))
+            assertFalse("Upload stays off for the Offloads shortcut until sharing is known", upload2.isEnabled)
+            transport.failFolderMetaIds.clear()
+            collectViews(root2).filterIsInstance<Button>().first { it.text == "Refresh" }.performClick()
+            val deadline4 = System.currentTimeMillis() + 5_000L
+            while (System.currentTimeMillis() < deadline4) {
+                Shadows.shadowOf(activity.mainLooper).idle()
+                measureAndLayout(root2, 700, 1400)
+                if (visibleTexts(root2).any { it.startsWith(DriveFlowUi.SHARED_DEST_NOTE) }) break
+                Thread.sleep(20)
+            }
+            assertTrue("Shared Offloads folder warns: ${visibleTexts(root2)}", visibleTexts(root2).any { it.startsWith(DriveFlowUi.SHARED_DEST_NOTE) })
+            assertTrue(upload2.isEnabled)
+            dialog2.dismiss()
+        } finally {
+            exec.shutdownNow()
+            journal.close()
+            controller.get().deleteDatabase(dbName)
+            rootDir.deleteRecursively()
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
     fun uploadSelectionReleasesBusyBeforeAuthorizationAndOpensFolderBrowserRepeatedly() {
         val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
         val dbName = "drive-auth-ui-${UUID.randomUUID()}.db"
@@ -1012,14 +1132,15 @@ class RecoveryActivityUiTest {
 
     @Test
     @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
-    fun chooseExistingDriveFolderPickerSelectsPreexistingFolderAndUploadsCopy() {
+    fun findExistingDriveFolderByNameSelectsItAndUploadsCopy() {
         val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
         val dbName = "drive-picker-ui-${UUID.randomUUID()}.db"
         val journal = OffloadJournal(controller.get(), dbName)
         try {
             val activity = controller.get()
             val transport = DriveOffloadTest.LocalDriveTransport()
-            val existingFolderId = transport.seedUnsharedFolder("Taxes Preexisting")
+            val parentFolderId = transport.seedFolder("Paperwork")
+            val existingFolderId = transport.seedFolder("Taxes Preexisting", parentFolderId)
 
             DriveTransferService.clientFactory = { req, serviceJournal ->
                 DriveOffload(
@@ -1042,16 +1163,6 @@ class RecoveryActivityUiTest {
             }
             activity.driveAuthOverrideForTest = { deliver -> deliver(transport.validToken) }
 
-            val pickerAttempt = AtomicInteger(0)
-            activity.driveFolderPickerOverrideForTest = { onPicked, onCancel, _ ->
-                if (pickerAttempt.incrementAndGet() % 2 == 1) {
-                    onCancel()
-                } else {
-                    transport.grantPickerAccess(existingFolderId)
-                    onPicked(transport.validToken, listOf(existingFolderId))
-                }
-            }
-
             val decor = activity.window.decorView
             waitForText(activity, decor, 720, 1600) { it.contains("Files") }
 
@@ -1068,40 +1179,62 @@ class RecoveryActivityUiTest {
             waitForText(activity, decor, 720, 1600) { it.contains("Upload") }
             collectViews(decor).filterIsInstance<Button>().first { it.text == "Upload" }.performClick()
 
-            // Wait for folder browser to open; existing unshared Drive folder must NOT be visible yet.
+            // Wait for folder browser to open with the folder-name search box.
             var browserDlg: AlertDialog? = null
             val openDeadline = System.currentTimeMillis() + 5_000L
             while (System.currentTimeMillis() < openDeadline) {
                 Shadows.shadowOf(activity.mainLooper).idle()
                 val latest = ShadowAlertDialog.getLatestAlertDialog()
-                if (latest != null && latest.isShowing && visibleTexts(latest.window!!.decorView).contains("Choose existing Drive folder")) {
+                if (latest != null && latest.isShowing && collectViews(latest.window!!.decorView).any { it is EditText && it.hint == DriveFlowUi.FIND_HINT }) {
                     browserDlg = latest
                     break
                 }
                 Thread.sleep(25)
             }
-            assertNotNull("Expected destination browser with Choose existing Drive folder button", browserDlg)
+            assertNotNull("Expected destination browser with the Drive folder search box", browserDlg)
 
             val dlgRoot = browserDlg!!.window!!.decorView
-            waitForText(activity, dlgRoot, 700, 1400) { texts ->
-                texts.any { it.contains("Tap Choose existing Drive folder") }
-            }
-            val chooseBtn = collectViews(dlgRoot).filterIsInstance<Button>().first { it.text == "Choose existing Drive folder" }
-            assertTrue("Choose existing Drive folder button meets 48dp height (${chooseBtn.height}px)", chooseBtn.height >= 96)
-            assertFalse("Unshared Drive folder must not be visible before Picker grant", visibleTexts(dlgRoot).contains("Taxes Preexisting"))
-
-            // First click cancels Picker cleanly without wedging buttons.
-            chooseBtn.performClick()
-            Shadows.shadowOf(activity.mainLooper).idle()
-            measureAndLayout(dlgRoot, 700, 1400)
-            assertTrue("Choose button stays enabled after cancelled pick", chooseBtn.isEnabled)
-            // A picker that returns nothing must not leave any folder chosen (Cory's "Alison" upload).
+            // Folders made outside the app are listed at once (full Drive access, no Google picker).
+            waitForText(activity, dlgRoot, 700, 1400) { it.contains("Paperwork") }
             assertFalse("Upload stays off until a folder is chosen", browserDlg.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled)
-            assertTrue(visibleTexts(dlgRoot).contains(DriveFlowUi.PICKER_NOTHING_CHOSEN))
             assertTrue(visibleTexts(dlgRoot).contains("Destination: not chosen yet"))
 
-            // Second click grants access via Picker and selects Taxes Preexisting.
-            chooseBtn.performClick()
+            val findInput = collectViews(dlgRoot).filterIsInstance<EditText>().first { it.hint == DriveFlowUi.FIND_HINT }
+            val findBtn = collectViews(dlgRoot).filterIsInstance<Button>().first { it.text == "Find" }
+            assertTrue("Find button meets 48dp height (${findBtn.height}px)", findBtn.height >= 96)
+            assertTrue("Search box meets 48dp height (${findInput.height}px)", findInput.height >= 96)
+
+            // An empty search asks for a name and changes nothing.
+            findBtn.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            assertNotNull(findInput.error)
+            assertFalse(browserDlg.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled)
+
+            // Search by part of the name finds the nested folder, labelled with where it sits.
+            findInput.setText("taxes")
+            findBtn.performClick()
+            waitForText(activity, dlgRoot, 700, 1400) { it.contains("in Paperwork") }
+            assertTrue(visibleTexts(dlgRoot).contains("Folders matching \u201ctaxes\u201d"))
+            assertEquals("Back", collectViews(dlgRoot).filterIsInstance<Button>().first { it.text == "Back" }.text.toString())
+            assertFalse("Search alone chooses nothing", browserDlg.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled)
+
+            // Refresh re-reads Drive: a folder made elsewhere after the first search shows up.
+            transport.seedFolder("Taxes added elsewhere")
+            collectViews(dlgRoot).filterIsInstance<Button>().first { it.text == "Refresh" }.performClick()
+            waitForText(activity, dlgRoot, 700, 1400) { it.contains("Taxes added elsewhere") }
+
+            // A search with no hits says so plainly.
+            findInput.setText("zzz-none")
+            findBtn.performClick()
+            waitForText(activity, dlgRoot, 700, 1400) { texts -> texts.any { it.startsWith("No Drive folder name contains") } }
+
+            findInput.setText("taxes")
+            findBtn.performClick()
+            waitForText(activity, dlgRoot, 700, 1400) { it.contains("in Paperwork") }
+            val resultLabel = collectViews(dlgRoot).filterIsInstance<TextView>().first { it.text == "Taxes Preexisting" }
+            var resultRow: View? = resultLabel
+            while (resultRow != null && !resultRow.isClickable) resultRow = resultRow.parent as? View
+            resultRow!!.performClick()
             val pickedDeadline = System.currentTimeMillis() + 5_000L
             while (System.currentTimeMillis() < pickedDeadline) {
                 Shadows.shadowOf(activity.mainLooper).idle()
@@ -1111,24 +1244,10 @@ class RecoveryActivityUiTest {
             }
             val afterPickTexts = visibleTexts(dlgRoot)
             assertTrue("Selected destination must show Taxes Preexisting: $afterPickTexts", afterPickTexts.any { it.contains("Destination: Taxes Preexisting") })
+            assertTrue("Breadcrumb marks the unknown path above a searched folder: $afterPickTexts", afterPickTexts.contains("… › Taxes Preexisting"))
             assertEquals("Upload to Taxes Preexisting", browserDlg.getButton(AlertDialog.BUTTON_POSITIVE).text.toString())
-            assertEquals("Choose existing folder saved in recents", existingFolderId, DriveDestinationStore.lastDestination(activity, "acct-1")?.id)
-
-            // A chosen folder, then a picker that returns nothing: the earlier folder must not stay armed.
-            chooseBtn.performClick()
-            Shadows.shadowOf(activity.mainLooper).idle()
-            measureAndLayout(dlgRoot, 700, 1400)
-            assertFalse("Empty pick after a choice must turn Upload off", browserDlg.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled)
-            assertTrue(visibleTexts(dlgRoot).contains("Destination: not chosen yet"))
-            chooseBtn.performClick()
-            val repickDeadline = System.currentTimeMillis() + 5_000L
-            while (System.currentTimeMillis() < repickDeadline) {
-                Shadows.shadowOf(activity.mainLooper).idle()
-                measureAndLayout(dlgRoot, 700, 1400)
-                if (browserDlg.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled) break
-                Thread.sleep(25)
-            }
-            assertEquals("Upload to Taxes Preexisting", browserDlg.getButton(AlertDialog.BUTTON_POSITIVE).text.toString())
+            assertEquals("Search box clears once a folder is chosen", "", findInput.text.toString())
+            assertEquals("Found folder saved in recents", existingFolderId, DriveDestinationStore.lastDestination(activity, "acct-1")?.id)
 
             // Confirm Upload now -> verify DriveTransferService intent carries exact destination and runs upload cleanly.
             browserDlg.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
@@ -2116,12 +2235,11 @@ class RecoveryActivityUiTest {
                 journal = journal,
                 ioExecutor = exec,
                 initialMirror = false,
-                initialPromptDelete = true,
-                onPickExistingFolder = { _, _, _ -> }
+                initialPromptDelete = true
             ) { _, _, _, _ -> }
             val dlgRoot = dialog.window!!.decorView
             measureAndLayout(dlgRoot, 700, 1400)
-            for (label in listOf("Up", "+ New folder", "Refresh", "Choose existing Drive folder")) {
+            for (label in listOf("Up", "+ New folder", "Refresh", "Find")) {
                 val btn = collectViews(dlgRoot).filterIsInstance<Button>().first { it.text == label }
                 assertTrue("Drive browser '$label' height ${btn.height}px < 96px (48dp)", btn.height >= 96)
                 assertTrue("Drive browser '$label' must have positive width (${btn.width}px)", btn.width > 0)
