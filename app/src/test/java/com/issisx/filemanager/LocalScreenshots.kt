@@ -105,14 +105,14 @@ class LocalScreenshots {
     @Config(qualifiers = "w700dp-h780dp-xxhdpi")
     fun inner() = suite("inner", 2100, 2340)
 
-    /** Cory's Fold at his display and text size (density ~3.1, text 130%): cover ~310dp wide, inner ~594dp. */
+    /** Cory's Fold at his display and text size (density ~3.1, text ~110%): cover ~310dp wide, inner ~594dp. */
     @Test
     @Config(qualifiers = "w310dp-h760dp-500dpi")
-    fun phoneCover() { org.robolectric.RuntimeEnvironment.setFontScale(1.3f); suite("phone-cover", 968, 2376) }
+    fun phoneCover() { org.robolectric.RuntimeEnvironment.setFontScale(1.1f); suite("phone-cover", 968, 2133) }
 
     @Test
     @Config(qualifiers = "w594dp-h691dp-500dpi")
-    fun phoneInner() { org.robolectric.RuntimeEnvironment.setFontScale(1.3f); suite("phone-inner", 1856, 2160) }
+    fun phoneInner() { org.robolectric.RuntimeEnvironment.setFontScale(1.1f); suite("phone-inner", 1856, 1917) }
 
     private inner class Session(val activity: RecoveryActivity, val w: Int, val h: Int, val profile: String) {
         val decor: View = activity.window.decorView
@@ -236,6 +236,10 @@ class LocalScreenshots {
             s.shot("files-busy")
             s.tap("Select folder Archive_2007")
             s.shot("files-busy-selected")
+            // Same state as Cory's Dec 17 phone screenshot: a finished-result line under the header.
+            RecoveryActivity::class.java.getDeclaredMethod("setStatus", String::class.java, Boolean::class.javaPrimitiveType)
+                .apply { isAccessible = true }.invoke(s.activity, "Deleted 12 of 12 folders (40 nested files) · 2.10 GB", false)
+            s.shot("files-busy-selected-result")
             s.tap("Clear selection")
             s.tap("Back")
             s.tap("AgentUiFixture")
