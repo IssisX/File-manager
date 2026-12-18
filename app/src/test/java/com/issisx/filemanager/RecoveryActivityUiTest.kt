@@ -30,6 +30,8 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.fail
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -786,6 +788,83 @@ class RecoveryActivityUiTest {
             assertNotNull(recent)
             assertEquals(receipts.id, recent!!.id)
             assertEquals("Taxes 2026 / Receipts", recent.name)
+        } finally {
+            exec.shutdownNow()
+            journal.close()
+            controller.get().deleteDatabase(dbName)
+            rootDir.deleteRecursively()
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun sharedRecentFolderKeepsUploadOffUntilSharingIsKnownAndWarns() {
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
+        val rootDir = Files.createTempDirectory("drive-share-test-").toFile().canonicalFile
+        val dbName = "drive-share-test-${UUID.randomUUID()}.db"
+        val journal = OffloadJournal(controller.get(), dbName)
+        val exec = Executors.newSingleThreadExecutor()
+        try {
+            val activity = controller.get()
+            val transport = DriveOffloadTest.LocalDriveTransport()
+            val client = DriveOffload(transport.validToken, journal, transport = transport, storageAllowed = { true }, sleepMillis = {})
+            val account = client.account()
+            val teamId = transport.seedFolder("Team share", shared = true)
+            DriveDestinationStore.recordDestination(activity, account.id, teamId, "Team share")
+            val f = File(rootDir, "Download/bill.pdf").apply { parentFile?.mkdirs(); writeBytes("pdf".toByteArray()) }
+            val item = Recovery.Item(f, "Download/bill.pdf", f.length(), f.lastModified())
+            var confirmedId: String? = null
+            val dialog = DriveFlowUi.showDestinationBrowserDialog(
+                activity = activity, account = account, items = listOf(item), extraNotes = emptyList(),
+                client = client, journal = journal, ioExecutor = exec, initialMirror = false, initialPromptDelete = true
+            ) { id, _, _, _ -> confirmedId = id }
+            val dlgRoot = dialog.window!!.decorView
+            val upload = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            fun waitUntil(what: String, pred: () -> Boolean) {
+                val deadline = System.currentTimeMillis() + 5_000L
+                while (System.currentTimeMillis() < deadline) {
+                    Shadows.shadowOf(activity.mainLooper).idle()
+                    measureAndLayout(dlgRoot, 700, 1400)
+                    if (pred()) return
+                    Thread.sleep(20)
+                }
+                fail("Timed out waiting for $what: ${visibleTexts(dlgRoot)}")
+            }
+            fun tapChip(label: String) {
+                collectViews(dlgRoot).filterIsInstance<Button>().first { it.text == label }.performClick()
+                Shadows.shadowOf(activity.mainLooper).idle()
+            }
+            waitUntil("folder list") { visibleTexts(dlgRoot).contains("Team share") }
+
+            // Slow lookup: the recent is chosen, but Upload stays off until sharing is known.
+            val gate = java.util.concurrent.CountDownLatch(1)
+            transport.folderMetaGate = gate
+            tapChip("Team share")
+            measureAndLayout(dlgRoot, 700, 1400)
+            assertFalse("Upload must wait for the sharing check", upload.isEnabled)
+            assertTrue(visibleTexts(dlgRoot).contains("Checking who can see this folder…"))
+            upload.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            assertNull("Nothing uploads while sharing is unknown", confirmedId)
+            gate.countDown()
+            transport.folderMetaGate = null
+            waitUntil("shared warning") { visibleTexts(dlgRoot).any { it.startsWith(DriveFlowUi.SHARED_DEST_NOTE) } }
+            assertTrue("Upload allowed once the sharing is known and shown", upload.isEnabled)
+
+            // Failed lookup: Upload stays off with a plain reason; Refresh retries.
+            tapChip("My Drive")
+            transport.failFolderMetaIds.add(teamId)
+            tapChip("Team share")
+            waitUntil("failed check") { visibleTexts(dlgRoot).contains(DriveFlowUi.SHARING_CHECK_FAILED_NOTE) }
+            assertFalse("Upload stays off when sharing could not be checked", upload.isEnabled)
+            transport.failFolderMetaIds.clear()
+            tapChip("Refresh")
+            waitUntil("shared warning after retry") { visibleTexts(dlgRoot).any { it.startsWith(DriveFlowUi.SHARED_DEST_NOTE) } }
+            assertTrue(upload.isEnabled)
+            upload.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            assertEquals(teamId, confirmedId)
         } finally {
             exec.shutdownNow()
             journal.close()

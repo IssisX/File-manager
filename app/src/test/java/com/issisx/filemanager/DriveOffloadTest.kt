@@ -1523,6 +1523,11 @@ class DriveOffloadTest {
             folders.getValue(folderId).trashed = true
         }
 
+        /** While set, folder metadata reads wait on it (a slow sharing lookup). */
+        @Volatile var folderMetaGate: java.util.concurrent.CountDownLatch? = null
+        /** Folder ids whose metadata read is refused (a failed sharing lookup). */
+        val failFolderMetaIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
         /** Largest page the fake returns, whatever pageSize asks for (real Drive may return fewer too). */
         @Volatile var maxPageSize: Int = Int.MAX_VALUE
 
@@ -1732,6 +1737,10 @@ class DriveOffloadTest {
                     val id = path.removePrefix("/drive/v3/files/")
                     val folder = folders[id]
                     if (folder != null) {
+                        folderMetaGate?.await(10, java.util.concurrent.TimeUnit.SECONDS)
+                        if (id in failFolderMetaIds) {
+                            return DriveOffload.Response(403, """{"error":{"code":403,"message":"Forbidden","errors":[{"reason":"forbidden"}]}}""", null, null)
+                        }
                         val meta = JSONObject().put("id", folder.id)
                             .put("name", folder.name)
                             .put("mimeType", "application/vnd.google-apps.folder")

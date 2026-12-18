@@ -246,6 +246,8 @@ object DriveFlowUi {
      * keeping source subfolders, and confirming account/quota before uploading.
      */
     internal const val FIND_HINT = "Find a Drive folder by name"
+    internal const val SHARING_CHECK_FAILED_NOTE =
+        "Could not check who can see this folder, so Upload is off. Tap Refresh to try again."
     internal const val SHARED_DEST_NOTE = "This folder is shared: people who can open it will see the uploaded files."
 
     /** Second line under a folder row, or null for a plain private folder while browsing. */
@@ -293,6 +295,7 @@ object DriveFlowUi {
         var searchComplete = true
         // Whether people other than this account can see files put in the chosen folder; null = not checked yet.
         var selectedVisibleToOthers: Boolean? = null
+        var sharingCheckFailed = false
         var currentFolders = emptyList<DriveOffload.DriveFolder>()
         var loadError: String? = null
         var loadErrorDetail: String? = null
@@ -445,12 +448,16 @@ object DriveFlowUi {
 
         val dialogHolder = arrayOfNulls<AlertDialog>(1)
 
+        // Upload stays off until it is known who can see the chosen folder (My Drive itself is private).
+        fun canUpload(): Boolean =
+            destinationChosen && !creatingFolder && (selectedDestId.isEmpty() || selectedVisibleToOthers != null)
+
         fun updateDestinationSummary() {
             val mirror = mirrorBox.isChecked
             val baseDest = if (selectedDestId.isEmpty()) "My Drive" else selectedDestName
             dialogHolder[0]?.getButton(AlertDialog.BUTTON_POSITIVE)?.let { pos ->
                 pos.text = if (destinationChosen) uploadButtonLabel(baseDest) else "Upload"
-                UiKit.applyEnabledState(pos, destinationChosen && !creatingFolder)
+                UiKit.applyEnabledState(pos, canUpload())
             }
             if (!destinationChosen) {
                 confirmDestView.text = "Destination: not chosen yet"
@@ -477,7 +484,12 @@ object DriveFlowUi {
                 e != null && e.isReadyForRemoval
             }
             val sharedDest = selectedDestId.isNotEmpty() && selectedVisibleToOthers == true
-            confirmNoteView.setTextColor(if (sharedDest) UiKit.DANGER else UiKit.MUTED)
+            val sharingUnknown = selectedDestId.isNotEmpty() && selectedVisibleToOthers == null
+            confirmNoteView.setTextColor(if (sharedDest || (sharingUnknown && sharingCheckFailed)) UiKit.DANGER else UiKit.MUTED)
+            if (sharingUnknown) {
+                confirmNoteView.text = if (sharingCheckFailed) SHARING_CHECK_FAILED_NOTE else "Checking who can see this folder…"
+                return
+            }
             confirmNoteView.text = buildString {
                 if (sharedDest) append(SHARED_DEST_NOTE).append(' ')
                 if (resumable > 0) append("$resumable ${if (resumable == 1) "file" else "files"} will resume where left off. ")
@@ -509,7 +521,7 @@ object DriveFlowUi {
                 UiKit.applyEnabledState(quickRow.getChildAt(i), !controlsBusy)
             }
             dialogHolder[0]?.getButton(AlertDialog.BUTTON_POSITIVE)?.let { pos ->
-                UiKit.applyEnabledState(pos, !controlsBusy && destinationChosen)
+                UiKit.applyEnabledState(pos, canUpload())
             }
 
             folderListContainer.removeAllViews()
@@ -718,6 +730,7 @@ object DriveFlowUi {
                     pathStack.add(DriveOffload.DriveFolder(dest.id, dest.displayName(), null))
                     selectedDestId = dest.id
                     selectedVisibleToOthers = null
+                    sharingCheckFailed = false
                     selectedDestName = dest.displayName()
                     destinationChosen = true
                     renderQuickChips()
@@ -760,6 +773,10 @@ object DriveFlowUi {
         loadCurrentFolder = { silent ->
             val seq = ++loadSeq
             searchTerm = null
+            if (sharingCheckFailed) {
+                sharingCheckFailed = false
+                updateDestinationSummary()
+            }
             val targetParentId = pathStack.lastOrNull()?.id
             if (!silent) {
                 loading = true
@@ -772,14 +789,16 @@ object DriveFlowUi {
                     val folders = client.listFolders(targetParentId)
                     // Recheck who can see the open folder: recents and new folders carry no sharing flags.
                     val openFolder = targetParentId?.let { id -> runCatching { client.getFolder(id) }.getOrNull() }
+                    val checkFailed = targetParentId != null && openFolder == null
                     activity.runOnUiThread {
                         if (seq != loadSeq || activity.isFinishing || activity.isDestroyed) return@runOnUiThread
                         loading = false
                         loadError = null
                         loadErrorDetail = null
                         currentFolders = folders
-                        if (openFolder != null && openFolder.id == selectedDestId) {
-                            selectedVisibleToOthers = openFolder.visibleToOthers
+                        if (targetParentId == selectedDestId) {
+                            if (openFolder != null) selectedVisibleToOthers = openFolder.visibleToOthers
+                            sharingCheckFailed = checkFailed && selectedVisibleToOthers == null
                             updateDestinationSummary()
                         }
                         renderFolderList()
@@ -790,6 +809,10 @@ object DriveFlowUi {
                         loading = false
                         loadError = e.message ?: "Could not load Drive folders"
                         loadErrorDetail = (e as? DriveOffload.DriveException)?.technicalDetail
+                        if (targetParentId == selectedDestId && selectedVisibleToOthers == null) {
+                            sharingCheckFailed = true
+                            updateDestinationSummary()
+                        }
                         renderFolderList()
                     }
                 }
@@ -809,6 +832,7 @@ object DriveFlowUi {
             val top = pathStack.lastOrNull()
             selectedDestId = top?.id.orEmpty()
             selectedVisibleToOthers = null
+            sharingCheckFailed = false
             destinationChosen = true
             selectedDestName = if (pathStack.isEmpty()) "My Drive" else pathStack.joinToString(" / ") { it.name }
             renderQuickChips()
@@ -934,7 +958,7 @@ object DriveFlowUi {
             .setView(ScrollView(activity).apply { addView(outer) })
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Upload") { _, _ ->
-                if (!destinationChosen) return@setPositiveButton
+                if (!canUpload()) return@setPositiveButton
                 val mirror = mirrorBox.isChecked
                 val promptDelete = moveBox.isChecked
                 val finalName = if (selectedDestId.isEmpty()) "My Drive" else selectedDestName
