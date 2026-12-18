@@ -553,8 +553,11 @@ object GoalPlanner {
             try {
                 // One project name: only text holding all its words can match, so SQLite drops the rest
                 // instead of handing back every chunk with any one of them (a minute on a big phone).
-                val oneName = intent.namedSubjects.singleOrNull()
-                val query = oneName ?: intent.keywords.joinToString(" ")
+                // Split the name the same way the final matcher does ("Phoenix_Ledger", "PhoenixLedger"
+                // -> phoenix ledger), or the prefilter would demand a literal token the text never holds.
+                val nameWords = intent.namedSubjects.singleOrNull()?.let { subjectTokens(it) }.orEmpty()
+                val oneName = nameWords.isNotEmpty()
+                val query = if (oneName) nameWords.joinToString(" ") else intent.keywords.joinToString(" ")
                 // Exact named-project scopes only admit literal evidence matches, so skip vector scans there.
                 val (hits, _) = index.sharedContentSearch(
                     snapshot = snapshot,
@@ -563,7 +566,7 @@ object GoalPlanner {
                     limit = 80,
                     includeSemantic = intent.namedSubjects.isEmpty(),
                     maxSemanticMillis = 2_500L,
-                    allTerms = oneName != null
+                    allTerms = oneName
                 )
                 for (h in hits) {
                     if (scope.includes(h.path) && !contentHits.containsKey(h.path)) {

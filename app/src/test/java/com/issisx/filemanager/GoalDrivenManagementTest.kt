@@ -1668,6 +1668,43 @@ class GoalDrivenManagementTest {
     }
 
     @Test
+    fun aProjectNameTypedWithUnderscoreOrCamelCaseStillFindsIndexedText() {
+        // The saved-text search must split the name like the final matcher, or "Phoenix_Ledger"
+        // demands that literal token and misses a document that says "Phoenix Ledger".
+        val target = writeFile("Download/scans/scan_0412.bin", "binary-placeholder")
+        val filler = (0 until 900).map { i ->
+            val f = File(rootDir, "Download/bulk_${i % 20}/item_$i.dat").apply { parentFile?.mkdirs(); writeBytes(byteArrayOf(1, 2, (i and 0xFF).toByte())) }
+            Recovery.Item(f, "Download/bulk_${i % 20}/item_$i.dat", f.length(), f.lastModified())
+        }
+        val index = Index(context)
+        try {
+            val db = index.writableDatabase
+            val rootKey = "shared:${rootDir.canonicalFile.absolutePath}"
+            fun indexed(item: Recovery.Item, body: String) {
+                db.insert("files", null, android.content.ContentValues().apply {
+                    put("root", rootKey); put("id", item.path); put("name", item.file.name); put("path", item.path)
+                    put("mime", "application/octet-stream"); put("size", item.bytes); put("modified", item.modified)
+                    put("state", "indexed"); put("detail", "ok"); put("model", "test-model")
+                })
+                db.insert("chunks", null, android.content.ContentValues().apply {
+                    put("root", rootKey); put("id", item.path); put("part", "page 1"); put("body", body)
+                })
+            }
+            indexed(target, "Phoenix Ledger quarterly summary and closing notes")
+            filler.forEach { indexed(it, "Routine cache payload ${it.file.name} unrelated archive data") }
+            // Put the document last so the 800-file excerpt sample cannot reach it: only the search can.
+            val scanned = Recovery.scan(rootDir)
+            val snap = scanned.copy(items = scanned.items.sortedBy { it.path == target.path })
+            for (goal in listOf("Find my \"Phoenix_Ledger\" files", "Find my \"PhoenixLedger\" files")) {
+                val plan = GoalPlanner.buildLocalPlan(goal, "", rootDir, snap, index, store, Haiku.ClaudeModel.HAIKU)
+                assertTrue("$goal: ${plan.actions.map { it.sourcePath }}", plan.actions.any { it.sourcePath == target.path })
+            }
+        } finally {
+            index.close()
+        }
+    }
+
+    @Test
     fun aGoalAskingForFoldersIsToldApartFromFilesAcrossFolders() {
         fun folders(goal: String) = GoalPlanner.parseIntent(goal).wantsFolders
         assertTrue(folders("Find all of my old Phoenix Ledger project folders, don't show all individual files, just the folders"))
