@@ -643,7 +643,7 @@ class RecoveryActivity : Activity() {
             visibility = View.GONE
         }
         selectionLabel = UiKit.label(this, "", 13f, UiKit.INK, bold = true).apply {
-            maxLines = 1
+            maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
         }
         selectionBar.addView(selectionLabel, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(6) })
