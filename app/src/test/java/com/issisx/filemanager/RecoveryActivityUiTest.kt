@@ -1630,9 +1630,12 @@ class RecoveryActivityUiTest {
 
     @Test
     @Config(sdk = [35], qualifiers = "w310dp-h760dp-xhdpi")
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE) // real text widths, so ellipsizing is real
     fun deleteRowsShowWhereEachSameNamedCopyIsWithoutOpeningWhy() {
-        // Made-up names; nothing here comes from a real phone.
-        listOf("Download", "Documents/Old").forEach { dir ->
+        // Made-up names; nothing here comes from a real phone. Same name, same size, and folders that
+        // differ only at the start of a long shared tail: the start must still be visible on the cover.
+        val tail = "Archive/Shared/Clients/Quarterly reports/Final versions"
+        listOf("Download/$tail", "Documents/$tail").forEach { dir ->
             File(tempStorageRoot, "$dir/zephyr_notes.txt").apply {
                 parentFile?.mkdirs()
                 writeText("Zephyr project notes")
@@ -1652,8 +1655,19 @@ class RecoveryActivityUiTest {
             collectViews(decor).filterIsInstance<Button>().first { it.text == "Build local plan ($0)" }.performClick()
             val texts = waitForText(activity, decor, 620, 1520) { t -> t.count { it == "zephyr_notes.txt" } >= 2 }
             assertFalse("Why stays folded: $texts", texts.any { it.startsWith("Why:") })
-            assertTrue("First copy's folder shown on its row: $texts", texts.any { it.startsWith("In /Download · ") })
-            assertTrue("Second copy's folder shown on its row: $texts", texts.any { it.startsWith("In /Documents/Old · ") })
+            val sources = collectViews(decor).filterIsInstance<TextView>()
+                .filter { it.contentDescription?.startsWith("Delete source ") == true }
+            assertEquals("Both copies listed", 2, sources.size)
+            listOf("Download", "Documents").forEach { top ->
+                val label = sources.firstOrNull { it.text.startsWith("In /$top/$tail · ") }
+                assertNotNull("Full folder of the $top copy on its row: ${sources.map { it.text }}", label)
+                assertTrue("Delete folder may wrap but is never cut", label!!.maxLines == Int.MAX_VALUE && label.ellipsize == null)
+                val layout = label.layout
+                assertNotNull("Row was laid out", layout)
+                // Every character fits on screen: no line is ellipsized and nothing is clipped by maxLines.
+                assertTrue("Folder must not be cut at cover width", (0 until layout.lineCount).all { layout.getEllipsisCount(it) == 0 })
+                assertEquals(label.text.length, layout.getLineEnd(layout.lineCount - 1))
+            }
         } finally {
             controller.pause().stop().destroy()
         }

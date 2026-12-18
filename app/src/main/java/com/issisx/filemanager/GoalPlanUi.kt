@@ -713,12 +713,18 @@ object GoalPlanUi {
                     else -> UiKit.ACCENT
                 }
             ).apply {
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.START
+                // A delete's folder is never cut: two same-named copies may differ only at the start of the path.
+                if (isDelete && !applied) {
+                    contentDescription = "Delete source ${action.sourcePath}"
+                } else {
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.START
+                }
                 setLineSpacing(0f, 1f)
             },
             LinearLayout.LayoutParams(0, -2, 1f)
         )
+        if (isDelete && !applied) line2.gravity = Gravity.TOP
         val confInk = when (action.confidence) {
             GoalPlanStore.Confidence.HIGH -> UiKit.SUCCESS
             GoalPlanStore.Confidence.MEDIUM -> UiKit.ACCENT
