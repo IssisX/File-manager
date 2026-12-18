@@ -904,6 +904,7 @@ class RecoveryActivity : Activity() {
         if (searchable != null) phoneStatusSample = now to searchable
         val (plans, batches) = runCatching { goalStore.stats() }.getOrDefault(0 to 0)
         val summary = catalogSummary
+        val crash = CrashReport.last(this)
         return PhoneStatus.render(
             PhoneStatus.Facts(
                 writtenAtMillis = System.currentTimeMillis(),
@@ -936,8 +937,11 @@ class RecoveryActivity : Activity() {
                 goalPlans = plans,
                 claudeBatchesDone = batches,
                 claudeKeySaved = keys.configured(),
-                lastCrashTypes = PhoneStatus.crashTypes(CrashReport.last(this)),
-                lastCrashAtMillis = CrashReport.lastAt(this)
+                lastCrashTypes = PhoneStatus.crashTypes(crash),
+                lastCrashAtMillis = CrashReport.lastAt(this),
+                lastCrashFrames = PhoneStatus.crashFrames(crash),
+                lastCrashBuild = PhoneStatus.crashBuild(crash),
+                lastCrashDuring = PhoneStatus.crashScreen(crash)
             )
         )
     }

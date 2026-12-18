@@ -65,7 +65,10 @@ object PhoneStatus {
         val claudeBatchesDone: Int,
         val claudeKeySaved: Boolean,
         val lastCrashTypes: List<String>,
-        val lastCrashAtMillis: Long?
+        val lastCrashAtMillis: Long?,
+        val lastCrashFrames: List<String> = emptyList(),
+        val lastCrashBuild: Long? = null,
+        val lastCrashDuring: String? = null
     )
 
     private val SAFE_WORD = Regex("[^A-Za-z0-9 ._-]")
@@ -80,12 +83,48 @@ object PhoneStatus {
     fun crashTypes(report: String?): List<String> {
         if (report.isNullOrBlank()) return emptyList()
         // CrashReport keeps the first 12,000 characters; a cut-off last stack line could look like a class name.
-        val lines = (if (report.length >= 12_000) report.lines().dropLast(1) else report.lines()).map { it.trim() }
+        val lines = reportLines(report)
         val first = lines.firstOrNull { it.startsWith("Exception: ") }?.removePrefix("Exception: ")?.trim()
         // The report lists each cause's class name on its own line; stack lines carry ".method:line".
         val causes = lines.filter { !it.contains(':') && CLASS_NAME.matches(it) }
         return (listOfNotNull(first) + causes).filter { CLASS_NAME.matches(it) && it.length <= 120 }.distinct().take(4)
     }
+
+    private val FRAME = Regex("^[A-Za-z_$][A-Za-z0-9_$]*(\\.[A-Za-z_$][A-Za-z0-9_$]*)*\\.[A-Za-z0-9_$<>-]+:-?[0-9]+$")
+    private const val APP_PACKAGE = "com.issisx.filemanager."
+    /** Screens the crash report's "Operation" can start with. Anything else (a folder, a search) is never kept. */
+    private val SCREENS = setOf(
+        "Startup", "Home", "Files", "Search", "Goals", "Groups", "Cleanup", "Copies", "Drive", "Index",
+        "Settings", "Largest", "Storage", "Transfers"
+    )
+
+    private fun reportLines(report: String): List<String> =
+        // CrashReport keeps the first 12,000 characters; a cut-off last stack line could look like a frame.
+        (if (report.length >= 12_000) report.lines().dropLast(1) else report.lines()).map { it.trim() }
+
+    /**
+     * Where a saved crash happened, as code locations only ("Class.method:line"): the very top frame, then the
+     * first frames inside this app. App classes lose their package prefix. Messages and operations are dropped.
+     */
+    fun crashFrames(report: String?): List<String> {
+        if (report.isNullOrBlank()) return emptyList()
+        val frames = reportLines(report).filter { FRAME.matches(it) && it.length <= 160 }
+        val top = frames.firstOrNull()
+        val app = frames.filter { it.startsWith(APP_PACKAGE) }.take(3)
+        return (listOfNotNull(top) + app).distinct()
+            .map { it.removePrefix(APP_PACKAGE).replace("<", "").replace(">", "") }
+            .take(4)
+    }
+
+    /** The app build that saved the crash, if the report has one (reports from older apps don't). */
+    fun crashBuild(report: String?): Long? =
+        report?.let { reportLines(it).firstOrNull { line -> line.startsWith("Build: ") } }
+            ?.removePrefix("Build: ")?.trim()?.toLongOrNull()
+
+    /** The screen the app was on when it crashed, only if it is one of the app's own screen names. */
+    fun crashScreen(report: String?): String? =
+        report?.let { reportLines(it).firstOrNull { line -> line.startsWith("Operation: ") } }
+            ?.removePrefix("Operation: ")?.substringBefore(" / ")?.trim()?.takeIf { it in SCREENS }
 
     private fun count(v: Long) = String.format(Locale.US, "%,d", v)
     private fun yesNo(v: Boolean) = if (v) "yes" else "no"
@@ -137,6 +176,11 @@ object PhoneStatus {
         lines += "Goal plans: ${f.goalPlans}, Claude batches done ${f.claudeBatchesDone}, Claude key saved ${yesNo(f.claudeKeySaved)}"
         lines += "Last crash: " + if (f.lastCrashTypes.isEmpty()) "none saved" else {
             f.lastCrashTypes.joinToString(" caused by ") + (f.lastCrashAtMillis?.let { " at ${day(it)}" } ?: "")
+        }
+        if (f.lastCrashTypes.isNotEmpty()) {
+            lines += "Crash where: " + f.lastCrashFrames.joinToString(", ").ifBlank { "not saved" }
+            lines += "Crash build: " + (f.lastCrashBuild?.toString() ?: "not saved (older app)") +
+                ", screen " + (f.lastCrashDuring ?: "unknown")
         }
         return lines.joinToString("\n") + "\n"
     }

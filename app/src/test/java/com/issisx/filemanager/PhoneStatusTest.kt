@@ -104,6 +104,8 @@ class PhoneStatusTest {
             println("PHONE STATUS SAMPLE\n$text")
             assertTrue("Counts the real files:\n$text", text.contains("Files found: 2 "))
             assertTrue("Keeps the crash types:\n$text", text.contains("Last crash: java.lang.IllegalStateException caused by java.io.FileNotFoundException at "))
+            assertTrue("Says where it crashed, code only:\n$text", text.contains("Crash where: FileCatalog.populate:120\n"))
+            assertTrue("Says the screen, never the folder:\n$text", text.contains("Crash build: not saved (older app), screen Files\n"))
             assertTrue("Says a Claude key is saved without showing it:\n$text", text.contains("Claude key saved yes"))
             assertNoNames(text)
 
@@ -203,6 +205,22 @@ class PhoneStatusTest {
     }
 
     @Test
+    fun crashWhereKeepsTopFrameAndFirstAppFramesOnly() {
+        val report = "File Manager com.issisx.filemanager\nBuild: 100031\nOperation: Goals / Quokka\n" +
+            "Exception: java.lang.ClassCastException\njava.lang.ClassCastException\n" +
+            "android.widget.FrameLayout.onMeasure:194\nandroid.view.View.measure:28283\n" +
+            "com.issisx.filemanager.GoalPlanUi.render\$lambda\$4:120\ncom.issisx.filemanager.RecoveryActivity.<init>:9\n" +
+            "com.issisx.filemanager.UiKit.row:3\ncom.issisx.filemanager.UiKit.row:4\n"
+        assertEquals(
+            listOf("android.widget.FrameLayout.onMeasure:194", "GoalPlanUi.render\$lambda\$4:120", "RecoveryActivity.init:9", "UiKit.row:3"),
+            PhoneStatus.crashFrames(report)
+        )
+        assertEquals(100031L, PhoneStatus.crashBuild(report))
+        assertEquals("Goals", PhoneStatus.crashScreen(report))
+        assertEquals(emptyList<String>(), PhoneStatus.crashFrames(null))
+    }
+
+    @Test
     fun crashTypesKeepOnlyExceptionClassNames() {
         val report = "File Manager com.issisx.filemanager\nOperation: Search / Quokka\nException: java.lang.OutOfMemoryError\n" +
             "java.lang.OutOfMemoryError\ncom.issisx.filemanager.Index.read:88\n"
@@ -212,6 +230,10 @@ class PhoneStatusTest {
         val cut = (report + "com.issisx.filemanager.Index.read:88\n".repeat(400)).take(11_986) + "com.issisx.f.X"
         assertEquals(12_000, cut.length)
         assertEquals(listOf("java.lang.OutOfMemoryError"), PhoneStatus.crashTypes(cut))
+        assertEquals(listOf("Index.read:88"), PhoneStatus.crashFrames(cut))
+        assertEquals(null, PhoneStatus.crashBuild(report))
+        assertEquals("Search", PhoneStatus.crashScreen(report))
+        assertEquals(null, PhoneStatus.crashScreen("Operation: Quokka_Private_Folder / sort\n"))
         assertEquals("Pixel 9 Pro Fold", PhoneStatus.safeWord("Pixel 9 Pro Fold"))
         assertEquals("abc", PhoneStatus.safeWord("a/b\\c"))
     }
