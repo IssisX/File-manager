@@ -206,6 +206,8 @@ class LocalScreenshots {
         transport.seedFolder("Camera backups")
         transport.seedFolder("Projects")
         transport.seedFolder("Taxes archive")
+        transport.seedFolder("Taxes team folder", shared = true)
+        transport.seedSharedWithMeFolder("Taxes from accountant")
         val journal = OffloadJournal(s.activity, "shots-drive-$profile.db")
         val exec = java.util.concurrent.Executors.newSingleThreadExecutor()
         try {
@@ -224,6 +226,12 @@ class LocalScreenshots {
             s.tap("Find")
             s.waitText("in Paperwork")
             s.shot("drive-search")
+            s.tap("Taxes team folder")
+            s.waitFor("shared warning") { s.texts().any { it.startsWith(DriveFlowUi.SHARED_DEST_NOTE) } }
+            s.shot("drive-shared")
+            input.setText("taxes")
+            s.tap("Find")
+            s.waitText("in Paperwork")
             s.tap("Taxes 2025")
             s.waitFor("destination chosen") { s.texts().any { it.startsWith("Destination: Taxes 2025") } }
             s.shot("drive-chosen")

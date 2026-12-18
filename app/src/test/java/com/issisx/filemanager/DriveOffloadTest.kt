@@ -1323,18 +1323,48 @@ class DriveOffloadTest {
         transport.seedFolder("Photos")
         assertEquals(listOf("Family", "Photos", "Tax Archive"), client.listFolders(null).map { it.name })
 
-        // Search finds them anywhere by part of the name, case-insensitive, labelled by location.
+        // Search matches any part of the name (not just the start of a word), any case, labelled by location.
         val found = client.searchFolders("  tax ARCH ")
-        assertEquals(listOf(externalFolderId, nestedId), found.map { it.id })
-        assertEquals("My Drive", found[0].location)
-        assertEquals("Family", found[1].location)
-        assertNull("A top-level folder has no parent below My Drive", found[0].parentId)
-        assertEquals(nestedParentId, found[1].parentId)
-        assertTrue(client.searchFolders("nothing like this").isEmpty())
-        assertTrue(client.searchFolders("   ").isEmpty())
-        // Quotes and backslashes in the term are escaped, never break the query.
+        assertTrue(found.complete)
+        assertEquals(listOf(externalFolderId, nestedId), found.folders.map { it.id })
+        assertEquals("My Drive", found.folders[0].location)
+        assertEquals("Family", found.folders[1].location)
+        assertNull("A top-level folder has no parent below My Drive", found.folders[0].parentId)
+        assertEquals(nestedParentId, found.folders[1].parentId)
+        assertEquals("Middle-of-name match", listOf(externalFolderId, nestedId), client.searchFolders("chive").folders.map { it.id })
+        assertEquals(listOf(nestedId), client.searchFolders("2025").folders.map { it.id })
+        assertTrue(client.searchFolders("nothing like this").folders.isEmpty())
+        assertTrue(client.searchFolders("   ").folders.isEmpty())
         transport.seedFolder("Bob's \\ stuff")
-        assertEquals(listOf("Bob's \\ stuff"), client.searchFolders("bob's \\").map { it.name })
+        client.clearFolderIndex()
+        assertEquals(listOf("Bob's \\ stuff"), client.searchFolders("bob's \\").folders.map { it.name })
+
+        // Shared folders are marked and listed after private ones with the same name.
+        val teamId = transport.seedFolder("Tax Archive team", shared = true)
+        val fromOtherId = transport.seedSharedWithMeFolder("Tax Archive (from accountant)")
+        client.clearFolderIndex()
+        val withShared = client.searchFolders("tax archive").folders
+        assertEquals(listOf(externalFolderId, nestedId), withShared.take(2).map { it.id })
+        assertEquals(setOf(teamId, fromOtherId), withShared.drop(2).map { it.id }.toSet())
+        assertTrue(withShared.first { it.id == teamId }.visibleToOthers)
+        val fromOther = withShared.first { it.id == fromOtherId }
+        assertFalse(fromOther.ownedByMe)
+        assertEquals("Shared with you", fromOther.location)
+        assertFalse(withShared.first { it.id == externalFolderId }.visibleToOthers)
+        assertTrue(client.getFolder(teamId).shared)
+
+        // Folder lists that come back over several pages are read to the end before saying what matched.
+        transport.maxPageSize = 2
+        client.clearFolderIndex()
+        val paged = client.searchFolders("tax archive")
+        assertTrue(paged.complete)
+        assertEquals(withShared.map { it.id }, paged.folders.map { it.id })
+        transport.maxPageSize = Int.MAX_VALUE
+
+        // A new folder is found right away (the cached list is dropped on create).
+        client.searchFolders("fresh")
+        val fresh = client.createFolder("Fresh uploads", null)
+        assertEquals(listOf(fresh.id), client.searchFolders("fresh").folders.map { it.id })
 
         val picked = client.getFolder(externalFolderId)
         assertEquals(externalFolderId, picked.id)
@@ -1448,7 +1478,9 @@ class DriveOffloadTest {
             val name: String,
             val fmPath: String,
             var parentId: String?,
-            var trashed: Boolean = false
+            var trashed: Boolean = false,
+            val shared: Boolean = false,
+            val ownedByMe: Boolean = true
         )
 
         private data class UploadSession(
@@ -1491,9 +1523,19 @@ class DriveOffloadTest {
             folders.getValue(folderId).trashed = true
         }
 
-        fun seedFolder(name: String, parentId: String? = null): String {
+        /** Largest page the fake returns, whatever pageSize asks for (real Drive may return fewer too). */
+        @Volatile var maxPageSize: Int = Int.MAX_VALUE
+
+        fun seedFolder(name: String, parentId: String? = null, shared: Boolean = false, ownedByMe: Boolean = true): String {
             val id = "remote_folder_${idSeq.getAndIncrement()}"
-            folders[id] = StoredFolder(id, name, "", parentId)
+            folders[id] = StoredFolder(id, name, "", parentId, shared = shared, ownedByMe = ownedByMe)
+            return id
+        }
+
+        /** A folder someone else owns and shared with this account: Drive shows it with no parent. */
+        fun seedSharedWithMeFolder(name: String): String {
+            val id = "remote_folder_${idSeq.getAndIncrement()}"
+            folders[id] = StoredFolder(id, name, "", "\u0000not-visible", shared = true, ownedByMe = false)
             return id
         }
 
@@ -1591,7 +1633,7 @@ class DriveOffloadTest {
                 }
                 method == "GET" && path == "/drive/v3/files" -> {
                     val decodedQ = queryParam(query, "q").orEmpty()
-                    val pageSize = queryParam(query, "pageSize")?.toIntOrNull()?.coerceAtLeast(1) ?: 100
+                    val pageSize = (queryParam(query, "pageSize")?.toIntOrNull()?.coerceAtLeast(1) ?: 100).coerceAtMost(maxPageSize)
                     val offset = queryParam(query, "pageToken")?.toIntOrNull()?.coerceAtLeast(0) ?: 0
                     val fieldsParam = queryParam(query, "fields").orEmpty()
                     val fmPathMatch = Regex("value='([^']*)'").find(decodedQ)?.groupValues?.get(1)
@@ -1618,9 +1660,12 @@ class DriveOffloadTest {
                                 parentMatches
                         }.sortedWith(compareBy<StoredFolder, String>(String.CASE_INSENSITIVE_ORDER) { it.name }.thenBy { it.id })
                             .map { f ->
-                                // Real Drive always names a parent; top-level folders sit in the My Drive root.
+                                // Real Drive names a parent (the My Drive root for top-level folders) except
+                                // for a folder shared with this account, whose parent it cannot see.
                                 JSONObject().put("id", f.id).put("name", f.name)
-                                    .put("parents", JSONArray().put(f.parentId ?: rootFolderId))
+                                    .put("shared", f.shared).put("ownedByMe", f.ownedByMe).apply {
+                                        if (f.parentId != "\u0000not-visible") put("parents", JSONArray().put(f.parentId ?: rootFolderId))
+                                    }
                             }
                     } else {
                         files.values.filter { f ->
@@ -1692,7 +1737,9 @@ class DriveOffloadTest {
                             .put("mimeType", "application/vnd.google-apps.folder")
                             .put("trashed", folder.trashed)
                             .put("appProperties", JSONObject().put("fm_path", folder.fmPath))
-                            .put("parents", JSONArray().apply { folder.parentId?.let { put(it) } })
+                            .put("parents", JSONArray().apply { folder.parentId?.takeIf { it != "\u0000not-visible" }?.let { put(it) } })
+                            .put("shared", folder.shared)
+                            .put("ownedByMe", folder.ownedByMe)
                         return DriveOffload.Response(200, meta.toString(), null, null)
                     }
                     val stored = files[id]
