@@ -50,8 +50,8 @@ class ClaudePriceTest {
         assertEquals(2.0, opus / sonnet, 0.001)
         // Fewer files cost less.
         assertTrue(Haiku.goalBatchUsd(Haiku.ClaudeModel.SONNET, 10) < sonnet)
-        // The chips quote a text-heavy batch: an ordinary full batch (shorter paths, no earlier topics) is estimated
-        // lower by the picker's own calculation, so the picker never shows more than the chip.
+        // The chips quote a text-heavy example batch (not a ceiling): an ordinary full batch (shorter paths, no
+        // earlier topics) is estimated lower by the picker's own calculation, and of the same order.
         val ordinary = Haiku.prepareGoalPlan(
             "Gather tax receipts into Documents/Taxes",
             List(60) { i -> Haiku.Candidate("Download/Scan_2026_${i + 1}.pdf", "Receipt text ".repeat(40).take(500), 1L, 1L) },

@@ -721,19 +721,19 @@ object GoalPlanUi {
         parent.addView(row)
     }
 
-    /** Chip text: the model and what one full batch costs, in the batch picker's format (never the per-million rate). */
+    /** Chip text: the model and an example price for one full batch, in the batch picker's format (never the per-million rate). */
     fun modelChipLabel(model: Haiku.ClaudeModel, batchFiles: Int): String {
         val usd = Haiku.goalBatchUsd(model, batchFiles)
         return if (usd < 0.001) "${model.shortName} <$0.001" else "${model.shortName} ~${Haiku.usdAmount(usd)}"
     }
 
-    /** Says what the chip price covers (one batch), that the total is approved later, and the plain rate. */
+    /** Says the chip price is an example for one batch (not a maximum), that the real estimate is approved later, and the rate. */
     fun modelPriceNote(model: Haiku.ClaudeModel, batchFiles: Int): String {
         val files = batchFiles.coerceIn(1, GoalPlanner.DEFAULT_AI_BATCH_SIZE)
         val batch = if (files == 1) "1 file" else "up to $files files"
-        return "Paid Anthropic API, not $0. ${model.shortName} costs up to ${Haiku.usdAbout(Haiku.goalBatchUsd(model, files))} " +
-            "per batch of $batch, less when files have little text. You pick how many batches and see the total " +
-            "before anything is sent. " +
+        return "Paid Anthropic API, not $0. Example: a text-heavy batch of $batch costs " +
+            "${Haiku.usdAbout(Haiku.goalBatchUsd(model, files))} with ${model.shortName}; most cost less. Before anything " +
+            "is sent you pick how many batches and see the estimate and spending limit for your files. " +
             "Rate: ${model.plainRateLabel()}."
     }
 

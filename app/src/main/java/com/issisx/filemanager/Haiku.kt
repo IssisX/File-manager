@@ -159,9 +159,10 @@ object Haiku {
     /**
      * Estimated price of one Goal planner batch of [files] files, by the same request builder and estimate as the
      * batch picker, for a text-heavy batch: long nested paths, a full text excerpt and an earlier topic for every
-     * file, and the most earlier-batch topics and known folders a request carries. The model chips show this, so
-     * they quote what a batch costs (not the per-million-token rate), and the picker's estimate for real files is
-     * normally the same or lower, never a surprise upward.
+     * file, and the most earlier-batch topics and known folders a request carries. The model chips show this as an
+     * example of what a batch costs (not the per-million-token rate). It is not a ceiling: real paths can be longer,
+     * and output can run to the request's max_tokens. The batch picker's estimate and limit for the real files are
+     * what the user approves.
      */
     fun goalBatchUsd(model: ClaudeModel, files: Int): Double {
         val n = files.coerceIn(1, 80)
