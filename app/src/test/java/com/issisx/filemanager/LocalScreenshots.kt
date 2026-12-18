@@ -77,6 +77,15 @@ class LocalScreenshots {
         // Made-up project notes, enough for three Claude batches in the Goal planner picker.
         File(storage, "Documents/ZephyrDemo").mkdirs()
         (1..130).forEach { n -> File(storage, "Documents/ZephyrDemo/zephyr_part_$n.txt").writeText("Zephyr project notes part $n") }
+        // Made-up project folders for a folder goal: named ones, a nested copy, one found by contents, one loose file.
+        listOf("Orion Atlas", "Orion Atlas/build/orion-atlas-old", "orion-atlas-v2", "OrionAtlas_backup_2024", "Projects/Orion Atlas web")
+            .forEachIndexed { n, d ->
+                val dir = File(storage, "Download/$d").apply { mkdirs() }
+                (0..(3 + n * 5)).forEach { k -> File(dir, "part_$k.bin").writeBytes(ByteArray(1024 * (40 + k * 97 + n * 300))) }
+            }
+        File(storage, "Download/oa-site").mkdirs()
+        (1..6).forEach { n -> File(storage, "Download/oa-site/page_$n.txt").writeText(if (n <= 4) "Orion Atlas page $n" else "footer $n") }
+        File(storage, "Download/Orion-Atlas-notes.md").writeText("Orion Atlas notes")
         // Same totals the emulator showed: 6.23 GB device, 5.31 GB free.
         val block = 4096L
         val total = (6.23e9 / block).toInt()
@@ -339,6 +348,26 @@ class LocalScreenshots {
                 s.tap("Cancel")
                 s.tap("‹ All plans")
             }.onFailure { println("GOAL RESULT SKIPPED: ${it.message}"); s.shot("goals-result-failed") }
+
+            // A folder goal: whole project folders, not the files inside them.
+            runCatching {
+                s.views(s.decor).filterIsInstance<EditText>().first { it.contentDescription == "File management goal" }
+                    .setText("Find all of my old Orion Atlas project folders, don't show all individual files, just the folders")
+                s.tap("Build local plan (\$0)")
+                s.waitFor("folder plan", 60) { s.texts().any { it.startsWith("Folders (") } }
+                s.shot("goals-folders")
+                s.tap("Pick folder Orion Atlas")
+                s.tap("Pick folder orion-atlas-v2")
+                s.waitFor("picked") { s.texts().any { it.startsWith("2 folders picked") } }
+                s.scrollMain(0.35f)
+                s.shot("goals-folders-picked")
+                s.tap("Delete…")
+                s.waitFor("folder delete review", 30) { s.texts().any { it.startsWith("Delete folders") } }
+                s.shot("goals-folders-delete-review")
+                s.tap("Cancel")
+                s.scrollMain(0f)
+                s.tap("‹ All plans")
+            }.onFailure { println("FOLDER GOAL SKIPPED: ${it.message}"); s.shot("goals-folders-failed") }
 
             // A delete plan with a Claude key: unchecked deletes, the batch picker, and the Claude row in Activity.
             val entered = CountDownLatch(1)

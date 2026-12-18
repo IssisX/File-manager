@@ -4051,6 +4051,27 @@ class RecoveryActivity : Activity() {
                         draftGoalText = goalText
                         buildLocalGoalPlan(goalText, old.scopeFolder, replacesPlanId = planId)
                     }
+                },
+                // Found folders go through the same reviewed flow as folders picked in Files.
+                onFolderAction = { planId, paths, delete ->
+                    // The goal's exclusions ("except backups") are checked again on each folder's live contents.
+                    val goal = goalStore.getPlan(planId)?.goalText
+                    // Only a goal with exclusions needs the live check; others use the normal folder review as is.
+                    val keep: ((List<Recovery.Item>) -> Recovery.Item?)? =
+                        if (goal != null && GoalPlanner.parseIntent(goal).exclusions.isNotEmpty()) { live -> GoalPlanner.firstExcludedFile(goal, live) } else null
+                    if (goal == null) setStatus("This plan is gone; build it again")
+                    else if (delete) confirmSelectionMutation(paths, emptyList(), null, keep, strictMove = true)
+                    else if (mutationReady()) pickScope("", "Move to") { destination ->
+                        confirmSelectionMutation(paths, emptyList(), destination, keep, strictMove = true)
+                    }
+                },
+                onOpenFolder = { path ->
+                    folder = path
+                    page = "Files"
+                    openedGroup = null
+                    groupParent = null
+                    limit = 80
+                    render()
                 }
             )
         )
@@ -4100,10 +4121,15 @@ class RecoveryActivity : Activity() {
             return@runLaneTaskWithNext {
                 activeGoalPlanId = plan.id
                 reloadGoalPlans()
-                setStatus("Local plan ready ($0) · ${UiKit.plural(plan.actions.size, "item")} across ${UiKit.plural(plan.distinctDirectories, "folder")}")
+                setStatus(
+                    if (plan.isFolderPlan) "Local plan ready ($0) · ${UiKit.plural(plan.actions.size, "folder")} found"
+                    else "Local plan ready ($0) · ${UiKit.plural(plan.actions.size, "item")} across ${UiKit.plural(plan.distinctDirectories, "folder")}"
+                )
                 page = "Goals"
                 render()
-                if (autoRefineModel != null && keys.configured() && !GoalPlanner.parseIntent(goalText).duplicateOnly) {
+                // Folder plans list whole folders; Claude's per-file batches don't apply to them.
+                if (autoRefineModel != null && keys.configured() && !GoalPlanner.parseIntent(goalText).duplicateOnly &&
+                    !plan.isFolderPlan && !GoalPlanner.isFolderGoal(GoalPlanner.parseIntent(goalText))) {
                     refineGoalPlanWithClaude(plan.id, autoRefineModel)
                 }
             }
@@ -5619,7 +5645,17 @@ class RecoveryActivity : Activity() {
         return true
     }
 
-    private fun confirmSelectionMutation(folders: List<String>, items: List<Recovery.Item>, destination: String?) {
+    /**
+     * [keepInside], when set, names a file in a folder's live contents that must not go with it; such a
+     * folder is skipped with that reason instead of being offered whole.
+     */
+    private fun confirmSelectionMutation(
+        folders: List<String>,
+        items: List<Recovery.Item>,
+        destination: String?,
+        keepInside: ((List<Recovery.Item>) -> Recovery.Item?)? = null,
+        strictMove: Boolean = false
+    ) {
         if (folders.isEmpty()) {
             confirmMutation(items, destination)
             return
@@ -5654,6 +5690,15 @@ class RecoveryActivity : Activity() {
                         }
                     }
                     val info = FileActions.inspectFolder(base, rel, includeDigests = deleting)
+                    val kept = keepInside?.invoke(info.files)
+                    if (kept != null) {
+                        rejected.add("$rel · holds ${kept.path.removePrefix("$rel/")}, which your goal says to keep")
+                        continue
+                    }
+                    if (keepInside != null && info.skipped.isNotEmpty()) {
+                        rejected.add("$rel · has items that can't be checked against your goal")
+                        continue
+                    }
                     if (deleting && info.files.isEmpty() && info.skipped.isNotEmpty() && info.nestedFolders == 0) {
                         rejected.addAll(info.skipped)
                         continue
@@ -5668,7 +5713,7 @@ class RecoveryActivity : Activity() {
             val (validFiles, fileRejected, _) = preflightForDrive(dedupedFiles)
             rejected.addAll(fileRejected)
             return@runLaneTaskWithNext {
-                if (granted()) showSelectionMutationReview(inspected, validFiles, rejected, destination)
+                if (granted()) showSelectionMutationReview(inspected, validFiles, rejected, destination, keepInside, strictMove)
             }
         }
     }
@@ -5677,7 +5722,9 @@ class RecoveryActivity : Activity() {
         folders: List<FileActions.FolderInspection>,
         items: List<Recovery.Item>,
         rejected: List<String>,
-        destination: String?
+        destination: String?,
+        keepInside: ((List<Recovery.Item>) -> Recovery.Item?)? = null,
+        strictMove: Boolean = false
     ) {
         val deleting = destination == null
         val nestedFiles = folders.sumOf { it.files.size }
@@ -5750,7 +5797,7 @@ class RecoveryActivity : Activity() {
             .setNegativeButton("Cancel", null)
         if (hasActionable) {
             builder.setPositiveButton(if (deleting) "Delete permanently" else "Move") { _, _ ->
-                mutateSelection(folders, items, destination)
+                mutateSelection(folders, items, destination, keepInside, strictMove)
             }
         } else {
             builder.setPositiveButton("OK", null)
@@ -5763,7 +5810,9 @@ class RecoveryActivity : Activity() {
     private fun mutateSelection(
         folders: List<FileActions.FolderInspection>,
         items: List<Recovery.Item>,
-        destination: String?
+        destination: String?,
+        keepInside: ((List<Recovery.Item>) -> Recovery.Item?)? = null,
+        strictMove: Boolean = false
     ) {
         if (!mutationReady()) return
         cancelSearch()
@@ -5842,6 +5891,24 @@ class RecoveryActivity : Activity() {
                             break
                         }
                     } else {
+                        // A folder from a goal with exclusions is checked again right before it moves:
+                        // a file to keep may have arrived while the review was open.
+                        // A folder from a goal plan moves only as it was reviewed: same files, sizes and times,
+                        // and nothing the goal says to keep. Anything new or gone since then asks for a fresh review.
+                        if (strictMove || keepInside != null) {
+                            val live = FileActions.inspectFolder(base, f.path)
+                            val kept = keepInside?.invoke(live.files)
+                            val problem = when {
+                                kept != null -> "holds ${kept.path.removePrefix("${f.path}/")}, which your goal says to keep"
+                                keepInside != null && live.skipped.isNotEmpty() -> "has items that can't be checked; not moved"
+                                strictMove && !FileActions.sameInventory(f, live) -> "Folder contents changed after review; review again"
+                                else -> null
+                            }
+                            if (problem != null) {
+                                errors.add("${f.path} · $problem")
+                                continue
+                            }
+                        }
                         val res = FileActions.moveFolder(base, f.path, destination!!)
                         completedFolders++
                         completedFolderPaths.add(f.path)

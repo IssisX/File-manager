@@ -315,6 +315,11 @@ object FileActions {
         return FolderDeleteResult(relPath, deletedFiles, deletedBytes, changes, mediaPaths, skipped)
     }
 
+    /** True when two inspections of a folder list the same files (path, size, time), subfolders and skipped items. */
+    fun sameInventory(reviewed: FolderInspection, live: FolderInspection): Boolean =
+        reviewed.files.map { Triple(it.path, it.bytes, it.modified) }.toSet() == live.files.map { Triple(it.path, it.bytes, it.modified) }.toSet() &&
+            reviewed.nestedFolders == live.nestedFolders && reviewed.skipped.toSet() == live.skipped.toSet()
+
     /** Moves a folder into [destinationDir] with strict self/descendant and no-overwrite guards. */
     fun moveFolder(root: File, relPath: String, destinationDir: String): FolderMoveResult {
         active()

@@ -13,7 +13,7 @@ import java.util.UUID
 class GoalPlanStore(
     context: Context,
     databaseName: String = "goal_intelligence.db"
-) : SQLiteOpenHelper(context.applicationContext, databaseName, null, 3) {
+) : SQLiteOpenHelper(context.applicationContext, databaseName, null, 4) {
 
     init {
         setWriteAheadLoggingEnabled(true)
@@ -112,10 +112,19 @@ class GoalPlanStore(
         val keepPath: String = "",
         val keepBytes: Long = -1L,
         val keepModified: Long = -1L,
-        val keepSha256: String = ""
+        val keepSha256: String = "",
+        /**
+         * Above zero, this row is a whole folder found for a "find my project folders" goal:
+         * [sourcePath] is the folder, [sourceBytes] its total size, [sourceModified] its newest file,
+         * and this is how many files it holds. Folder rows never run through the plan executor;
+         * they hand off to the reviewed folder move/delete flow.
+         */
+        val folderFiles: Int = 0
     ) {
+        val isFolder: Boolean get() = folderFiles > 0
+
         val isActionable: Boolean
-            get() = included && actionType != ActionType.REVIEW_ONLY &&
+            get() = included && !isFolder && actionType != ActionType.REVIEW_ONLY &&
                 (execStatus == ExecStatus.PENDING || execStatus == ExecStatus.FAILED)
 
         val isMutableLocal: Boolean
@@ -177,6 +186,10 @@ class GoalPlanStore(
 
         val distinctDirectories: Int
             get() = actions.map { it.sourcePath.substringBeforeLast('/', "") }.toSet().size
+
+        /** A plan that lists whole folders instead of files. */
+        val isFolderPlan: Boolean
+            get() = actions.isNotEmpty() && actions.all { it.isFolder }
     }
 
     override fun onConfigure(db: SQLiteDatabase) {
@@ -261,6 +274,7 @@ class GoalPlanStore(
                 keep_bytes INTEGER NOT NULL DEFAULT -1,
                 keep_modified INTEGER NOT NULL DEFAULT -1,
                 keep_sha256 TEXT NOT NULL DEFAULT '',
+                folder_files INTEGER NOT NULL DEFAULT 0,
                 FOREIGN KEY(plan_id) REFERENCES goal_plans(id) ON DELETE CASCADE
             )
             """.trimIndent()
@@ -294,6 +308,7 @@ class GoalPlanStore(
             db.execSQL("ALTER TABLE goal_plan_actions ADD COLUMN keep_sha256 TEXT NOT NULL DEFAULT ''")
         }
         if (oldVersion < 3) createClaudeCheckedTable(db)
+        if (oldVersion < 4) db.execSQL("ALTER TABLE goal_plan_actions ADD COLUMN folder_files INTEGER NOT NULL DEFAULT 0")
     }
 
     fun markClaudeChecked(planId: String, paths: Collection<String>, batch: Int) {
@@ -541,9 +556,37 @@ class GoalPlanStore(
                     )
                 }
             }
+            markFolderRowsDone(db, sourceFolder, destinationFolder)
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
+        }
+    }
+
+    /**
+     * A folder found by a folder plan was moved or deleted through the reviewed folder flow: show it
+     * as done (with where it went) so the plan never offers a folder that is gone. Covers the folder
+     * itself and any found folder inside it.
+     */
+    private fun markFolderRowsDone(db: SQLiteDatabase, sourceFolder: String, destinationFolder: String?) {
+        val srcPrefix = "$sourceFolder/"
+        val rows = ArrayList<Pair<String, String>>()
+        db.rawQuery(
+            "SELECT id,source_path FROM goal_plan_actions WHERE folder_files>0 AND exec_status IN ('PENDING','FAILED') AND (source_path=? OR (source_path>=? AND source_path<?))",
+            arrayOf(sourceFolder, srcPrefix, sourceFolder + "0")
+        ).use { c ->
+            while (c.moveToNext()) {
+                val p = c.getString(1)
+                if (p == sourceFolder || p.startsWith(srcPrefix)) rows.add(c.getString(0) to p)
+            }
+        }
+        val now = System.currentTimeMillis()
+        for ((id, p) in rows) {
+            val result = destinationFolder?.let { dst -> if (p == sourceFolder) dst else "$dst/${p.substring(srcPrefix.length)}" }.orEmpty()
+            db.execSQL(
+                "UPDATE goal_plan_actions SET exec_status='DONE', exec_result_path=?, exec_error='', included=0, updated_at=? WHERE id=?",
+                arrayOf<Any>(result, now, id)
+            )
         }
     }
 
@@ -746,7 +789,7 @@ class GoalPlanStore(
             SELECT id,plan_id,ordinal,title,action_type,target_dir,new_name,topic,project_tag,
                    source_path,source_bytes,source_modified,evidence,uncertainty,confidence,
                    source_batch,included,exec_status,exec_result_path,exec_error,updated_at,
-                   user_edited,keep_path,keep_bytes,keep_modified,keep_sha256
+                   user_edited,keep_path,keep_bytes,keep_modified,keep_sha256,folder_files
             FROM goal_plan_actions WHERE plan_id=? ORDER BY ordinal ASC
             """.trimIndent(),
             arrayOf(planId)
@@ -779,7 +822,8 @@ class GoalPlanStore(
                         keepPath = c.getString(22),
                         keepBytes = c.getLong(23),
                         keepModified = c.getLong(24),
-                        keepSha256 = c.getString(25)
+                        keepSha256 = c.getString(25),
+                        folderFiles = c.getInt(26)
                     )
                 )
             }
@@ -835,6 +879,7 @@ class GoalPlanStore(
         put("keep_bytes", a.keepBytes)
         put("keep_modified", a.keepModified)
         put("keep_sha256", a.keepSha256)
+        put("folder_files", a.folderFiles)
     }
 }
 
