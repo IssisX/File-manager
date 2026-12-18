@@ -280,7 +280,8 @@ object GoalPlanner {
     /** Verbs that start the phrase in front of "folders"; the walk back stops there. "all", "of", "my", "and" do not. */
     private val FOLDER_PHRASE_STOP = setOf(
         "find", "show", "list", "delete", "remove", "trash", "get", "gather", "collect", "locate", "clean",
-        "move", "archive", "upload", "offload", "open", "review", "search"
+        "move", "archive", "upload", "offload", "open", "review", "search", "see", "view", "check", "look",
+        "keep", "pull", "bring", "organize", "organise", "sort", "tidy"
     )
 
     /**
@@ -299,14 +300,16 @@ object GoalPlanner {
         return FOLDER_WORD.findAll(lower).any { m ->
             // Walk back over the phrase ("all of my old X project folders") within this clause; a place
             // word anywhere in it ("in all my folders", "in my Camera and Screenshots folders") makes it a place.
-            val clause = lower.substring(0, m.range.first).split(Regex("""[,;.!?]""")).last()
+            // Commas stay inside the phrase ("in my Camera, WhatsApp and Telegram folders"); verbs end it.
+            val clause = lower.substring(0, m.range.first).split(Regex("""[;.!?:]""")).last()
             val words = Regex("""[\p{L}\p{N}'’]+""").findAll(clause).map { it.value }.toList()
             // One folder counts only as "the X project folder"; any other singular folder is a named place.
             if ((m.value == "folder" || m.value == "directory") && words.lastOrNull() !in setOf("project", "projects")) return@any false
             var i = words.lastIndex
             var steps = 0
             while (i >= 0 && steps < 8 && words[i] !in FOLDER_PHRASE_STOP) {
-                if (words[i] in FOLDER_PLACE_WORDS) return@any false
+                // "to see …" is an infinitive, not a place.
+                if (words[i] in FOLDER_PLACE_WORDS && !(words[i] == "to" && words.getOrNull(i + 1) in FOLDER_PHRASE_STOP)) return@any false
                 i--; steps++
             }
             true

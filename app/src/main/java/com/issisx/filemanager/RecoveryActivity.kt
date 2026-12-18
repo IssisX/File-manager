@@ -4056,7 +4056,9 @@ class RecoveryActivity : Activity() {
                 onFolderAction = { planId, paths, delete ->
                     // The goal's exclusions ("except backups") are checked again on each folder's live contents.
                     val goal = goalStore.getPlan(planId)?.goalText
-                    val keep: (List<Recovery.Item>) -> Recovery.Item? = { live -> GoalPlanner.firstExcludedFile(goal.orEmpty(), live) }
+                    // Only a goal with exclusions needs the live check; others use the normal folder review as is.
+                    val keep: ((List<Recovery.Item>) -> Recovery.Item?)? =
+                        if (goal != null && GoalPlanner.parseIntent(goal).exclusions.isNotEmpty()) { live -> GoalPlanner.firstExcludedFile(goal, live) } else null
                     if (goal == null) setStatus("This plan is gone; build it again")
                     else if (delete) confirmSelectionMutation(paths, emptyList(), null, keep)
                     else if (mutationReady()) pickScope("", "Move to") { destination ->
