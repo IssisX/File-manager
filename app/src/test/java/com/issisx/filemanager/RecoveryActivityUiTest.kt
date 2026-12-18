@@ -765,6 +765,7 @@ class RecoveryActivityUiTest {
     @Test
     @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
     fun claudeGroupsShowModelChoiceLiveProgressAndWhyItStopped() {
+        File(tempStorageRoot, "Documents/CV.txt").writeText("Resume")
         ApiKeyStore.keyOverrideForTest = "sk-ant-test"
         val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
         val entered = CountDownLatch(1)
@@ -788,6 +789,24 @@ class RecoveryActivityUiTest {
             val noMatch = waitForText(activity, decor, 720, 1600) { it.contains("Nothing sent to Claude") }
             assertTrue("Says why on the page: $noMatch", noMatch.any { it.contains("No files match") && it.contains("Nothing was sent") })
             assertEquals("Stays on the Groups page", "Groups", activity.currentPageForTest())
+
+            // A short word ("CV"-style) still finds files by name.
+            collectViews(decor).filterIsInstance<EditText>().first().setText("cv")
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Organize with Sonnet" }.performClick()
+            val short = run {
+                val deadline = System.currentTimeMillis() + 5_000L
+                var d: AlertDialog? = null
+                while (System.currentTimeMillis() < deadline) {
+                    Shadows.shadowOf(activity.mainLooper).idle()
+                    d = ShadowAlertDialog.getLatestAlertDialog()
+                    if (d != null && d.isShowing && Shadows.shadowOf(d).title.toString() == "Organize with Sonnet") break
+                    Thread.sleep(25)
+                }
+                d!!
+            }
+            assertTrue("Short word found the file: ${Shadows.shadowOf(short).message}", short.isShowing)
+            short.getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
 
             // 2) Largest files: the approval names the model; while Claude answers the page shows a live card with Stop.
             collectViews(decor).filterIsInstance<EditText>().first().setText("")

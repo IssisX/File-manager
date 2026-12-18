@@ -4146,8 +4146,10 @@ class RecoveryActivity : Activity() {
                 Recovery.Item(f, hit.path, f.length(), f.lastModified())
             }
         } catch (e: InterruptedException) { throw e } catch (_: Exception) { emptyList() }
-        val words = GoalPlanner.subjectTokens(term).filter { it.length >= 3 }.distinct()
-        val byName = if (words.isEmpty()) emptyList() else {
+        // Short words like "CV" or "Q1" still count; with no usable words, the typed text itself is the name match.
+        val words = GoalPlanner.subjectTokens(term).filter { it.length >= 2 }.distinct()
+            .ifEmpty { listOf(term.lowercase(Locale.ROOT)) }
+        val byName = run {
             val longest = words.maxBy { it.length }
             files.search(longest, Recovery.SearchScope(), Recovery.SortOrder.SIZE_DESC, 2_000).items
                 .filter { item -> val p = item.path.lowercase(Locale.ROOT); words.all { p.contains(it) } }
