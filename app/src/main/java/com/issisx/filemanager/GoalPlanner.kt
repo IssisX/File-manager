@@ -1087,6 +1087,23 @@ object GoalPlanner {
         return plan
     }
 
+    /** Only the goal's exclusions ("except backups"); the subject is matched on folder names, not here. */
+    private fun exclusionsOnly(intent: GoalIntent): GoalIntent = intent.copy(
+        exclusiveScope = false, namedSubjects = emptyList(), keywords = emptySet(), typeFilters = emptySet(), broadRecovery = true
+    )
+
+    /**
+     * The first file, among a folder's live contents, that the goal says to keep ("except backups").
+     * Checked right before a whole-folder move or delete, so a file that arrived after the plan was
+     * built still stops it. Null when the goal has no exclusions or none applies.
+     */
+    fun firstExcludedFile(goalText: String, files: List<Recovery.Item>): Recovery.Item? {
+        val intent = parseIntent(goalText)
+        if (intent.exclusions.isEmpty()) return null
+        val only = exclusionsOnly(intent)
+        return files.firstOrNull { !permitsScope(only, it) }
+    }
+
     /** The goal asks for whole folders about a subject, so the plan lists folders, not files. */
     fun isFolderGoal(intent: GoalIntent): Boolean =
         intent.wantsFolders && !intent.duplicateOnly && (intent.namedSubjects.isNotEmpty() || intent.keywords.isNotEmpty())
@@ -1124,10 +1141,7 @@ object GoalPlanner {
         matchedPaths: Set<String>
     ): FolderSearch {
         val start = if (scopeFolder.isEmpty()) 0 else scopeFolder.length + 1
-        // Only the goal's exclusions ("except backups") apply to paths; the subject is matched on folder names.
-        val exclusionsOnly = intent.copy(
-            exclusiveScope = false, namedSubjects = emptyList(), keywords = emptySet(), typeFilters = emptySet(), broadRecovery = true
-        )
+        val exclusionsOnly = exclusionsOnly(intent)
         val checkExclusions = intent.exclusions.isNotEmpty()
         // dir -> [files, bytes, newest, matched, excluded]
         val stats = HashMap<String, LongArray>(4096)

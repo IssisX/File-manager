@@ -4053,10 +4053,13 @@ class RecoveryActivity : Activity() {
                     }
                 },
                 // Found folders go through the same reviewed flow as folders picked in Files.
-                onFolderAction = { paths, delete ->
-                    if (delete) confirmSelectionMutation(paths, emptyList(), null)
+                onFolderAction = { planId, paths, delete ->
+                    // The goal's exclusions ("except backups") are checked again on each folder's live contents.
+                    val goal = goalStore.getPlan(planId)?.goalText.orEmpty()
+                    val keep: (List<Recovery.Item>) -> Recovery.Item? = { live -> GoalPlanner.firstExcludedFile(goal, live) }
+                    if (delete) confirmSelectionMutation(paths, emptyList(), null, keep)
                     else if (mutationReady()) pickScope("", "Move to") { destination ->
-                        confirmSelectionMutation(paths, emptyList(), destination)
+                        confirmSelectionMutation(paths, emptyList(), destination, keep)
                     }
                 },
                 onOpenFolder = { path ->
@@ -5639,7 +5642,16 @@ class RecoveryActivity : Activity() {
         return true
     }
 
-    private fun confirmSelectionMutation(folders: List<String>, items: List<Recovery.Item>, destination: String?) {
+    /**
+     * [keepInside], when set, names a file in a folder's live contents that must not go with it; such a
+     * folder is skipped with that reason instead of being offered whole.
+     */
+    private fun confirmSelectionMutation(
+        folders: List<String>,
+        items: List<Recovery.Item>,
+        destination: String?,
+        keepInside: ((List<Recovery.Item>) -> Recovery.Item?)? = null
+    ) {
         if (folders.isEmpty()) {
             confirmMutation(items, destination)
             return
@@ -5674,6 +5686,11 @@ class RecoveryActivity : Activity() {
                         }
                     }
                     val info = FileActions.inspectFolder(base, rel, includeDigests = deleting)
+                    val kept = keepInside?.invoke(info.files)
+                    if (kept != null) {
+                        rejected.add("$rel · holds ${kept.path.removePrefix("$rel/")}, which your goal says to keep")
+                        continue
+                    }
                     if (deleting && info.files.isEmpty() && info.skipped.isNotEmpty() && info.nestedFolders == 0) {
                         rejected.addAll(info.skipped)
                         continue

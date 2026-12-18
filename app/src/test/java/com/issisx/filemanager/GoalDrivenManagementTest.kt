@@ -1710,6 +1710,21 @@ class GoalDrivenManagementTest {
     }
 
     @Test
+    fun aBackupThatArrivesAfterPlanningStillStopsTheWholeFolder() {
+        writeFile("Download/Phoenix Ledger/notes.txt", "n")
+        val goal = "Delete my old Phoenix Ledger folders except backups"
+        val plan = GoalPlanner.buildLocalPlan(goal, "Download", rootDir, Recovery.scan(rootDir), null, store, Haiku.ClaudeModel.HAIKU)
+        assertEquals(listOf("Download/Phoenix Ledger"), plan.actions.map { it.sourcePath })
+        // The backup syncs in after the plan was built, before Delete is tapped.
+        writeFile("Download/Phoenix Ledger/backup.zip", "zip")
+        // What the folder hand-off checks: the folder's live contents, against the plan's goal.
+        val live = FileActions.inspectFolder(rootDir, "Download/Phoenix Ledger", includeDigests = true)
+        assertEquals("Download/Phoenix Ledger/backup.zip", GoalPlanner.firstExcludedFile(plan.goalText, live.files)?.path)
+        // Without exclusions in the goal, nothing is held back.
+        assertNull(GoalPlanner.firstExcludedFile("Delete my old Phoenix Ledger folders", live.files))
+    }
+
+    @Test
     fun claudeBatchesAreNotStartedOnAFolderPlan() {
         writeFile("Download/Phoenix Ledger/a.txt", "a")
         val snap = Recovery.scan(rootDir)

@@ -45,7 +45,7 @@ object GoalPlanUi {
         /** Rebuild this plan from an edited goal, same scope. */
         val onEditGoal: ((planId: String, goalText: String) -> Unit)? = null,
         /** Hand whole folders to the reviewed folder flow: move (pick a destination) or delete. */
-        val onFolderAction: ((folders: List<String>, delete: Boolean) -> Unit)? = null,
+        val onFolderAction: ((planId: String, folders: List<String>, delete: Boolean) -> Unit)? = null,
         /** Open a found folder in Files. */
         val onOpenFolder: ((path: String) -> Unit)? = null
     )
@@ -759,13 +759,13 @@ object GoalPlanUi {
         val btns = UiKit.horizontal(activity)
         btns.addView(
             UiKit.button(activity, "Move…", primary = true, enabled = canAct) {
-                callbacks.onFolderAction?.invoke(picked.map { it.sourcePath }, false)
+                callbacks.onFolderAction?.invoke(plan.id, picked.map { it.sourcePath }, false)
             },
             LinearLayout.LayoutParams(0, UiKit.dp(activity, UiKit.CONTROL), 1f)
         )
         btns.addView(
             UiKit.button(activity, "Delete…", primary = false, enabled = canAct, dangerText = true, raised = true) {
-                callbacks.onFolderAction?.invoke(picked.map { it.sourcePath }, true)
+                callbacks.onFolderAction?.invoke(plan.id, picked.map { it.sourcePath }, true)
             },
             LinearLayout.LayoutParams(0, UiKit.dp(activity, UiKit.CONTROL), 1f).apply { marginStart = UiKit.dp(activity, 8) }
         )
