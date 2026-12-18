@@ -853,6 +853,31 @@ class RecoveryActivityUiTest {
     }
 
     @Test
+    @Config(sdk = [35], qualifiers = "w310dp-h760dp-xhdpi")
+    fun finishedResultClearsFromStripAndStaysInActivity() {
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
+        try {
+            val activity = controller.get()
+            val report = "Deleted 3 of 3 files (12 MB)"
+            RecoveryActivity::class.java.getDeclaredMethod("showResult", String::class.java)
+                .apply { isAccessible = true }.invoke(activity, report)
+            fun statusMessage() = RecoveryActivity::class.java.getDeclaredField("statusMessage")
+                .apply { isAccessible = true }.get(activity) as String
+            assertEquals(report, statusMessage())
+            Shadows.shadowOf(activity.mainLooper).idleFor(java.time.Duration.ofMillis(RecoveryActivity.RESULT_LINGER_MS + 500))
+            // Other work (e.g. the automatic search pass) may take the strip meanwhile; the result must be gone.
+            assertFalse("Result clears from the strip after a moment", statusMessage() == report)
+            @Suppress("UNCHECKED_CAST")
+            val jobs = RecoveryActivity::class.java.getDeclaredMethod("activityJobs")
+                .apply { isAccessible = true }.invoke(activity) as List<Any>
+            val details = jobs.map { job -> job.javaClass.getDeclaredField("detail").apply { isAccessible = true }.get(job) as String }
+            assertTrue("Activity keeps the last result: $details", details.any { it.startsWith(report) })
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
     @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
     fun integratedDriveFolderBrowserNavigatesCreatesFoldersAndConfirmsSelection() {
         val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
