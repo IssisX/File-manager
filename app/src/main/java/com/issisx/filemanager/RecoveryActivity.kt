@@ -2838,7 +2838,10 @@ class RecoveryActivity : Activity() {
         if (page != "Largest" || before.isEmpty()) return -1
         val shown = largestSort.sorted(loaded.filter { largestCategory.matches(it) }) { it }
         val firstNew = shown.indexOfFirst { it.path !in before }
-        return if (firstNew <= 0) -1 else firstNew - 1
+        // Only when the new rows all come after the old ones (largest first); in a name or date
+        // order they are spread through the list, and jumping would lose your place.
+        if (firstNew <= 0 || shown.drop(firstNew).any { it.path in before }) return -1
+        return firstNew - 1
     }
 
     /**
@@ -4874,7 +4877,7 @@ class RecoveryActivity : Activity() {
     private fun startOffloadSelection() {
         if (!hasSelection()) return
         if (selectedFolders.isEmpty()) {
-            startOffload(selected.values.toList())
+            startOffload(selected.values.toList(), fromSelection = true)
             return
         }
         if (!mutationReady()) return
@@ -4916,7 +4919,7 @@ class RecoveryActivity : Activity() {
                         )
                     } else {
                         driveAuthorize { token ->
-                            openDriveDestinationBrowser(token, combined, rejected, null)
+                            openDriveDestinationBrowser(token, combined, rejected, null, selectionFolders = foldersSnapshot)
                         }
                     }
                 }
@@ -4924,9 +4927,11 @@ class RecoveryActivity : Activity() {
         }
     }
 
+    /** [fromSelection]: these are the selected files, so a started upload clears them from the selection. */
     private fun startOffload(
         items: List<Recovery.Item>,
-        goalHandoff: DriveTransferService.GoalHandoff? = null
+        goalHandoff: DriveTransferService.GoalHandoff? = null,
+        fromSelection: Boolean = false
     ) {
         if (!mutationReady() || items.isEmpty()) return
         if (DriveTransferService.isRunning()) {
@@ -4948,7 +4953,7 @@ class RecoveryActivity : Activity() {
                         )
                     } else {
                         driveAuthorize { token ->
-                            openDriveDestinationBrowser(token, valid, rejected, goalHandoff)
+                            openDriveDestinationBrowser(token, valid, rejected, goalHandoff, selectionFolders = if (fromSelection) emptyList() else null)
                         }
                     }
                 }
@@ -4960,7 +4965,8 @@ class RecoveryActivity : Activity() {
         token: String,
         items: List<Recovery.Item>,
         extraNotes: List<String>,
-        goalHandoff: DriveTransferService.GoalHandoff? = null
+        goalHandoff: DriveTransferService.GoalHandoff? = null,
+        selectionFolders: List<String>? = null
     ) {
         runLaneTask(TaskLane.MUTATION, "Checking Google Drive account…") { _ ->
             val client = driveClientFactoryForTest?.invoke(token)
@@ -4991,7 +4997,7 @@ class RecoveryActivity : Activity() {
                                 mirrorFolders = mirrorFolders
                             )
                         }
-                        uploadDriveTargets(token, account, targets, extraNotes, promptDelete, goalHandoff)
+                        uploadDriveTargets(token, account, targets, extraNotes, promptDelete, goalHandoff, selectionFolders)
                     }
                 }
             } catch (e: InterruptedException) {
@@ -5018,7 +5024,9 @@ class RecoveryActivity : Activity() {
         targets: List<DriveOffload.TransferTarget>,
         extraNotes: List<String> = emptyList(),
         promptDelete: Boolean = DriveDestinationStore.promptDeleteAfterVerify(this),
-        goalHandoff: DriveTransferService.GoalHandoff? = null
+        goalHandoff: DriveTransferService.GoalHandoff? = null,
+        /** Non-null when the upload came from the selection bar: the selected folders it covered. */
+        selectionFolders: List<String>? = null
     ) {
         if (DriveTransferService.isRunning()) {
             setStatus("An upload is already running")
@@ -5028,7 +5036,7 @@ class RecoveryActivity : Activity() {
         if (isFinishing || isDestroyed) return
         if (!inForeground) {
             // Returning from OAuth consent can fire onActivityResult right before onResume.
-            pendingDriveStart = { uploadDriveTargets(token, account, targets, extraNotes, promptDelete, goalHandoff) }
+            pendingDriveStart = { uploadDriveTargets(token, account, targets, extraNotes, promptDelete, goalHandoff, selectionFolders) }
             return
         }
         requestNotificationPermissionIfNeeded()
@@ -5047,12 +5055,12 @@ class RecoveryActivity : Activity() {
         )
         if (!started) {
             setStatus(DriveTransferService.lastStartError ?: "Could not start upload")
-        } else {
-            // Handed to the upload, so they leave the selection; otherwise the bar follows you
-            // into Files and the next tap adds to an upload that already started.
-            val sent = targets.map { it.item.path }
-            sent.forEach { selected.remove(it) }
-            selectedFolders.removeAll { rel -> sent.any { it.startsWith("$rel/") } }
+        } else if (selectionFolders != null) {
+            // The selection was handed to the upload, so it leaves the selection; otherwise the bar
+            // follows you into Files and the next tap adds to an upload that already started.
+            // Other uploads (Resume, goal handoff, Upload all shown) leave the selection alone.
+            targets.forEach { selected.remove(it.item.path) }
+            selectedFolders.removeAll(selectionFolders.toSet())
         }
         openDrivePage()
     }
