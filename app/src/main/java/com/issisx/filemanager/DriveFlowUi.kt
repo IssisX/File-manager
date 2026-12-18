@@ -308,14 +308,16 @@ object DriveFlowUi {
             setBackgroundColor(UiKit.BG)
         }
 
-        // 1. What is uploading, and to which account: one plain line, no card.
+        // 1. Which account receives the files, then what is uploading: plain lines, no card.
+        // The account wraps and is never cut short, so two accounts that differ only near the
+        // end (same name, other domain) stay distinguishable before Upload.
+        outer.addView(UiKit.label(activity, "To ${account.email}", 13f))
         val batchLine = buildString {
             append(items.size).append(if (items.size == 1) " file" else " files")
             append(" · ").append(UiKit.formatBytes(activity, batchBytes))
             account.quotaAvailable?.let { avail ->
                 append(" · ").append(UiKit.formatBytes(activity, avail)).append(" free")
             }
-            append(" · ").append(account.email)
         }
         outer.addView(UiKit.label(activity, batchLine, 12.5f, UiKit.MUTED).apply {
             maxLines = 1
