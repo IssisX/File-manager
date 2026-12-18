@@ -764,6 +764,79 @@ class RecoveryActivityUiTest {
 
     @Test
     @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun claudeGroupsShowModelChoiceLiveProgressAndWhyItStopped() {
+        ApiKeyStore.keyOverrideForTest = "sk-ant-test"
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        try {
+            val activity = controller.get()
+            val decor = activity.window.decorView
+            waitForText(activity, decor, 720, 1600) { it.contains("Claude groups") }
+            clickRow(decor, "Claude groups")
+            // Wait for the file list so "largest files" has something to send.
+            val page = waitForText(activity, decor, 720, 1600) { it.any { t -> t.startsWith("Sonnet ") } }
+            assertTrue("Model choice with a price on the page: $page", page.any { it.startsWith("Haiku ~$") } && page.any { it.startsWith("Opus ~$") })
+            assertTrue("Default button names the model: $page", page.contains("Organize with Haiku"))
+            collectViews(decor).filterIsInstance<Button>().first { it.text.startsWith("Sonnet ") }.performClick()
+            val picked = waitForText(activity, decor, 720, 1600) { it.contains("Organize with Sonnet") }
+            assertTrue("Picking a model changes the button: $picked", picked.contains("Organize with Sonnet"))
+
+            // 1) Words that match nothing: the reason stays on the page, even with text search running in the strip.
+            collectViews(decor).filterIsInstance<EditText>().first().setText("qqzzxxnomatch")
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Organize with Sonnet" }.performClick()
+            val noMatch = waitForText(activity, decor, 720, 1600) { it.contains("Nothing sent to Claude") }
+            assertTrue("Says why on the page: $noMatch", noMatch.any { it.contains("No files match") && it.contains("Nothing was sent") })
+            assertEquals("Stays on the Groups page", "Groups", activity.currentPageForTest())
+
+            // 2) Largest files: the approval names the model; while Claude answers the page shows a live card with Stop.
+            collectViews(decor).filterIsInstance<EditText>().first().setText("")
+            activity.haikuTransportForTest = object : Haiku.Transport {
+                override fun post(url: String, apiKey: String, payload: String): Pair<Int, String> {
+                    entered.countDown()
+                    release.await(10, TimeUnit.SECONDS)
+                    return 500 to "{\"error\":{\"message\":\"overloaded\"}}"
+                }
+            }
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Organize with Sonnet" }.performClick()
+            val dialog = run {
+                val deadline = System.currentTimeMillis() + 5_000L
+                var d: AlertDialog? = null
+                while (System.currentTimeMillis() < deadline) {
+                    Shadows.shadowOf(activity.mainLooper).idle()
+                    d = ShadowAlertDialog.getLatestAlertDialog()
+                    if (d != null && d.isShowing && Shadows.shadowOf(d).title.toString() == "Organize with Sonnet") break
+                    Thread.sleep(25)
+                }
+                d!!
+            }
+            assertEquals("Approval names the model", "Organize with Sonnet", Shadows.shadowOf(dialog).title.toString())
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+            var started = false
+            val startDeadline = System.currentTimeMillis() + 5_000L
+            while (!started && System.currentTimeMillis() < startDeadline) {
+                Shadows.shadowOf(activity.mainLooper).idle()
+                started = entered.await(25, TimeUnit.MILLISECONDS)
+            }
+            assertTrue("Claude request started", started)
+            val live = waitForText(activity, decor, 720, 1600) { it.any { t -> t.startsWith("Waiting for Claude") } }
+            assertTrue("Live card on the page names the model: $live", live.any { it.startsWith("Waiting for Claude · Sonnet") })
+            assertTrue("Live card shows elapsed time: $live", live.any { it.contains(" s · ") })
+            assertTrue("Live card can be stopped: $live", live.contains("Stop"))
+            assertTrue("Button shows it is busy: $live", live.contains("Organizing…"))
+            release.countDown()
+            val failed = waitForText(activity, decor, 720, 1600) { it.contains("Claude didn't finish") }
+            assertTrue("Request failure stays on the page: $failed", failed.contains("Claude didn't finish"))
+            assertFalse("Live card is gone: $failed", failed.any { it.startsWith("Waiting for Claude") })
+        } finally {
+            release.countDown()
+            ApiKeyStore.keyOverrideForTest = null
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
     fun liveCardUpdatesInPlaceWithDestinationPercentSpeedAndCounts() {
         val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
         try {
