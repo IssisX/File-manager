@@ -43,7 +43,11 @@ object GoalPlanUi {
         val onOpenSettings: () -> Unit,
         val onBuildAndRefineWithClaude: ((goalText: String, scopeFolder: String, model: Haiku.ClaudeModel) -> Unit)? = null,
         /** Rebuild this plan from an edited goal, same scope. */
-        val onEditGoal: ((planId: String, goalText: String) -> Unit)? = null
+        val onEditGoal: ((planId: String, goalText: String) -> Unit)? = null,
+        /** Hand whole folders to the reviewed folder flow: move (pick a destination) or delete. */
+        val onFolderAction: ((folders: List<String>, delete: Boolean) -> Unit)? = null,
+        /** Open a found folder in Files. */
+        val onOpenFolder: ((path: String) -> Unit)? = null
     )
 
     fun render(
@@ -303,7 +307,7 @@ object GoalPlanUi {
             card.addView(top)
 
             val metaParts = ArrayList<String>()
-            metaParts.add(UiKit.plural(plan.actions.size, "item"))
+            metaParts.add(UiKit.plural(plan.actions.size, if (plan.isFolderPlan) "folder" else "item"))
             if (plan.doneCount > 0) metaParts.add("${plan.doneCount} done")
             if (plan.estimatedRecoverableBytes > 0L) {
                 metaParts.add("Saves ~${UiKit.formatBytes(activity, plan.estimatedRecoverableBytes)}")
@@ -376,7 +380,12 @@ object GoalPlanUi {
                 setPadding(0, UiKit.dp(activity, 2), 0, UiKit.dp(activity, 6))
             }
         )
-        val planSummary = if (plan.usedAi || GoalPlanner.parseIntent(plan.goalText).duplicateOnly) {
+        val intent = GoalPlanner.parseIntent(plan.goalText)
+        if (plan.isFolderPlan || (plan.actions.isEmpty() && intent.wantsFolders && plan.batchCount == 0 && !intent.duplicateOnly)) {
+            renderFolderPlan(activity, container, summaryCard, plan, busy, callbacks)
+            return
+        }
+        val planSummary = if (plan.usedAi || intent.duplicateOnly) {
             plan.aiSummary
         } else {
             "Local plan · $0"
@@ -629,6 +638,228 @@ object GoalPlanUi {
                 LinearLayout.LayoutParams(-1, UiKit.dp(activity, UiKit.CONTROL)).apply { topMargin = UiKit.dp(activity, 10) }
             )
         }
+    }
+
+    /**
+     * A folder plan: one row per whole folder (name, where it is, files, size, last change), a
+     * checkbox to pick it, and Move / Delete for the picked folders. Those go through the same
+     * reviewed folder flow as Files (it lists every folder, re-checks contents, then asks again).
+     */
+    private fun renderFolderPlan(
+        activity: Activity,
+        container: LinearLayout,
+        summaryCard: LinearLayout,
+        plan: GoalPlanStore.PlanRecord,
+        busy: Boolean,
+        callbacks: Callbacks
+    ) {
+        val folders = plan.actions
+        val open = folders.filter { it.execStatus != GoalPlanStore.ExecStatus.DONE }
+        val picked = open.filter { it.included }
+        val totalBytes = open.sumOf { it.sourceBytes }
+        val totalFiles = open.sumOf { it.folderFiles }
+
+        // Two numbers that agree with the list below: what was found, and what is picked.
+        val metricsRow = UiKit.horizontal(activity)
+        fun metric(title: String, value: String, detail: String, accent: Boolean): LinearLayout =
+            UiKit.vertical(activity).apply {
+                background = UiKit.round(activity, UiKit.RAISED, 10, UiKit.LINE)
+                setPadding(UiKit.dp(activity, 10), UiKit.dp(activity, 8), UiKit.dp(activity, 10), UiKit.dp(activity, 8))
+                addView(UiKit.label(activity, title, 11.5f, UiKit.MUTED))
+                addView(UiKit.label(activity, value, 15f, if (accent) UiKit.ACCENT else UiKit.INK, bold = true))
+                addView(UiKit.label(activity, detail, 11f, UiKit.MUTED))
+            }
+        metricsRow.addView(
+            metric(
+                "Folders found",
+                UiKit.plural(open.size, "folder"),
+                if (open.isEmpty()) "Nothing left to review" else "${UiKit.formatBytes(activity, totalBytes)} · ${UiKit.plural(totalFiles, "file")} inside",
+                accent = false
+            ),
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
+        )
+        metricsRow.addView(
+            metric(
+                "Picked",
+                if (picked.isEmpty()) "None yet" else UiKit.plural(picked.size, "folder"),
+                if (picked.isEmpty()) "Check folders below" else "${UiKit.formatBytes(activity, picked.sumOf { it.sourceBytes })} · ${UiKit.plural(picked.sumOf { it.folderFiles }, "file")}",
+                accent = picked.isNotEmpty()
+            ),
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply { marginStart = UiKit.dp(activity, 8) }
+        )
+        summaryCard.addView(metricsRow, LinearLayout.LayoutParams(-1, -2))
+        if (plan.aiSummary.isNotBlank()) {
+            summaryCard.addView(
+                UiKit.label(activity, plan.aiSummary, 11.5f, UiKit.MUTED).apply { setPadding(0, UiKit.dp(activity, 6), 0, 0) }
+            )
+        }
+
+        val head = UiKit.horizontal(activity).apply { gravity = Gravity.CENTER_VERTICAL }
+        head.addView(
+            UiKit.label(activity, "Folders (${folders.size})", 14.5f, UiKit.INK, bold = true)
+                .apply { setPadding(UiKit.dp(activity, 2), 0, 0, 0) },
+            LinearLayout.LayoutParams(0, -2, 1f)
+        )
+        if (open.size > 1) {
+            val allPicked = open.all { it.included }
+            head.addView(
+                UiKit.button(activity, if (allPicked) "Uncheck all" else "Check all", primary = false, enabled = !busy) {
+                    callbacks.onToggleGroup(plan.id, open.map { it.id }, !allPicked)
+                },
+                LinearLayout.LayoutParams(-2, UiKit.dp(activity, UiKit.CONTROL))
+            )
+        }
+        container.addView(head, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 4) })
+
+        if (folders.isEmpty()) {
+            container.addView(
+                UiKit.emptyCard(
+                    activity,
+                    R.drawable.ic_folder_outline,
+                    "No matching folders found",
+                    "No folder in this scope is named for this, or holds files about it. Try the whole storage as scope, or a shorter name."
+                )
+            )
+        } else {
+            val list = UiKit.card(activity)
+            container.addView(list, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 10) })
+            folders.forEachIndexed { idx, f ->
+                if (idx > 0) {
+                    list.addView(UiKit.divider(activity), LinearLayout.LayoutParams(-1, UiKit.dp(activity, 1)).apply {
+                        marginStart = UiKit.dp(activity, 38)
+                    })
+                }
+                renderFolderRow(activity, list, f, busy, callbacks)
+            }
+        }
+
+        // Picked folders go to the reviewed folder flow. Delete is always its own, red, button.
+        val execCard = UiKit.card(activity, strokeColor = UiKit.ACCENT)
+        container.addView(execCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 16) })
+        execCard.addView(
+            UiKit.label(
+                activity,
+                if (picked.isEmpty()) "Pick folders to move or delete" else "${UiKit.plural(picked.size, "folder")} picked · ${UiKit.formatBytes(activity, picked.sumOf { it.sourceBytes })}",
+                14.5f, UiKit.INK, bold = true
+            )
+        )
+        execCard.addView(
+            UiKit.label(
+                activity,
+                "Each folder moves or is deleted whole, with everything inside. You see the full list and confirm before anything changes.",
+                12f, UiKit.MUTED
+            ).apply { setPadding(0, UiKit.dp(activity, 2), 0, UiKit.dp(activity, 8)) }
+        )
+        val canAct = !busy && picked.isNotEmpty() && callbacks.onFolderAction != null
+        val btns = UiKit.horizontal(activity)
+        btns.addView(
+            UiKit.button(activity, "Move…", primary = true, enabled = canAct) {
+                callbacks.onFolderAction?.invoke(picked.map { it.sourcePath }, false)
+            },
+            LinearLayout.LayoutParams(0, UiKit.dp(activity, UiKit.CONTROL), 1f)
+        )
+        btns.addView(
+            UiKit.button(activity, "Delete…", primary = false, enabled = canAct, dangerText = true, raised = true) {
+                callbacks.onFolderAction?.invoke(picked.map { it.sourcePath }, true)
+            },
+            LinearLayout.LayoutParams(0, UiKit.dp(activity, UiKit.CONTROL), 1f).apply { marginStart = UiKit.dp(activity, 8) }
+        )
+        execCard.addView(btns, LinearLayout.LayoutParams(-1, -2))
+
+        container.addView(
+            UiKit.expandableDetails(
+                activity,
+                plan.coverageSummary,
+                labelClosed = "How these were found ▾",
+                labelOpen = "How these were found ▴",
+                copyLabel = "Goal plan coverage"
+            )
+        )
+    }
+
+    private val SHORT_DATE = java.text.SimpleDateFormat("MMM d, yyyy", java.util.Locale.US)
+
+    /** Checkbox · folder icon · name and "in /parent" · files, size, last change · Open. */
+    private fun renderFolderRow(
+        activity: Activity,
+        parent: LinearLayout,
+        f: GoalPlanStore.PlanAction,
+        busy: Boolean,
+        callbacks: Callbacks
+    ) {
+        val done = f.execStatus == GoalPlanStore.ExecStatus.DONE
+        val name = f.sourcePath.substringAfterLast('/')
+        val where = f.sourcePath.substringBeforeLast('/', "").let { if (it.isEmpty()) "Internal storage" else "/$it" }
+        val row = UiKit.horizontal(activity).apply { gravity = Gravity.CENTER_VERTICAL }
+        row.addView(
+            CheckBox(activity).apply {
+                isChecked = f.included && !done
+                isEnabled = !busy && !done
+                buttonTintList = ColorStateList.valueOf(UiKit.ACCENT)
+                contentDescription = "Pick folder $name"
+                setOnCheckedChangeListener { _, checked ->
+                    if (checked != f.included) callbacks.onUpdateAction(f.copy(included = checked, userEdited = true))
+                }
+            },
+            LinearLayout.LayoutParams(UiKit.dp(activity, 36), UiKit.dp(activity, UiKit.CONTROL))
+        )
+        row.addView(
+            UiKit.icon(activity, R.drawable.ic_folder_outline, if (done) UiKit.MUTED else UiKit.FOLDER_TINT),
+            LinearLayout.LayoutParams(UiKit.dp(activity, 22), UiKit.dp(activity, 22)).apply { marginEnd = UiKit.dp(activity, 8) }
+        )
+        val body = UiKit.vertical(activity).apply { setPadding(0, UiKit.dp(activity, 5), 0, UiKit.dp(activity, 5)) }
+        val line1 = UiKit.horizontal(activity).apply { gravity = Gravity.CENTER_VERTICAL }
+        line1.addView(
+            UiKit.label(activity, UiKit.wrappableName(name), 13.5f, if (done) UiKit.MUTED else UiKit.INK, bold = true).apply {
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+                setLineSpacing(0f, 1f)
+            },
+            LinearLayout.LayoutParams(0, -2, 1f)
+        )
+        if (done) {
+            line1.addView(
+                UiKit.badge(activity, if (f.execResultPath.isBlank()) "Deleted" else "Moved", UiKit.SUCCESS, UiKit.SUCCESS_BG).apply { textSize = 10.5f },
+                LinearLayout.LayoutParams(-2, -2).apply { marginStart = UiKit.dp(activity, 6) }
+            )
+        } else if (f.confidence != GoalPlanStore.Confidence.HIGH) {
+            // A folder found by what is inside, not its name: say so on the row itself.
+            line1.addView(
+                UiKit.badge(activity, "By contents", UiKit.ACCENT, UiKit.ACCENT_BG).apply { textSize = 10.5f },
+                LinearLayout.LayoutParams(-2, -2).apply { marginStart = UiKit.dp(activity, 6) }
+            )
+        }
+        body.addView(line1)
+        // Where it is on its own line (long paths cut at the start), then the numbers, so neither is cut mid-way.
+        body.addView(
+            UiKit.label(activity, if (done && f.execResultPath.isNotBlank()) "Now in /${f.execResultPath}" else "In $where", 12f,
+                if (done) UiKit.SUCCESS else UiKit.MUTED).apply {
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.START
+                setLineSpacing(0f, 1f)
+                contentDescription = "${f.sourcePath}, ${f.evidence}"
+            }
+        )
+        if (!done) {
+            val numbers = buildString {
+                append(UiKit.plural(f.folderFiles, "file"))
+                append(" · ").append(UiKit.formatBytes(activity, f.sourceBytes))
+                if (f.sourceModified > 0L) append(" · ").append(SHORT_DATE.format(java.util.Date(f.sourceModified)))
+            }
+            body.addView(UiKit.label(activity, numbers, 12f, UiKit.INK).apply { setLineSpacing(0f, 1f) })
+        }
+        if (f.confidence != GoalPlanStore.Confidence.HIGH && !done) {
+            body.addView(UiKit.label(activity, f.evidence, 11.5f, UiKit.MUTED).apply { setLineSpacing(0f, 1f) })
+        }
+        row.addView(body, LinearLayout.LayoutParams(0, -2, 1f))
+        if (!done && callbacks.onOpenFolder != null) {
+            row.addView(
+                UiKit.button(activity, "Open", primary = false, enabled = !busy) { callbacks.onOpenFolder.invoke(f.sourcePath) }
+                    .apply { contentDescription = "Open folder $name" },
+                LinearLayout.LayoutParams(-2, UiKit.dp(activity, UiKit.CONTROL)).apply { marginStart = UiKit.dp(activity, 4) }
+            )
+        }
+        parent.addView(row)
     }
 
     /** Actions whose Why/Note/Edit details are open; kept across re-renders of the plan. */

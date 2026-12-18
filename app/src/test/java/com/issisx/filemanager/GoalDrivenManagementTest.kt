@@ -1657,4 +1657,107 @@ class GoalDrivenManagementTest {
         assertFalse("A much larger second batch waits for a new approval", Haiku.fitsBudget(cap, short.worstCaseUsd, long.worstCaseUsd))
         assertFalse("Already at the limit: nothing more is sent", Haiku.fitsBudget(cap, cap, 0.0001))
     }
+
+    @Test
+    fun aGoalAskingForFoldersIsToldApartFromFilesAcrossFolders() {
+        fun folders(goal: String) = GoalPlanner.parseIntent(goal).wantsFolders
+        assertTrue(folders("Find all of my old Phoenix Ledger project folders, don't show all individual files, just the folders"))
+        assertTrue(folders("Delete my old Phoenix Ledger folders"))
+        assertTrue(folders("Show the Phoenix Ledger directories"))
+        assertFalse(folders("Organize tax, invoice, and receipt documents across folders"))
+        assertFalse(folders("Find exact duplicate copies across folders"))
+        assertFalse(folders("Gather Phoenix Ledger files into the folders I use"))
+        assertFalse(folders("Find Phoenix Ledger files in my folders"))
+        assertFalse(folders("Find my old Phoenix Ledger project files"))
+    }
+
+    @Test
+    fun folderGoalListsWholeProjectFoldersNotTheFilesInside() {
+        // Folder named for the project, with a nested folder that is part of it.
+        val a1 = writeFile("Download/Phoenix Ledger/README.md", "readme")
+        val a2 = writeFile("Download/Phoenix Ledger/src/app.kt", "fun main() {}")
+        val a3 = writeFile("Download/Phoenix Ledger/src/phoenix-ledger-old/notes.txt", "old notes")
+        // Another spelling of the name.
+        val b1 = writeFile("Download/phoenix-ledger-v2/plan.txt", "v2 plan")
+        // A folder named differently whose files are about the project.
+        val c1 = writeFile("Download/pl-app/one.txt", "Phoenix Ledger budget notes")
+        val c2 = writeFile("Download/pl-app/two.txt", "More Phoenix Ledger alerts")
+        writeFile("Download/pl-app/three.txt", "unrelated")
+        // A matching file loose in Download, and unrelated or out-of-scope folders.
+        writeFile("Download/Phoenix-Ledger-plan.md", "plan")
+        writeFile("Download/Other/todo.txt", "groceries")
+        writeFile("Documents/Phoenix Ledger/spec.txt", "Phoenix Ledger spec outside scope")
+        val snap = Recovery.scan(rootDir)
+
+        val plan = GoalPlanner.buildLocalPlan(
+            "Find all of my old Phoenix Ledger project folders, don't show all individual files, just the folders",
+            "Download", rootDir, snap, null, store, Haiku.ClaudeModel.HAIKU
+        )
+        assertTrue(plan.isFolderPlan)
+        val byPath = plan.actions.associateBy { it.sourcePath }
+        assertEquals(setOf("Download/Phoenix Ledger", "Download/phoenix-ledger-v2", "Download/pl-app"), byPath.keys)
+        val a = byPath.getValue("Download/Phoenix Ledger")
+        assertEquals(3, a.folderFiles)
+        assertEquals(a1.bytes + a2.bytes + a3.bytes, a.sourceBytes)
+        assertEquals(GoalPlanStore.Confidence.HIGH, a.confidence)
+        assertEquals(b1.bytes, byPath.getValue("Download/phoenix-ledger-v2").sourceBytes)
+        val c = byPath.getValue("Download/pl-app")
+        assertEquals(3, c.folderFiles)
+        assertEquals(GoalPlanStore.Confidence.MEDIUM, c.confidence)
+        assertTrue(c.evidence, c.evidence.startsWith("2 of 3 files"))
+        assertTrue(c1.bytes + c2.bytes < c.sourceBytes)
+        // Nothing is picked for you, and no row runs through the file executor.
+        assertTrue(plan.actions.all { !it.included && it.actionType == GoalPlanStore.ActionType.REVIEW_ONLY && !it.isActionable })
+        assertTrue(plan.aiSummary, plan.aiSummary.startsWith("1 more matching file sits loose"))
+        assertEquals(0, plan.batchCount)
+
+        // Saved and read back as folders.
+        val saved = store.getPlan(plan.id)!!
+        assertTrue(saved.isFolderPlan)
+        assertEquals(3, saved.actions.first { it.sourcePath == "Download/Phoenix Ledger" }.folderFiles)
+
+        // Even when picked, the plan executor leaves folder rows alone; they go to the reviewed folder flow.
+        saved.actions.forEach { store.updateAction(it.copy(included = true)) }
+        val report = GoalPlanExecutor.executeApproved(rootDir, plan.id, store)
+        assertEquals(0, report.moved + report.deleted + report.renamed + report.failed)
+        assertTrue(File(rootDir, "Download/Phoenix Ledger/README.md").exists())
+    }
+
+    @Test
+    fun movingOrDeletingAFoundFolderMarksItsRowDone() {
+        writeFile("Download/Phoenix Ledger/a.txt", "a")
+        writeFile("Download/phoenix-ledger-v2/b.txt", "b")
+        val plan = GoalPlanner.buildLocalPlan("Delete my old Phoenix Ledger folders", "Download", rootDir,
+            Recovery.scan(rootDir), null, store, Haiku.ClaudeModel.HAIKU)
+        assertEquals(2, plan.actions.size)
+        store.recordFolderMutation("Download/Phoenix Ledger", "Documents/Archive/Phoenix Ledger")
+        store.recordFolderMutation("Download", null) // a parent deleted in Files covers the folder inside it
+        val after = store.getPlan(plan.id)!!.actions.associateBy { it.sourcePath }
+        val moved = after.getValue("Download/Phoenix Ledger")
+        assertEquals(GoalPlanStore.ExecStatus.DONE, moved.execStatus)
+        assertEquals("Documents/Archive/Phoenix Ledger", moved.execResultPath)
+        val deleted = after.getValue("Download/phoenix-ledger-v2")
+        assertEquals(GoalPlanStore.ExecStatus.DONE, deleted.execStatus)
+        assertEquals("", deleted.execResultPath)
+        assertFalse(deleted.included)
+    }
+
+    @Test
+    fun folderSearchStaysFastAtPhoneScale() {
+        // ~245k files, phone scale: 40 top folders x 50 project folders x 4 subfolders x 30 files.
+        val items = ArrayList<Recovery.Item>(245_000)
+        for (top in 0 until 40) for (proj in 0 until 50) for (sub in 0 until 4) for (f in 0 until 30) {
+            val projName = if (top == 3 && proj < 6) "Phoenix Ledger $proj" else "project-$proj"
+            val path = "Download/area$top/$projName/sub$sub/file$f.txt"
+            items.add(Recovery.Item(File(rootDir, path), path, 1000L, 1_700_000_000_000L + f))
+        }
+        val intent = GoalPlanner.parseIntent("Find my old Phoenix Ledger project folders")
+        val started = System.nanoTime()
+        val found = GoalPlanner.findFolders(intent, "", items, emptySet())
+        val ms = (System.nanoTime() - started) / 1_000_000
+        println("folderSearch ${items.size} files: ${ms} ms, ${found.folders.size} folders")
+        assertEquals(6, found.folders.size)
+        assertTrue(found.folders.all { it.files == 120 && it.nameMatch })
+        assertTrue("Took $ms ms", ms < 15_000)
+    }
 }

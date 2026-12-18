@@ -4051,6 +4051,21 @@ class RecoveryActivity : Activity() {
                         draftGoalText = goalText
                         buildLocalGoalPlan(goalText, old.scopeFolder, replacesPlanId = planId)
                     }
+                },
+                // Found folders go through the same reviewed flow as folders picked in Files.
+                onFolderAction = { paths, delete ->
+                    if (delete) confirmSelectionMutation(paths, emptyList(), null)
+                    else if (mutationReady()) pickScope("", "Move to") { destination ->
+                        confirmSelectionMutation(paths, emptyList(), destination)
+                    }
+                },
+                onOpenFolder = { path ->
+                    folder = path
+                    page = "Files"
+                    openedGroup = null
+                    groupParent = null
+                    limit = 80
+                    render()
                 }
             )
         )
@@ -4100,7 +4115,10 @@ class RecoveryActivity : Activity() {
             return@runLaneTaskWithNext {
                 activeGoalPlanId = plan.id
                 reloadGoalPlans()
-                setStatus("Local plan ready ($0) · ${UiKit.plural(plan.actions.size, "item")} across ${UiKit.plural(plan.distinctDirectories, "folder")}")
+                setStatus(
+                    if (plan.isFolderPlan) "Local plan ready ($0) · ${UiKit.plural(plan.actions.size, "folder")} found"
+                    else "Local plan ready ($0) · ${UiKit.plural(plan.actions.size, "item")} across ${UiKit.plural(plan.distinctDirectories, "folder")}"
+                )
                 page = "Goals"
                 render()
                 if (autoRefineModel != null && keys.configured() && !GoalPlanner.parseIntent(goalText).duplicateOnly) {
