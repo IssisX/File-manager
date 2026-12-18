@@ -124,7 +124,7 @@ class GoalPlanStore(
         val isFolder: Boolean get() = folderFiles > 0
 
         val isActionable: Boolean
-            get() = included && actionType != ActionType.REVIEW_ONLY &&
+            get() = included && !isFolder && actionType != ActionType.REVIEW_ONLY &&
                 (execStatus == ExecStatus.PENDING || execStatus == ExecStatus.FAILED)
 
         val isMutableLocal: Boolean

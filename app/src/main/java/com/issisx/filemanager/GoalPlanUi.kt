@@ -381,7 +381,7 @@ object GoalPlanUi {
             }
         )
         val intent = GoalPlanner.parseIntent(plan.goalText)
-        if (plan.isFolderPlan || (plan.actions.isEmpty() && intent.wantsFolders && plan.batchCount == 0 && !intent.duplicateOnly)) {
+        if (plan.isFolderPlan || (plan.actions.isEmpty() && GoalPlanner.isFolderGoal(intent) && plan.batchCount == 0)) {
             renderFolderPlan(activity, container, summaryCard, plan, busy, callbacks)
             return
         }
@@ -669,11 +669,16 @@ object GoalPlanUi {
                 addView(UiKit.label(activity, value, 15f, if (accent) UiKit.ACCENT else UiKit.INK, bold = true))
                 addView(UiKit.label(activity, detail, 11f, UiKit.MUTED))
             }
+        val doneCount = folders.size - open.size
         metricsRow.addView(
             metric(
                 "Folders found",
-                UiKit.plural(open.size, "folder"),
-                if (open.isEmpty()) "Nothing left to review" else "${UiKit.formatBytes(activity, totalBytes)} · ${UiKit.plural(totalFiles, "file")} inside",
+                UiKit.plural(folders.size, "folder"),
+                when {
+                    open.isEmpty() -> "All moved or deleted"
+                    doneCount > 0 -> "$doneCount done · ${open.size} left · ${UiKit.formatBytes(activity, totalBytes)}"
+                    else -> "${UiKit.formatBytes(activity, totalBytes)} · ${UiKit.plural(totalFiles, "file")} inside"
+                },
                 accent = false
             ),
             LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)

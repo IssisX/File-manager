@@ -271,25 +271,43 @@ object GoalPlanner {
 
     private val FOLDER_WORD = Regex("""\b(?:folders?|directories|directory)\b""")
 
-    /** Words before "folder(s)" that make it a place files are in or go to, not the thing asked for. */
+    /** A preposition in front of "folder(s)" makes it where files are, not the thing asked for. */
     private val FOLDER_PLACE_WORDS = setOf(
         "across", "into", "in", "to", "by", "per", "from", "between", "throughout", "within", "inside",
-        "multiple", "different", "various", "separate", "other", "each", "every", "their", "its", "same", "new", "one"
+        "under", "on", "at", "multiple", "different", "various", "separate", "other", "each", "every"
+    )
+
+    /** Verbs that start the noun phrase in front of "folders"; the walk back stops there. */
+    private val FOLDER_PHRASE_STOP = setOf(
+        "find", "show", "list", "delete", "remove", "trash", "get", "gather", "collect", "locate", "clean",
+        "move", "archive", "upload", "offload", "open", "review", "search", "and", "or", "all", "of", "just", "only"
     )
 
     /**
      * True when the goal asks for folders themselves: "my project folders", "just the folders",
-     * "delete the X folders". "Organize files across folders" or "move them into folders" are not.
+     * "show the X directories". A place is not the ask: "files in the Work folder", "move them to the
+     * Taxes folder", "screenshots from my WhatsApp folders", "across folders". A goal whose object is
+     * files ("find X files ... folder") stays a file goal unless it says not to show the files.
      */
     internal fun asksForFolders(text: String): Boolean {
         val lower = text.lowercase(Locale.ROOT)
-        val articles = setOf("a", "an", "the", "my", "your", "our", "these", "those", "some")
+        val justFolders = Regex("""\b(?:just|only)\s+(?:the\s+|my\s+)?(?:folders?|directories)\b""").containsMatchIn(lower)
+        val filesRefused = Regex("""\b(?:not|don['’]?t|do not|no|never|without)\b(?:\W+\w+){0,3}?\W+(?:individual\s+)?files\b""").containsMatchIn(lower)
+        val filesAsked = Regex("""\bfiles\b""").containsMatchIn(lower) && !filesRefused
+        if (filesAsked && !justFolders) return false
+        if (justFolders) return true
         return FOLDER_WORD.findAll(lower).any { m ->
-            // "into the folders" and "in a folder" are places; "just the folders" is the ask.
-            val words = Regex("""[\p{L}\p{N}]+""").findAll(lower.substring(0, m.range.first)).map { it.value }.toList()
+            if (m.value == "folder" || m.value == "directory") return@any false // one named place, not "the folders"
+            // Walk back over the noun phrase ("my old X project folders") within this clause.
+            val clause = lower.substring(0, m.range.first).split(Regex("""[,;.!?]""")).last()
+            val words = Regex("""[\p{L}\p{N}']+""").findAll(clause).map { it.value }.toList()
             var i = words.lastIndex
-            while (i >= 0 && words[i] in articles) i--
-            i < 0 || words[i] !in FOLDER_PLACE_WORDS
+            var steps = 0
+            while (i >= 0 && steps < 5 && words[i] !in FOLDER_PHRASE_STOP) {
+                if (words[i] in FOLDER_PLACE_WORDS) return@any false
+                i--; steps++
+            }
+            true
         }
     }
 
@@ -629,7 +647,7 @@ object GoalPlanner {
             if (subjectMatches(item)) relevantPaths.add(item.path)
         }
 
-        if (intent.wantsFolders && !intent.duplicateOnly && (intent.namedSubjects.isNotEmpty() || intent.keywords.isNotEmpty())) {
+        if (isFolderGoal(intent)) {
             progress("Finding matching folders…")
             return buildFolderPlan(
                 cleanGoal, scopeFolder, intent, scopedItems, relevantPaths, selectedModel, store,
@@ -1069,6 +1087,10 @@ object GoalPlanner {
         return plan
     }
 
+    /** The goal asks for whole folders about a subject, so the plan lists folders, not files. */
+    fun isFolderGoal(intent: GoalIntent): Boolean =
+        intent.wantsFolders && !intent.duplicateOnly && (intent.namedSubjects.isNotEmpty() || intent.keywords.isNotEmpty())
+
     /** A whole folder found for a folder goal. */
     internal data class FolderFind(
         val path: String,
@@ -1079,7 +1101,7 @@ object GoalPlanner {
         val nameMatch: Boolean
     )
 
-    internal data class FolderSearch(val folders: List<FolderFind>, val looseMatches: Int)
+    internal data class FolderSearch(val folders: List<FolderFind>, val looseMatches: Int, val heldBack: Int = 0)
 
     private const val MAX_FOLDER_RESULTS = 200
 
@@ -1102,21 +1124,29 @@ object GoalPlanner {
         matchedPaths: Set<String>
     ): FolderSearch {
         val start = if (scopeFolder.isEmpty()) 0 else scopeFolder.length + 1
-        // dir -> [files, bytes, newest, matched]
+        // Only the goal's exclusions ("except backups") apply to paths; the subject is matched on folder names.
+        val exclusionsOnly = intent.copy(
+            exclusiveScope = false, namedSubjects = emptyList(), keywords = emptySet(), typeFilters = emptySet(), broadRecovery = true
+        )
+        val checkExclusions = intent.exclusions.isNotEmpty()
+        // dir -> [files, bytes, newest, matched, excluded]
         val stats = HashMap<String, LongArray>(4096)
         for ((n, item) in items.withIndex()) {
             if ((n and 1023) == 0) checkActive()
             val p = item.path
             if (start > 0 && !p.startsWith("$scopeFolder/")) continue
             val matched = p in matchedPaths
+            // A file the goal excluded keeps every folder around it from being offered whole.
+            val excluded = checkExclusions && !permitsScope(exclusionsOnly, item)
             var slash = p.indexOf('/', start)
             while (slash > 0) {
                 val dir = p.substring(0, slash)
-                val st = stats.getOrPut(dir) { LongArray(4) }
+                val st = stats.getOrPut(dir) { LongArray(5) }
                 st[0]++
                 st[1] += item.bytes
                 if (item.modified > st[2]) st[2] = item.modified
                 if (matched) st[3]++
+                if (excluded) st[4]++
                 slash = p.indexOf('/', slash + 1)
             }
         }
@@ -1125,25 +1155,25 @@ object GoalPlanner {
             val name = dir.substringAfterLast('/')
             return if (intent.namedSubjects.isNotEmpty()) matchesNamedSubject(intent, name) else matchesSubject(intent, name)
         }
-        // Only the goal's exclusions ("except backups") apply to a folder's path; the subject is matched on its name.
-        val exclusionsOnly = intent.copy(
-            exclusiveScope = false, namedSubjects = emptyList(), keywords = emptySet(), typeFilters = emptySet(), broadRecovery = true
-        )
-        fun allowed(dir: String): Boolean = !isProtected(dir) && permitsScope(exclusionsOnly, Recovery.Item(File(dir), "$dir/", 0L, 0L))
+        fun allowed(dir: String): Boolean = !isProtected(dir) && (stats[dir]?.get(4) ?: 0L) == 0L &&
+            permitsScope(exclusionsOnly, Recovery.Item(File(dir), "$dir/", 0L, 0L))
         fun parentOf(dir: String): String? = dir.substringBeforeLast('/', "").takeIf { it.isNotEmpty() && it.length >= start }
 
-        // 1. Outermost folders whose own name matches.
+        // 1. Outermost folders whose own name matches. One holding excluded files is held back; clean
+        //    matching folders inside it can still be offered.
         val named = LinkedHashSet<String>()
+        var heldBack = 0
         for (dir in stats.keys.sortedBy { it.length }) {
             checkActive()
-            if (!nameMatches(dir) || !allowed(dir)) continue
+            if (!nameMatches(dir)) continue
             var up = parentOf(dir)
             var inside = false
             while (up != null) {
                 if (up in named) { inside = true; break }
                 up = parentOf(up)
             }
-            if (!inside) named.add(dir)
+            if (inside) continue
+            if (allowed(dir)) named.add(dir) else if (!isProtected(dir)) heldBack++
         }
         fun underNamed(path: String): Boolean {
             var dir: String? = path.substringBeforeLast('/', "").takeIf { it.length >= start && it.isNotEmpty() }
@@ -1153,42 +1183,56 @@ object GoalPlanner {
             }
             return false
         }
+        // Folders that hold a name-matched folder are never offered whole by contents: that would sweep in
+        // everything else beside it.
+        val holdsNamed = HashSet<String>()
+        for (d in named) {
+            var up = parentOf(d)
+            while (up != null) { holdsNamed.add(up); up = parentOf(up) }
+        }
 
-        // 2. Folders that hold matching files, rolled up while matches stay a real share.
-        val contentDirs = LinkedHashMap<String, Int>()
+        // 2. Folders that hold matching files, counting only matches outside the name-matched folders.
+        val outsideMatches = HashMap<String, Int>()
+        val outside = matchedPaths.filter { (start == 0 || it.startsWith("$scopeFolder/")) && !underNamed(it) }
+        for (path in outside) {
+            var dir: String? = path.substringBeforeLast('/', "").takeIf { it.length >= start && it.isNotEmpty() }
+            while (dir != null) { outsideMatches.merge(dir, 1, Int::plus); dir = parentOf(dir) }
+        }
+        fun share(dir: String): Double {
+            val st = stats[dir] ?: return 0.0
+            return (outsideMatches[dir] ?: 0).toDouble() / st[0].toDouble()
+        }
+        fun contentOk(dir: String) = dir.contains('/') && dir !in holdsNamed && allowed(dir) && share(dir) >= ROLLUP_SHARE
+        val contentDirs = LinkedHashSet<String>()
         var loose = 0
-        for (path in matchedPaths) {
-            if (start > 0 && !path.startsWith("$scopeFolder/")) continue
-            if (underNamed(path)) continue
+        for (path in outside) {
             var dir = path.substringBeforeLast('/', "")
-            // Files right in the scope folder, or right in a top-level folder like Download, are loose.
-            if (dir.length < start || !dir.contains('/') || !allowed(dir)) {
+            // Loose: right in the scope or a top-level folder like Download, or too few matches to call it theirs.
+            if (dir.length < start || !contentOk(dir)) {
                 loose++
                 continue
             }
             while (true) {
                 val up = parentOf(dir) ?: break
-                if (!up.contains('/')) break
-                val st = stats[up] ?: break
-                if (st[3].toDouble() / st[0].toDouble() < ROLLUP_SHARE || !allowed(up)) break
+                if (!contentOk(up)) break
                 dir = up
             }
-            contentDirs.merge(dir, 1, Int::plus)
+            contentDirs.add(dir)
         }
         // A content folder inside another content folder is part of it.
-        val contentKept = contentDirs.keys.sortedBy { it.length }.fold(ArrayList<String>()) { acc, d ->
+        val contentKept = contentDirs.sortedBy { it.length }.fold(ArrayList<String>()) { acc, d ->
             if (acc.none { d.startsWith("$it/") }) acc.add(d)
             acc
         }
 
         fun find(dir: String, nameMatch: Boolean): FolderFind? {
             val st = stats[dir] ?: return null
-            return FolderFind(dir, st[0].toInt(), st[1], st[2], st[3].toInt(), nameMatch)
+            return FolderFind(dir, st[0].toInt(), st[1], st[2], if (nameMatch) st[3].toInt() else outsideMatches[dir] ?: 0, nameMatch)
         }
         val folders = (named.mapNotNull { find(it, true) }.sortedByDescending { it.bytes } +
             contentKept.mapNotNull { find(it, false) }.sortedByDescending { it.matchedFiles * 1_000_000_000L + it.bytes / 1024L })
             .take(MAX_FOLDER_RESULTS)
-        return FolderSearch(folders, loose)
+        return FolderSearch(folders, loose, heldBack)
     }
 
     private fun buildFolderPlan(
@@ -1253,11 +1297,18 @@ object GoalPlanner {
             batchCount = 0,
             batchesCompleted = 0,
             coverageSummary = coverage,
-            aiSummary = when (search.looseMatches) {
-                0 -> ""
-                1 -> "1 more matching file sits loose, outside these folders."
-                else -> "${search.looseMatches} more matching files sit loose, outside these folders."
-            },
+            aiSummary = listOfNotNull(
+                when (search.looseMatches) {
+                    0 -> null
+                    1 -> "1 more matching file sits loose, outside these folders."
+                    else -> "${search.looseMatches} more matching files sit loose, outside these folders."
+                },
+                when (search.heldBack) {
+                    0 -> null
+                    1 -> "1 matching folder is held back: it holds files your goal excludes."
+                    else -> "${search.heldBack} matching folders are held back: they hold files your goal excludes."
+                }
+            ).joinToString(" "),
             aiUsageSummary = "Local processing only ($0)",
             actions = actions
         )
@@ -1281,6 +1332,7 @@ object GoalPlanner {
     ): PreparedAiBatch {
         val plan = store.getPlan(planId) ?: error("Goal plan not found")
         val intent = parseIntent(plan.goalText)
+        require(!plan.isFolderPlan && !isFolderGoal(intent)) { "Folder plans list whole folders; Claude reviews files one by one, so it is not used here." }
         require(!intent.duplicateOnly) { "Exact duplicate detection uses local SHA-256; no Claude analysis is needed." }
         val clampedSize = batchSize.coerceIn(1, 80)
         val scope = Recovery.SearchScope(plan.scopeFolder, recursive = true)

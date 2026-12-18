@@ -1669,6 +1669,55 @@ class GoalDrivenManagementTest {
         assertFalse(folders("Gather Phoenix Ledger files into the folders I use"))
         assertFalse(folders("Find Phoenix Ledger files in my folders"))
         assertFalse(folders("Find my old Phoenix Ledger project files"))
+        // A named place is not a request for folders.
+        assertFalse(folders("Find Phoenix Ledger files in the Work folder"))
+        assertFalse(folders("Move my tax receipts to the Taxes folder"))
+        assertFalse(folders("Delete old screenshots from my WhatsApp folder"))
+        assertFalse(folders("Delete old screenshots from my WhatsApp folders"))
+        assertFalse(folders("Find my old Phoenix Ledger project files in the Download folder"))
+        // Typed on a phone: curly apostrophe.
+        assertTrue(folders("Find my Phoenix Ledger project folders, don\u2019t show the files"))
+        assertTrue(folders("Phoenix Ledger: just the folders please"))
+    }
+
+    @Test
+    fun aParentFullOfOtherProjectsIsNeverOfferedWhole() {
+        // Documents/Projects holds the project folder, one loose note about it, and many unrelated projects.
+        (1..20).forEach { writeFile("Documents/Projects/Phoenix Ledger/part$it.txt", "p$it") }
+        writeFile("Documents/Projects/notes/phoenix-ledger-todo.txt", "todo")
+        (1..15).forEach { writeFile("Documents/Projects/notes/other$it.txt", "misc $it") }
+        (1..60).forEach { writeFile("Documents/Projects/other${it % 6}/f$it.txt", "x$it") }
+        val plan = GoalPlanner.buildLocalPlan("Find my old Phoenix Ledger project folders", "", rootDir,
+            Recovery.scan(rootDir), null, store, Haiku.ClaudeModel.HAIKU)
+        assertEquals(listOf("Documents/Projects/Phoenix Ledger"), plan.actions.map { it.sourcePath })
+        assertEquals(20, plan.actions.single().folderFiles)
+        // The note's own folder is one match in one file: too thin to call it the project's, so it is loose.
+        assertTrue(plan.aiSummary, plan.aiSummary.startsWith("1 more matching file sits loose"))
+    }
+
+    @Test
+    fun aFolderHoldingFilesTheGoalExcludesIsHeldBack() {
+        writeFile("Download/Phoenix Ledger/keep/backup.zip", "zip")
+        writeFile("Download/Phoenix Ledger/notes.txt", "n")
+        writeFile("Download/Phoenix Ledger/old/Phoenix Ledger v1/a.txt", "a")
+        writeFile("Download/phoenix-ledger-v2/plan.txt", "v2")
+        val plan = GoalPlanner.buildLocalPlan("Delete my old Phoenix Ledger folders except backups", "Download", rootDir,
+            Recovery.scan(rootDir), null, store, Haiku.ClaudeModel.HAIKU)
+        // The folder with a backup inside is not offered whole; its clean matching subfolder and the other one are.
+        assertEquals(setOf("Download/Phoenix Ledger/old/Phoenix Ledger v1", "Download/phoenix-ledger-v2"),
+            plan.actions.map { it.sourcePath }.toSet())
+        assertTrue(plan.aiSummary, plan.aiSummary.contains("held back"))
+    }
+
+    @Test
+    fun claudeBatchesAreNotStartedOnAFolderPlan() {
+        writeFile("Download/Phoenix Ledger/a.txt", "a")
+        val snap = Recovery.scan(rootDir)
+        val plan = GoalPlanner.buildLocalPlan("Find my Phoenix Ledger project folders", "", rootDir, snap, null, store, Haiku.ClaudeModel.HAIKU)
+        assertTrue(plan.isFolderPlan)
+        val err = runCatching { GoalPlanner.prepareNextAiBatch(plan.id, rootDir, snap, null, store, Haiku.ClaudeModel.SONNET) }.exceptionOrNull()
+        assertTrue("$err", err is IllegalArgumentException)
+        assertFalse(store.getPlan(plan.id)!!.actions.first().copy(included = true).isActionable)
     }
 
     @Test

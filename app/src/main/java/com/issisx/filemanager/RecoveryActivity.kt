@@ -4121,7 +4121,9 @@ class RecoveryActivity : Activity() {
                 )
                 page = "Goals"
                 render()
-                if (autoRefineModel != null && keys.configured() && !GoalPlanner.parseIntent(goalText).duplicateOnly) {
+                // Folder plans list whole folders; Claude's per-file batches don't apply to them.
+                if (autoRefineModel != null && keys.configured() && !GoalPlanner.parseIntent(goalText).duplicateOnly &&
+                    !plan.isFolderPlan && !GoalPlanner.isFolderGoal(GoalPlanner.parseIntent(goalText))) {
                     refineGoalPlanWithClaude(plan.id, autoRefineModel)
                 }
             }
