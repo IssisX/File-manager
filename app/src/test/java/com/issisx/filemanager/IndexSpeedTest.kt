@@ -46,6 +46,31 @@ class IndexSpeedTest {
     }
 
     @Test
+    fun aProjectNameSearchOnlyReturnsTextWithEveryWord() {
+        fun indexed(path: String, text: String): Recovery.Item {
+            val f = File(root, path).apply { parentFile!!.mkdirs(); writeText(text) }
+            val item = Recovery.Item(f, path, f.length(), f.lastModified())
+            val db = index.writableDatabase
+            db.insert("files", null, android.content.ContentValues().apply {
+                put("root", "shared:" + root.canonicalFile.absolutePath); put("id", path); put("name", f.name); put("path", path)
+                put("mime", "text/plain"); put("size", item.bytes); put("modified", item.modified); put("state", "indexed"); put("detail", ""); put("model", "")
+            })
+            db.insert("chunks", null, android.content.ContentValues().apply {
+                put("root", "shared:" + root.canonicalFile.absolutePath); put("id", path); put("part", "p1"); put("body", text)
+            })
+            return item
+        }
+        val both = indexed("Documents/a.txt", "notes for the phoenix ledger app")
+        val one = indexed("Documents/b.txt", "the phoenix bird")
+        val other = indexed("Documents/c.txt", "ledger of expenses")
+        val snap = Recovery.Snapshot(root, listOf(both, one, other), 0, 0)
+        val all = index.sharedContentSearch(snap, "Phoenix Ledger", includeSemantic = false, allTerms = true).first.map { it.path }
+        assertEquals(listOf("Documents/a.txt"), all)
+        val any = index.sharedContentSearch(snap, "Phoenix Ledger", includeSemantic = false).first.map { it.path }.toSet()
+        assertEquals(setOf("Documents/a.txt", "Documents/b.txt", "Documents/c.txt"), any)
+    }
+
+    @Test
     fun onlyFilesWithReadableTextAreQueued() {
         assertEquals(Index.Companion.ReadKind.TEXT, Index.readKind("Documents/notes.txt", 400))
         assertEquals(Index.Companion.ReadKind.DOCUMENT, Index.readKind("Download/Tax.PDF", 90_000))

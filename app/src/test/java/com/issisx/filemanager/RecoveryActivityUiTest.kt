@@ -3809,6 +3809,28 @@ class RecoveryActivityUiTest {
 
     @Test
     @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun filesRootShowsKnownFolderSizesWhileFreshOnesLoad() {
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
+        val release = CountDownLatch(1)
+        try {
+            val activity = controller.get()
+            val decor = activity.window.decorView
+            // Storage already knows the top folders' sizes once the scan is done.
+            waitForText(activity, decor, 720, 1600) { it.contains("Rescan storage") && it.contains("Largest files") }
+            activity.beforeFolderTotalsForTest = { release.await(10, TimeUnit.SECONDS) }
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Files" }.performClick()
+            val texts = waitForText(activity, decor, 720, 1600) { it.contains("Documents") && it.contains("DCIM") }
+            assertFalse("Root folders must not read 'Size unknown' while sizes reload: $texts", texts.contains("Size unknown"))
+            assertTrue("Documents shows its known count at once: $texts", texts.contains("2 files"))
+        } finally {
+            release.countDown()
+            controller.get().beforeFolderTotalsForTest = null
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
     fun filesShowsTheFolderAtOnceEvenWhenFolderSizesAreSlow() {
         val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
         val release = CountDownLatch(1)
