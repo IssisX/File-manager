@@ -62,7 +62,7 @@ object SettingsUi {
             isChecked = DriveDestinationStore.mirrorFolders(activity)
             setTextColor(UiKit.INK)
             textSize = 13f
-            minHeight = UiKit.dp(activity, 48)
+            minHeight = UiKit.dp(activity, UiKit.CONTROL)
             buttonTintList = ColorStateList.valueOf(UiKit.ACCENT)
             setOnCheckedChangeListener { _, checked -> DriveDestinationStore.setMirrorFolders(activity, checked) }
         }
@@ -71,7 +71,7 @@ object SettingsUi {
             isChecked = DriveDestinationStore.promptDeleteAfterVerify(activity)
             setTextColor(UiKit.INK)
             textSize = 13f
-            minHeight = UiKit.dp(activity, 48)
+            minHeight = UiKit.dp(activity, UiKit.CONTROL)
             buttonTintList = ColorStateList.valueOf(UiKit.ACCENT)
             setOnCheckedChangeListener { _, checked -> DriveDestinationStore.setPromptDeleteAfterVerify(activity, checked) }
         }
@@ -88,7 +88,7 @@ object SettingsUi {
             isChecked = PhoneStatus.enabled(activity)
             setTextColor(UiKit.INK)
             textSize = 13f
-            minHeight = UiKit.dp(activity, 48)
+            minHeight = UiKit.dp(activity, UiKit.CONTROL)
             buttonTintList = ColorStateList.valueOf(UiKit.ACCENT)
             setOnCheckedChangeListener { _, checked ->
                 PhoneStatus.setEnabled(activity, checked)
@@ -115,7 +115,7 @@ object SettingsUi {
             isChecked = autoReadOn
             setTextColor(UiKit.INK)
             textSize = 13f
-            minHeight = UiKit.dp(activity, 48)
+            minHeight = UiKit.dp(activity, UiKit.CONTROL)
             buttonTintList = ColorStateList.valueOf(UiKit.ACCENT)
             setOnCheckedChangeListener { _, checked -> onAutoReadChanged(checked) }
         })
@@ -124,7 +124,7 @@ object SettingsUi {
                 dialogRef[0]?.dismiss()
                 onOpenIndex()
             },
-            LinearLayout.LayoutParams(-2, UiKit.dp(activity, 48))
+            LinearLayout.LayoutParams(-2, UiKit.dp(activity, UiKit.CONTROL))
         )
 
         // 3. Optional paid Claude AI organization & goal planning
@@ -156,7 +156,7 @@ object SettingsUi {
             UiKit.button(activity, "Get API key", primary = false) {
                 activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://platform.claude.com/settings/keys")))
             },
-            LinearLayout.LayoutParams(0, UiKit.dp(activity, 48), 1f)
+            LinearLayout.LayoutParams(0, UiKit.dp(activity, UiKit.CONTROL), 1f)
         )
         if (keys.configured()) {
             aiBtns.addView(
@@ -170,7 +170,7 @@ object SettingsUi {
                         onStatus("Could not remove saved key")
                     }
                 },
-                LinearLayout.LayoutParams(0, UiKit.dp(activity, 48), 1f).apply { marginStart = UiKit.dp(activity, 8) }
+                LinearLayout.LayoutParams(0, UiKit.dp(activity, UiKit.CONTROL), 1f).apply { marginStart = UiKit.dp(activity, 8) }
             )
         }
         aiCard.addView(aiBtns)

@@ -28,9 +28,12 @@ import android.widget.Toast
  * Dark night + amber design system.
  * Space sits on an 8dp grid. Type is 12 meta, 14 body, 16 title, 20 screen.
  * Color roles: background, surface, raised, line, ink, muted, accent, danger.
- * Controls are real buttons and pills, at least 48dp tall. The accent stays amber.
+ * Dense like a desktop file manager: controls are 40dp tall (32dp visible), rows sit tight,
+ * so a phone at a large text size still shows a real screenful. The accent stays amber.
  */
 object UiKit {
+    /** Height of every button, chip and toolbar control. */
+    const val CONTROL = 40
     const val TEXT_META = 12f
     const val TEXT_BODY = 14f
     const val TEXT_TITLE = 16f
@@ -103,6 +106,10 @@ object UiKit {
     fun isWideScreen(context: Context): Boolean =
         context.resources.configuration.screenWidthDp >= 600
 
+    /** Room for the search field beside the title, and for one-line table rows. */
+    fun headerFitsSearch(context: Context): Boolean =
+        context.resources.configuration.screenWidthDp >= 520
+
     /** Horizontal padding that keeps content cleanly centered and readable on unfolded/tablet widths. */
     fun horizontalContentPadding(context: Context, baseDp: Int = 12, maxContentWidthDp: Int = 740): Int {
         val screenDp = context.resources.configuration.screenWidthDp
@@ -169,7 +176,7 @@ object UiKit {
         this.text = text
         textSize = sizeSp
         setTextColor(color)
-        setLineSpacing(0f, 1.15f)
+        setLineSpacing(0f, 1.05f)
         if (bold) setTypeface(typeface, Typeface.BOLD)
     }
 
@@ -198,11 +205,11 @@ object UiKit {
         this.text = text
         isAllCaps = false
         textSize = 13f
-        val h = dp(context, 48)
+        val h = dp(context, CONTROL)
         minHeight = h
         minimumHeight = h
-        minWidth = dp(context, 48)
-        minimumWidth = dp(context, 48)
+        minWidth = dp(context, CONTROL)
+        minimumWidth = dp(context, CONTROL)
         setPadding(dp(context, 12), 0, dp(context, 12), 0)
         maxLines = 1
         ellipsize = TextUtils.TruncateAt.END
@@ -211,7 +218,7 @@ object UiKit {
             raised -> RAISED
             else -> Color.TRANSPARENT
         }
-        val inset = dp(context, 7)
+        val inset = dp(context, 4)
         val surface = if (fill == Color.TRANSPARENT) null else
             android.graphics.drawable.InsetDrawable(round(context, fill, 5), 0, inset, 0, inset)
         // setBackground() adopts the InsetDrawable's padding (0 left/right), which silently
@@ -257,7 +264,7 @@ object UiKit {
     }
 
     fun applyChipStyle(context: Context, button: Button, selected: Boolean) {
-        val insetV = dp(context, 8)
+        val insetV = dp(context, 5)
         val fill = if (selected) ACCENT_BG else SURFACE
         val stroke = if (selected) null else LINE
         val shape = android.graphics.drawable.InsetDrawable(
@@ -290,11 +297,11 @@ object UiKit {
         this.text = text
         isAllCaps = false
         textSize = 12.5f
-        val h = dp(context, 48)
+        val h = dp(context, CONTROL)
         minHeight = h
         minimumHeight = h
-        minWidth = dp(context, 48)
-        minimumWidth = dp(context, 48)
+        minWidth = dp(context, CONTROL)
+        minimumWidth = dp(context, CONTROL)
         setPadding(dp(context, 9), 0, dp(context, 9), 0)
         maxLines = 1
         ellipsize = TextUtils.TruncateAt.END
@@ -319,13 +326,13 @@ object UiKit {
     fun card(context: Context, strokeColor: Int = LINE, fillColor: Int = SURFACE): LinearLayout =
         vertical(context).apply {
             background = round(context, fillColor, 6, strokeColor)
-            setPadding(dp(context, 12), dp(context, 9), dp(context, 12), dp(context, 9))
+            setPadding(dp(context, 12), dp(context, 7), dp(context, 12), dp(context, 7))
         }
 
     fun clickableCard(context: Context, strokeColor: Int = LINE, fillColor: Int = SURFACE): LinearLayout =
         vertical(context).apply {
             background = rippleRound(context, fillColor, 6, strokeColor)
-            setPadding(dp(context, 12), dp(context, 9), dp(context, 12), dp(context, 9))
+            setPadding(dp(context, 12), dp(context, 7), dp(context, 12), dp(context, 7))
         }
 
     fun divider(context: Context): View =
@@ -342,14 +349,14 @@ object UiKit {
         setHintTextColor(MUTED)
         setTextColor(INK)
         textSize = 14f
-        minHeight = dp(context, 48)
+        minHeight = dp(context, CONTROL)
         setSingleLine(true)
         if (password) {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             isSaveEnabled = false
         }
-        background = round(context, RAISED, 10, LINE)
-        setPadding(dp(context, 14), dp(context, 10), dp(context, 14), dp(context, 10))
+        background = round(context, RAISED, 6, LINE)
+        setPadding(dp(context, 12), dp(context, 6), dp(context, 12), dp(context, 6))
     }
 
     fun progressBar(context: Context, indeterminate: Boolean = false): ProgressBar =
@@ -385,7 +392,7 @@ object UiKit {
             }
         )
         if (ctaLabel != null && onCta != null) {
-            c.addView(button(context, ctaLabel, primary = true, action = onCta), LinearLayout.LayoutParams(-1, dp(context, 48)))
+            c.addView(button(context, ctaLabel, primary = true, action = onCta), LinearLayout.LayoutParams(-1, dp(context, CONTROL)))
         }
         return c
     }
@@ -393,7 +400,7 @@ object UiKit {
     fun loadingRow(context: Context, message: String): LinearLayout =
         horizontal(context).apply {
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(context, 4), dp(context, 12), dp(context, 4), dp(context, 12))
+            setPadding(dp(context, 4), dp(context, 8), dp(context, 4), dp(context, 8))
             addView(
                 ProgressBar(context).apply {
                     indeterminateTintList = ColorStateList.valueOf(ACCENT)
@@ -494,7 +501,7 @@ object UiKit {
                 win.setLayout(targetPx, ViewGroup.LayoutParams.WRAP_CONTENT)
             }
         }
-        val minBtnH = dp(context, 48)
+        val minBtnH = dp(context, CONTROL)
         dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.apply {
             isAllCaps = false
             setTextColor(if (dangerPositive) DANGER else ACCENT)
@@ -538,7 +545,7 @@ object UiKit {
                 button(context, "Copy details", primary = false) {
                     copyToClipboard(context, copyLabel, detailsText, "Details copied")
                 },
-                LinearLayout.LayoutParams(-1, dp(context, 48)).apply { topMargin = dp(context, 8) }
+                LinearLayout.LayoutParams(-1, dp(context, CONTROL)).apply { topMargin = dp(context, 8) }
             )
         }
         val toggle = button(context, labelClosed, primary = false) {}
@@ -549,7 +556,7 @@ object UiKit {
             detailsBox.visibility = if (open) View.VISIBLE else View.GONE
             toggle.text = if (open) labelOpen else labelClosed
         }
-        wrapper.addView(toggle, LinearLayout.LayoutParams(-2, dp(context, 48)))
+        wrapper.addView(toggle, LinearLayout.LayoutParams(-2, dp(context, CONTROL)))
         wrapper.addView(detailsBox, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(context, 6) })
         return wrapper
     }

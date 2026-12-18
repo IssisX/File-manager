@@ -134,7 +134,7 @@ object GoalPlanUi {
                 }
                 presetRow.addView(
                     chip,
-                    LinearLayout.LayoutParams(0, UiKit.dp(activity, 48), 1f).apply {
+                    LinearLayout.LayoutParams(0, UiKit.dp(activity, UiKit.CONTROL), 1f).apply {
                         if (position > 0) marginStart = UiKit.dp(activity, 6)
                     }
                 )
@@ -164,7 +164,7 @@ object GoalPlanUi {
                 dlg.show()
                 UiKit.styleDialog(activity, dlg)
             },
-            LinearLayout.LayoutParams(-2, UiKit.dp(activity, 48))
+            LinearLayout.LayoutParams(-2, UiKit.dp(activity, UiKit.CONTROL))
         )
         composer.addView(scopeRow, LinearLayout.LayoutParams(-1, -2))
         composer.addView(UiKit.divider(activity), LinearLayout.LayoutParams(-1, UiKit.dp(activity, 1)))
@@ -195,7 +195,7 @@ object GoalPlanUi {
                 }
                 callbacks.onBuildLocalPlan(text, scopeFolder)
             },
-            LinearLayout.LayoutParams(-2, UiKit.dp(activity, 48))
+            LinearLayout.LayoutParams(-2, UiKit.dp(activity, UiKit.CONTROL))
         )
         composer.addView(localBox, LinearLayout.LayoutParams(-1, -2))
 
@@ -252,7 +252,7 @@ object GoalPlanUi {
         }
         paidBox.addView(
             paidButton,
-            LinearLayout.LayoutParams(-2, UiKit.dp(activity, 48))
+            LinearLayout.LayoutParams(-2, UiKit.dp(activity, UiKit.CONTROL))
         )
         // Keep existing work within reach on the cover. The wide layout has its own paid column.
         if (wide) workspace.addView(paidBox, LinearLayout.LayoutParams(0, -2, 1f).apply {
@@ -324,13 +324,13 @@ object GoalPlanUi {
                     primary = true,
                     enabled = !busy
                 ) { callbacks.onOpenPlan(plan.id) },
-                LinearLayout.LayoutParams(0, UiKit.dp(activity, 48), 1f)
+                LinearLayout.LayoutParams(0, UiKit.dp(activity, UiKit.CONTROL), 1f)
             )
             btns.addView(
                 UiKit.button(activity, "Remove", primary = false, enabled = !busy, dangerText = true) {
                     callbacks.onDeletePlan(plan.id)
                 },
-                LinearLayout.LayoutParams(-2, UiKit.dp(activity, 48)).apply { marginStart = UiKit.dp(activity, 8) }
+                LinearLayout.LayoutParams(-2, UiKit.dp(activity, UiKit.CONTROL)).apply { marginStart = UiKit.dp(activity, 8) }
             )
             card.addView(btns)
         }
@@ -349,7 +349,7 @@ object GoalPlanUi {
         val navRow = UiKit.horizontal(activity).apply { gravity = Gravity.CENTER_VERTICAL }
         navRow.addView(
             UiKit.button(activity, "‹ All plans", primary = false, enabled = !busy) { callbacks.onClosePlan() },
-            LinearLayout.LayoutParams(-2, UiKit.dp(activity, 48))
+            LinearLayout.LayoutParams(-2, UiKit.dp(activity, UiKit.CONTROL))
         )
         navRow.addView(View(activity), LinearLayout.LayoutParams(0, 1, 1f))
         val (stInk, stBg) = statusColors(plan.status)
@@ -367,7 +367,7 @@ object GoalPlanUi {
                 UiKit.button(activity, "Edit goal", primary = false, enabled = !busy) {
                     showEditGoalDialog(activity, plan) { text -> onEdit(plan.id, text) }
                 }.apply { contentDescription = "Edit goal and rebuild plan" },
-                LinearLayout.LayoutParams(-2, UiKit.dp(activity, 48)).apply { marginStart = UiKit.dp(activity, 8) }
+                LinearLayout.LayoutParams(-2, UiKit.dp(activity, UiKit.CONTROL)).apply { marginStart = UiKit.dp(activity, 8) }
             )
         }
         summaryCard.addView(goalRow, LinearLayout.LayoutParams(-1, -2))
@@ -519,7 +519,7 @@ object GoalPlanUi {
                         UiKit.button(activity, if (allChecked) "Uncheck all" else "Check all", primary = false, enabled = !busy) {
                             callbacks.onToggleGroup(plan.id, editableInGroup.map { it.id }, !allChecked)
                         },
-                        LinearLayout.LayoutParams(-2, UiKit.dp(activity, 48))
+                        LinearLayout.LayoutParams(-2, UiKit.dp(activity, UiKit.CONTROL))
                     )
                 }
                 gCard.addView(gHead, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 8) })
@@ -573,7 +573,7 @@ object GoalPlanUi {
             UiKit.button(activity, ctaText, primary = true, enabled = !busy && actionable.isNotEmpty()) {
                 callbacks.onApplyApproved(plan.id)
             },
-            LinearLayout.LayoutParams(-1, UiKit.dp(activity, 48))
+            LinearLayout.LayoutParams(-1, UiKit.dp(activity, UiKit.CONTROL))
         )
 
         container.addView(
@@ -618,7 +618,7 @@ object GoalPlanUi {
             }
             aiCard.addView(
                 batchBtn,
-                LinearLayout.LayoutParams(-1, UiKit.dp(activity, 48)).apply { topMargin = UiKit.dp(activity, 10) }
+                LinearLayout.LayoutParams(-1, UiKit.dp(activity, UiKit.CONTROL)).apply { topMargin = UiKit.dp(activity, 10) }
             )
         }
     }
@@ -637,8 +637,8 @@ object GoalPlanUi {
         val check = CheckBox(activity).apply {
             isChecked = action.included
             isEnabled = !busy && !locked
-            minWidth = UiKit.dp(activity, 48)
-            minHeight = UiKit.dp(activity, 48)
+            minWidth = UiKit.dp(activity, UiKit.CONTROL)
+            minHeight = UiKit.dp(activity, UiKit.CONTROL)
             buttonTintList = ColorStateList.valueOf(UiKit.ACCENT)
             contentDescription = "Include ${action.sourcePath}"
             setOnCheckedChangeListener { _, checked ->
@@ -647,7 +647,7 @@ object GoalPlanUi {
                 }
             }
         }
-        row.addView(check, LinearLayout.LayoutParams(UiKit.dp(activity, 48), UiKit.dp(activity, 48)))
+        row.addView(check, LinearLayout.LayoutParams(UiKit.dp(activity, UiKit.CONTROL), UiKit.dp(activity, UiKit.CONTROL)))
 
         val body = UiKit.vertical(activity)
         val badgeRow = UiKit.FlowRow(activity, horizontalGapDp = 6, verticalGapDp = 6)
@@ -714,7 +714,7 @@ object GoalPlanUi {
                 UiKit.button(activity, "Edit action", primary = false, enabled = !busy) {
                     showEditActionDialog(activity, action, onUpdateAction)
                 },
-                LinearLayout.LayoutParams(-2, UiKit.dp(activity, 48)).apply { topMargin = UiKit.dp(activity, 8) }
+                LinearLayout.LayoutParams(-2, UiKit.dp(activity, UiKit.CONTROL)).apply { topMargin = UiKit.dp(activity, 8) }
             )
         }
 
@@ -841,7 +841,7 @@ object GoalPlanUi {
                 text = t.label
                 setTextColor(UiKit.INK)
                 textSize = 14f
-                minHeight = UiKit.dp(activity, 48)
+                minHeight = UiKit.dp(activity, UiKit.CONTROL)
                 buttonTintList = ColorStateList.valueOf(UiKit.ACCENT)
                 isChecked = t == action.actionType
             })
@@ -886,7 +886,7 @@ object GoalPlanUi {
             isChecked = action.included
             setTextColor(UiKit.INK)
             textSize = 13f
-            minHeight = UiKit.dp(activity, 48)
+            minHeight = UiKit.dp(activity, UiKit.CONTROL)
             buttonTintList = ColorStateList.valueOf(UiKit.ACCENT)
         }
         body.addView(includeBox, LinearLayout.LayoutParams(-1, -2).apply { topMargin = UiKit.dp(activity, 8) })

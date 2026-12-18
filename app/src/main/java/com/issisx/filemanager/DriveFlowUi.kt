@@ -105,11 +105,11 @@ object DriveFlowUi {
             val actions = UiKit.horizontal(activity).apply { gravity = Gravity.CENTER_VERTICAL }
             actions.addView(
                 UiKit.button(activity, "View upload", primary = true, action = onOpenTransfers),
-                LinearLayout.LayoutParams(0, UiKit.dp(activity, 48), 1f)
+                LinearLayout.LayoutParams(0, UiKit.dp(activity, UiKit.CONTROL), 1f)
             )
             actions.addView(
                 UiKit.button(activity, "Pause", primary = false, action = onPause),
-                LinearLayout.LayoutParams(0, UiKit.dp(activity, 48), 1f).apply {
+                LinearLayout.LayoutParams(0, UiKit.dp(activity, UiKit.CONTROL), 1f).apply {
                     marginStart = UiKit.dp(activity, 8)
                 }
             )
@@ -195,7 +195,7 @@ object DriveFlowUi {
                 UiKit.button(activity, "Pause upload", primary = false) {
                     DriveTransferService.requestPause()
                 },
-                LinearLayout.LayoutParams(-1, UiKit.dp(activity, 48))
+                LinearLayout.LayoutParams(-1, UiKit.dp(activity, UiKit.CONTROL))
             )
         }
 
@@ -382,16 +382,16 @@ object DriveFlowUi {
         val refreshButton = UiKit.button(activity, "Refresh", primary = false) {}.apply {
             setPadding(UiKit.dp(activity, 6), 0, UiKit.dp(activity, 6), 0)
         }
-        navBar.addView(upButton, LinearLayout.LayoutParams(0, UiKit.dp(activity, 48), 0.75f))
-        navBar.addView(newFolderButton, LinearLayout.LayoutParams(0, UiKit.dp(activity, 48), 1.45f).apply { marginStart = UiKit.dp(activity, 6) })
-        navBar.addView(refreshButton, LinearLayout.LayoutParams(0, UiKit.dp(activity, 48), 1f).apply { marginStart = UiKit.dp(activity, 6) })
+        navBar.addView(upButton, LinearLayout.LayoutParams(0, UiKit.dp(activity, UiKit.CONTROL), 0.75f))
+        navBar.addView(newFolderButton, LinearLayout.LayoutParams(0, UiKit.dp(activity, UiKit.CONTROL), 1.45f).apply { marginStart = UiKit.dp(activity, 6) })
+        navBar.addView(refreshButton, LinearLayout.LayoutParams(0, UiKit.dp(activity, UiKit.CONTROL), 1f).apply { marginStart = UiKit.dp(activity, 6) })
         browserCard.addView(navBar)
 
         val chooseExistingButton = if (onPickExistingFolder != null) {
             UiKit.button(activity, "Choose existing Drive folder", primary = false) {}.also { btn ->
                 browserCard.addView(
                     btn,
-                    LinearLayout.LayoutParams(-1, UiKit.dp(activity, 48)).apply { bottomMargin = UiKit.dp(activity, 4) }
+                    LinearLayout.LayoutParams(-1, UiKit.dp(activity, UiKit.CONTROL)).apply { bottomMargin = UiKit.dp(activity, 4) }
                 )
                 browserCard.addView(
                     UiKit.label(activity, PICKER_HINT, 12f, UiKit.MUTED).apply {
@@ -421,7 +421,7 @@ object DriveFlowUi {
             isChecked = initialMirror
             setTextColor(UiKit.INK)
             textSize = 13f
-            minHeight = UiKit.dp(activity, 48)
+            minHeight = UiKit.dp(activity, UiKit.CONTROL)
             buttonTintList = ColorStateList.valueOf(UiKit.ACCENT)
         }
         val moveBox = CheckBox(activity).apply {
@@ -429,7 +429,7 @@ object DriveFlowUi {
             isChecked = initialPromptDelete
             setTextColor(UiKit.INK)
             textSize = 13f
-            minHeight = UiKit.dp(activity, 48)
+            minHeight = UiKit.dp(activity, UiKit.CONTROL)
             buttonTintList = ColorStateList.valueOf(UiKit.ACCENT)
         }
         optionsCard.addView(mirrorBox)
@@ -525,7 +525,7 @@ object DriveFlowUi {
                     )
                     folderListContainer.addView(
                         UiKit.button(activity, "Retry", primary = false) { loadCurrentFolder(false) },
-                        LinearLayout.LayoutParams(-1, UiKit.dp(activity, 48))
+                        LinearLayout.LayoutParams(-1, UiKit.dp(activity, UiKit.CONTROL))
                     )
                     if (!loadErrorDetail.isNullOrBlank()) {
                         folderListContainer.addView(
@@ -557,7 +557,7 @@ object DriveFlowUi {
                     currentFolders.forEachIndexed { idx, folder ->
                         val row = UiKit.horizontal(activity).apply {
                             gravity = Gravity.CENTER_VERTICAL
-                            minimumHeight = UiKit.dp(activity, 48)
+                            minimumHeight = UiKit.dp(activity, UiKit.CONTROL)
                             setPadding(UiKit.dp(activity, 6), UiKit.dp(activity, 6), UiKit.dp(activity, 6), UiKit.dp(activity, 6))
                             background = UiKit.rippleRound(activity, if (selectedDestId == folder.id) UiKit.RAISED else UiKit.SURFACE, 8)
                         }
@@ -590,7 +590,7 @@ object DriveFlowUi {
                         if (idx < currentFolders.lastIndex) {
                             folderListContainer.addView(
                                 UiKit.divider(activity),
-                                LinearLayout.LayoutParams(-1, UiKit.dp(activity, 1)).apply { marginStart = UiKit.dp(activity, 48) }
+                                LinearLayout.LayoutParams(-1, UiKit.dp(activity, 1)).apply { marginStart = UiKit.dp(activity, UiKit.CONTROL) }
                             )
                         }
                     }
@@ -610,7 +610,7 @@ object DriveFlowUi {
                 UiKit.applyEnabledState(c, !creatingFolder && !pickingFolder)
                 quickRow.addView(
                     c,
-                    LinearLayout.LayoutParams(-2, UiKit.dp(activity, 48)).apply {
+                    LinearLayout.LayoutParams(-2, UiKit.dp(activity, UiKit.CONTROL)).apply {
                         if (chipCount > 0) marginStart = UiKit.dp(activity, 6)
                     }
                 )
@@ -957,7 +957,7 @@ object DriveFlowUi {
         fun statCell(count: String, label: String, color: Int) {
             val cell = UiKit.vertical(activity).apply {
                 background = UiKit.round(activity, UiKit.RAISED, 10)
-                setPadding(UiKit.dp(activity, 10), UiKit.dp(activity, 8), UiKit.dp(activity, 10), UiKit.dp(activity, 8))
+                setPadding(UiKit.dp(activity, 8), UiKit.dp(activity, 6), UiKit.dp(activity, 6), UiKit.dp(activity, 6))
             }
             cell.addView(UiKit.label(activity, count, 16f, color, bold = true))
             cell.addView(UiKit.label(activity, label, 11f, UiKit.MUTED).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
@@ -1000,7 +1000,7 @@ object DriveFlowUi {
             primaryActions.forEachIndexed { idx, (label, action) ->
                 bar.addView(
                     UiKit.button(activity, label, primary = idx == 0, action = action),
-                    LinearLayout.LayoutParams(0, UiKit.dp(activity, 48), 1f).apply {
+                    LinearLayout.LayoutParams(0, UiKit.dp(activity, UiKit.CONTROL), 1f).apply {
                         if (idx > 0) marginStart = UiKit.dp(activity, 8)
                     }
                 )
@@ -1022,7 +1022,7 @@ object DriveFlowUi {
         secondaryActions.forEachIndexed { idx, (label, action) ->
             secBar.addView(
                 UiKit.button(activity, label, primary = false, action = action),
-                LinearLayout.LayoutParams(0, UiKit.dp(activity, 48), 1f).apply {
+                LinearLayout.LayoutParams(0, UiKit.dp(activity, UiKit.CONTROL), 1f).apply {
                     if (idx > 0) marginStart = UiKit.dp(activity, 8)
                 }
             )
@@ -1135,7 +1135,7 @@ object DriveFlowUi {
                 val b = UiKit.button(activity, text, primary = primary, enabled = enabled, dangerText = dangerText, action = action)
                 btnRow.addView(
                     b,
-                    LinearLayout.LayoutParams(0, UiKit.dp(activity, 48), 1f).apply {
+                    LinearLayout.LayoutParams(0, UiKit.dp(activity, UiKit.CONTROL), 1f).apply {
                         if (btnRow.childCount > 0) marginStart = UiKit.dp(activity, 8)
                     }
                 )
@@ -1181,7 +1181,7 @@ object DriveFlowUi {
         if (receipts.size > limit) {
             parent.addView(
                 UiKit.button(activity, "Show more", primary = false, action = onLoadMore),
-                LinearLayout.LayoutParams(-1, UiKit.dp(activity, 48))
+                LinearLayout.LayoutParams(-1, UiKit.dp(activity, UiKit.CONTROL))
             )
         }
         return liveCardHolder
@@ -1288,7 +1288,7 @@ object DriveFlowUi {
                         UiKit.copyToClipboard(activity, "Google Cloud URL", activationUrl, "Setup link copied")
                     }
                 },
-                LinearLayout.LayoutParams(-1, UiKit.dp(activity, 48)).apply { bottomMargin = UiKit.dp(activity, 8) }
+                LinearLayout.LayoutParams(-1, UiKit.dp(activity, UiKit.CONTROL)).apply { bottomMargin = UiKit.dp(activity, 8) }
             )
         }
         body.addView(UiKit.expandableDetails(activity, technicalDetails, copyLabel = "Google Drive setup details"))

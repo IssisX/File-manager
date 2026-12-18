@@ -172,7 +172,8 @@ class RecoveryActivityUiTest {
             assertTrue("Files nav tab required", texts.contains("Files"))
             assertTrue("Storage nav tab required", texts.contains("Storage"))
             assertTrue("Transfers nav tab required", texts.contains("Transfers"))
-            assertTrue("Find button required", texts.contains("Find"))
+            // Narrow screens keep the search field behind the header's magnifier.
+            assertTrue("Search entry required", texts.contains("Find") || collectViews(decor).any { it.visibility == View.VISIBLE && it.contentDescription == "Search files" })
 
             // Verify zero dev jargon leaks onto the visible Storage surface.
             val forbidden = listOf("logical bytes", "logical size", "cataloged", "provisional", "SAF", "Android Drive Picker", "DEVELOPER_ERROR")
@@ -378,7 +379,7 @@ class RecoveryActivityUiTest {
             row!!.performClick()
             waitForText(activity, decor, 1400, 1560) { it.contains("item_39.txt") }
             measureAndLayout(decor, 1400, 1560)
-            val columns = collectViews(decor).filterIsInstance<GridView>().first { it.visibility == View.VISIBLE }
+            val columns = collectViews(decor).filterIsInstance<android.widget.AbsListView>().first { it.visibility == View.VISIBLE }
             columns.setSelection(24)
             Shadows.shadowOf(activity.mainLooper).idle()
             measureAndLayout(decor, 1400, 1560)
@@ -397,7 +398,7 @@ class RecoveryActivityUiTest {
                 waitForText(again.get(), decor2, 1400, 1560) { it.contains("item_39.txt") }
                 Shadows.shadowOf(again.get().mainLooper).idle()
                 measureAndLayout(decor2, 1400, 1560)
-                val after = collectViews(decor2).filterIsInstance<GridView>().first { it.visibility == View.VISIBLE }
+                val after = collectViews(decor2).filterIsInstance<android.widget.AbsListView>().first { it.visibility == View.VISIBLE }
                 val shown = visibleTexts(decor2)
                 assertTrue("Recreated Files should still show the scrolled folder: $shown", shown.contains("item_39.txt"))
                 val restored = after.firstVisiblePosition
@@ -1087,7 +1088,7 @@ class RecoveryActivityUiTest {
                 texts.any { it.contains("Tap Choose existing Drive folder") }
             }
             val chooseBtn = collectViews(dlgRoot).filterIsInstance<Button>().first { it.text == "Choose existing Drive folder" }
-            assertTrue("Choose existing Drive folder button meets 48dp height (${chooseBtn.height}px)", chooseBtn.height >= 96)
+            assertTrue("Choose existing Drive folder button meets 40dp height (${chooseBtn.height}px)", chooseBtn.height >= 80)
             assertFalse("Unshared Drive folder must not be visible before Picker grant", visibleTexts(dlgRoot).contains("Taxes Preexisting"))
 
             // First click cancels Picker cleanly without wedging buttons.
@@ -2086,7 +2087,7 @@ class RecoveryActivityUiTest {
             waitForText(activity, decor, 720, 1600) { it.contains("More ▾") }
             val largestButtons = collectViews(decor).filterIsInstance<Button>().filter { it.visibility == View.VISIBLE && it.width > 0 }
             for (b in largestButtons) {
-                assertTrue("Button '${b.text}' height ${b.height}px < 96px (48dp)", b.height >= 96)
+                assertTrue("Button '${b.text}' height ${b.height}px < 80px (40dp)", b.height >= 80)
                 assertTrue("Button '${b.text}' must preserve RippleDrawable", b.background is RippleDrawable)
             }
 
@@ -2112,7 +2113,7 @@ class RecoveryActivityUiTest {
             measureAndLayout(dlgRoot, 700, 1400)
             for (label in listOf("Up", "+ New folder", "Refresh", "Choose existing Drive folder")) {
                 val btn = collectViews(dlgRoot).filterIsInstance<Button>().first { it.text == label }
-                assertTrue("Drive browser '$label' height ${btn.height}px < 96px (48dp)", btn.height >= 96)
+                assertTrue("Drive browser '$label' height ${btn.height}px < 80px (40dp)", btn.height >= 80)
                 assertTrue("Drive browser '$label' must have positive width (${btn.width}px)", btn.width > 0)
             }
             dialog.dismiss()
