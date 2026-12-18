@@ -939,7 +939,9 @@ class RecoveryActivityUiTest {
             val dlgRoot = dialog.window!!.decorView
             measureAndLayout(dlgRoot, 700, 1400)
             val initialTexts = visibleTexts(dlgRoot)
-            assertTrue("Account email visible before upload: $initialTexts", initialTexts.contains("tester@example.com"))
+            assertTrue("Account email visible before upload: $initialTexts", initialTexts.contains("To tester@example.com"))
+            val accountLabel = collectViews(dlgRoot).filterIsInstance<TextView>().first { it.text == "To tester@example.com" }
+            assertTrue("Account line must wrap, never be cut short", accountLabel.ellipsize == null && accountLabel.maxLines > 1)
             assertTrue("Root folder Taxes 2026 visible: $initialTexts", initialTexts.contains("Taxes 2026"))
 
             // Tap into "Taxes 2026"
@@ -1411,7 +1413,7 @@ class RecoveryActivityUiTest {
             findInput.setText("taxes")
             findBtn.performClick()
             waitForText(activity, dlgRoot, 700, 1400) { it.contains("in Paperwork") }
-            assertTrue(visibleTexts(dlgRoot).contains("Folders matching \u201ctaxes\u201d"))
+            assertTrue(visibleTexts(dlgRoot).contains("Search results"))
             assertEquals("Back", collectViews(dlgRoot).filterIsInstance<Button>().first { it.text == "Back" }.text.toString())
             assertFalse("Search alone chooses nothing", browserDlg.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled)
 
