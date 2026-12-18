@@ -50,13 +50,15 @@ class ClaudePriceTest {
         assertEquals(2.0, opus / sonnet, 0.001)
         // Fewer files cost less.
         assertTrue(Haiku.goalBatchUsd(Haiku.ClaudeModel.SONNET, 10) < sonnet)
-        // The picker's one-batch estimate is the same calculation as the request it would send.
-        val req = Haiku.prepareGoalPlan(
+        // The chips quote a text-heavy batch: an ordinary full batch (shorter paths, no earlier topics) is estimated
+        // lower by the picker's own calculation, so the picker never shows more than the chip.
+        val ordinary = Haiku.prepareGoalPlan(
             "Gather tax receipts into Documents/Taxes",
-            List(60) { i -> Haiku.Candidate("Documents/Projects/2026/Planning notes and receipts ${i + 1}.pdf", "x".repeat(500), 1L, 1L) },
+            List(60) { i -> Haiku.Candidate("Download/Scan_2026_${i + 1}.pdf", "Receipt text ".repeat(40).take(500), 1L, 1L) },
             Haiku.ClaudeModel.SONNET
-        )
-        assertEquals(req.costEstimate.estimatedUsd, sonnet, sonnet * 0.05)
+        ).costEstimate.estimatedUsd
+        assertTrue("ordinary $ordinary <= chip $sonnet", ordinary <= sonnet)
+        assertTrue("same order of size: ordinary $ordinary vs chip $sonnet", ordinary > sonnet / 3)
     }
 
     @Test

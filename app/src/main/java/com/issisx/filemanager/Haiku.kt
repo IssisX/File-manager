@@ -154,26 +154,35 @@ object Haiku {
 
     private val goalBatchUsdCache = java.util.concurrent.ConcurrentHashMap<String, Double>()
     private val SAMPLE_EXCERPT =
-        "Invoice 2026-03 for project work. Total due 30 days after receipt; late fees apply after that. ".repeat(6).take(500)
+        "Invoice 2026-03 \"Project work\"\nTotal due 30 days after receipt; late fees apply after that.\n".repeat(6).take(500)
 
     /**
-     * Estimated price of one Goal planner batch of [files] files, worked out the same way as the batch picker's
-     * estimate: the real request builder with phone-like paths and a full-length text excerpt for every file.
-     * The model chips show this, so they quote what a batch costs rather than the per-million-token rate.
-     * Files with no text (photos, videos) send less, so a real batch usually costs the same or less.
+     * Estimated price of one Goal planner batch of [files] files, by the same request builder and estimate as the
+     * batch picker, for a text-heavy batch: long nested paths, a full text excerpt and an earlier topic for every
+     * file, and the most earlier-batch topics and known folders a request carries. The model chips show this, so
+     * they quote what a batch costs (not the per-million-token rate), and the picker's estimate for real files is
+     * normally the same or lower, never a surprise upward.
      */
     fun goalBatchUsd(model: ClaudeModel, files: Int): Double {
         val n = files.coerceIn(1, 80)
         return goalBatchUsdCache.getOrPut("${model.name}:$n") {
             val candidates = List(n) { i ->
                 Candidate(
-                    path = "Documents/Projects/2026/Planning notes and receipts ${i + 1}.pdf",
+                    path = "Android/media/com.example.app/Documents/Projects 2026/Quarterly planning/Receipts and invoices ${i + 1}.pdf",
                     excerpt = SAMPLE_EXCERPT,
                     bytes = 2_400_000L,
-                    modified = 1_765_000_000_000L
+                    modified = 1_765_000_000_000L,
+                    existingTopic = "Quarterly project receipts and invoices for tax filing, grouped by month".padEnd(80, '.'),
+                    evidenceSource = "Matched indexed content and file name".padEnd(40, '.')
                 )
             }
-            prepareGoalPlan("Gather tax receipts into Documents/Taxes", candidates, model).costEstimate.estimatedUsd
+            prepareGoalPlan(
+                goal = "Gather tax receipts into Documents/Taxes",
+                candidates = candidates,
+                model = model,
+                existingTopics = List(25) { "Earlier batch topic ${it + 1}: receipts, invoices and statements".padEnd(80, '.') },
+                existingFolders = List(30) { "Documents/Projects 2026/Quarterly planning/Folder ${it + 1}" }
+            ).costEstimate.estimatedUsd
         }
     }
 

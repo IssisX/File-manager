@@ -731,7 +731,7 @@ object GoalPlanUi {
     fun modelPriceNote(model: Haiku.ClaudeModel, batchFiles: Int): String {
         val files = batchFiles.coerceIn(1, GoalPlanner.DEFAULT_AI_BATCH_SIZE)
         val batch = if (files == 1) "1 file" else "up to $files files"
-        return "Paid Anthropic API, not $0. ${model.shortName} costs ${Haiku.usdAbout(Haiku.goalBatchUsd(model, files))} " +
+        return "Paid Anthropic API, not $0. ${model.shortName} costs up to ${Haiku.usdAbout(Haiku.goalBatchUsd(model, files))} " +
             "per batch of $batch, less when files have little text. You pick how many batches and see the total " +
             "before anything is sent. " +
             "Rate: ${model.plainRateLabel()}."
