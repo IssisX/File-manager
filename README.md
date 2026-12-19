@@ -137,6 +137,23 @@ workflow dispatch is needed. Only mark pushes that need a preview.
 Targets: `storage`, `files`, `files-grid`, `largest`, `goals`, `groups`,
 `settings`, `index`, or `all` when the change spans the app.
 
+### Robot run (every screen, ~200k files)
+
+`[ui-preview:robot]` (or workflow dispatch with screen `robot`) seeds about
+200,000 made-up files, then taps through Storage, Activity, Files (a big
+folder and a photo grid), Search, Largest files, Goal planner (builds a local
+plan), Search inside files, Transfers, Claude groups and Settings. The cover
+size is a first launch with the scan running; the inner size is a relaunch on
+the saved catalog. It runs on its own for pull requests titled
+`[release-apk] ...` as a pull request check, so merging only when checks are
+green keeps a failed robot run from reaching the signed build. The signed
+release workflow itself does not wait for it. The `robot-run` artifact holds a
+video per size, a still per step, `robot-report.json` (seconds until each
+screen showed and settled, skipped frames, longest frame) and the logcat; the
+job summary lists the findings. Crashes, ANRs, screens that never appear, a
+fixture far short of 200k files, or a size with no video fail the job; slow
+screens and freezes are reported without failing it.
+
 Open the PR's **Checks** or **Agent UI screenshots** in Actions and download
 `agent-ui-evidence` for that exact update. Verify the revision, target, and
 layouts in `provenance.json`. Open the PNGs, compare with the baseline from
