@@ -2002,32 +2002,29 @@ class RecoveryActivity : Activity() {
 
     private fun home() {
         val hero = card()
-        try {
-            val fs = StatFs(storageRoot().absolutePath)
-            val total = fs.totalBytes
-            val free = fs.availableBytes
-            val used = (total - free).coerceAtLeast(0L)
-            val fraction = if (total > 0L) (used.toDouble() / total).coerceIn(0.0, 1.0) else 0.0
-            val meterColor = if (fraction >= 0.90) UiKit.DANGER else UiKit.ACCENT
+        val space = storageSpace()?.let { (free, total) ->
             val usage = UiKit.horizontal(this).apply { gravity = Gravity.CENTER_VERTICAL }
             val main = UiKit.vertical(this)
             main.addView(UiKit.label(this, "Internal storage", 12f, UiKit.MUTED))
-            main.addView(UiKit.label(this, "${bytes(free)} free", 22f, UiKit.INK, bold = true))
+            val freeLabel = UiKit.label(this, "", 22f, UiKit.INK, bold = true)
+            main.addView(freeLabel)
             usage.addView(main, LinearLayout.LayoutParams(0, -2, 1f))
             val totals = UiKit.vertical(this).apply { gravity = Gravity.END }
-            totals.addView(UiKit.label(this, "${(fraction * 100).toInt()}% used", 14f, meterColor, bold = true))
-            totals.addView(UiKit.label(this, "${bytes(used)} / ${bytes(total)}", 11.5f, UiKit.MUTED))
+            val percentLabel = UiKit.label(this, "", 14f, UiKit.ACCENT, bold = true)
+            totals.addView(percentLabel)
+            val usedLabel = UiKit.label(this, "", 11.5f, UiKit.MUTED)
+            totals.addView(usedLabel)
             usage.addView(totals)
             hero.addView(usage)
             val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
                 max = 1000
-                progress = (fraction * 1000).toInt()
-                progressTintList = ColorStateList.valueOf(meterColor)
                 progressBackgroundTintList = ColorStateList.valueOf(UiKit.LINE)
                 contentDescription = "Internal storage usage"
             }
             hero.addView(bar, LinearLayout.LayoutParams(-1, dp(5)).apply { topMargin = dp(5) })
-        } catch (_: Exception) {
+            HomeSpace(freeLabel, percentLabel, usedLabel, bar).also { bindHomeSpace(it, free, total) }
+        }
+        if (space == null) {
             hero.addView(UiKit.label(this, "Internal storage", 12f, UiKit.MUTED))
             hero.addView(UiKit.label(this, "Storage totals unavailable", 14f, UiKit.MUTED))
         }
@@ -2132,7 +2129,7 @@ class RecoveryActivity : Activity() {
         val rescan = UiKit.button(this, RESCAN_LABEL, primary = false) { scan() }
         rescanRow.addView(rescan, LinearLayout.LayoutParams(-2, dp(UiKit.CONTROL)))
         rightCol.addView(rescanRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
-        val live = HomeLive(wide, automaticIndexPaused, folderDesc, foldersCard, foundLabel, rescan, largestValue, searchValue)
+        val live = HomeLive(wide, automaticIndexPaused, space, folderDesc, foldersCard, foundLabel, rescan, largestValue, searchValue)
         syncHome(live)
         homeLive = live
     }
@@ -2141,6 +2138,7 @@ class RecoveryActivity : Activity() {
     private class HomeLive(
         val wide: Boolean,
         val indexPaused: Boolean,
+        val space: HomeSpace?,
         val folderDescription: TextView?,
         val foldersCard: LinearLayout,
         val foundLabel: TextView,
@@ -2152,6 +2150,34 @@ class RecoveryActivity : Activity() {
         var placeholder: View? = null
         /** 0: folder rows, 1: "Calculating folder sizes…", 2: "No folders found yet." */
         var placeholderKind = -1
+    }
+
+    /** The free-space headline, its percent, the used / total line and the meter. */
+    private class HomeSpace(val free: TextView, val percent: TextView, val usedTotal: TextView, val bar: ProgressBar)
+
+    /** Free and total bytes of shared storage, or null when Android won't say. */
+    private fun storageSpace(): Pair<Long, Long>? = try {
+        val fs = StatFs(storageRoot().absolutePath)
+        fs.availableBytes to fs.totalBytes
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun bindHomeSpace(views: HomeSpace, free: Long, total: Long) {
+        val used = (total - free).coerceAtLeast(0L)
+        val fraction = if (total > 0L) (used.toDouble() / total).coerceIn(0.0, 1.0) else 0.0
+        val meterColor = if (fraction >= 0.90) UiKit.DANGER else UiKit.ACCENT
+        setTextIfChanged(views.free, "${bytes(free)} free")
+        setTextIfChanged(views.percent, "${(fraction * 100).toInt()}% used")
+        views.percent.setTextColor(meterColor)
+        setTextIfChanged(views.usedTotal, "${bytes(used)} / ${bytes(total)}")
+        views.bar.progress = (fraction * 1000).toInt()
+        if (views.bar.progressTintList?.defaultColor != meterColor) views.bar.progressTintList = ColorStateList.valueOf(meterColor)
+    }
+
+    /** Scan updates arrive every second or two; unchanged text shouldn't ask for a new layout each time. */
+    private fun setTextIfChanged(label: TextView, text: String) {
+        if (label.text.toString() != text) label.text = text
     }
 
     private fun homeLargestValue(): String =
@@ -2192,7 +2218,9 @@ class RecoveryActivity : Activity() {
 
     /** Brings Storage's scan- and search-driven parts up to date, adding or removing only folder rows. */
     private fun syncHome(live: HomeLive) {
-        live.folderDescription?.text = homeFolderDescription()
+        // Copies from a computer or deletes change free space too; Rescan and file actions land here.
+        live.space?.let { views -> storageSpace()?.let { (free, total) -> bindHomeSpace(views, free, total) } }
+        live.folderDescription?.let { setTextIfChanged(it, homeFolderDescription()) }
         val kind = when {
             homeFolders.isNotEmpty() -> 0
             analyzing -> 1
@@ -2219,7 +2247,7 @@ class RecoveryActivity : Activity() {
         bindHomeFolderRows(live.folderRows)
         val s = catalogSummary
         showValue(live.foundLabel, if (s != null && !analyzing) "${UiKit.plural(s.count, "file")} found" else "")
-        live.rescan.text = if (analyzing) "${WorkStatus.FINDING}…" else RESCAN_LABEL
+        setTextIfChanged(live.rescan, if (analyzing) "${WorkStatus.FINDING}…" else RESCAN_LABEL)
         UiKit.applyEnabledState(live.rescan, !analyzing)
         live.largestValue?.let { showValue(it, homeLargestValue()) }
         live.searchValue?.let { showValue(it, searchToolValue()) }
@@ -2227,7 +2255,7 @@ class RecoveryActivity : Activity() {
 
     /** A value that hides when empty instead of leaving a gap or stale text. */
     private fun showValue(label: TextView, value: String) {
-        label.text = value
+        setTextIfChanged(label, value)
         label.visibility = if (value.isBlank()) View.GONE else View.VISIBLE
     }
 

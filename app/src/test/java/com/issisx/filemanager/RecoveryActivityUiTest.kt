@@ -2540,6 +2540,8 @@ class RecoveryActivityUiTest {
     @Test
     fun storageFillsInDuringTheScanWithoutRebuildingThePage() {
         val gate = java.util.concurrent.CountDownLatch(1)
+        val block = org.robolectric.shadows.ShadowStatFs.BLOCK_SIZE.toLong()
+        org.robolectric.shadows.ShadowStatFs.registerStats(tempStorageRoot.absolutePath, 1000, 600, 600)
         val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also {
             it.get().automaticIndexDownloadModelForTest = false
             it.get().beforeCensusWorkForTest = { gate.await(8, TimeUnit.SECONDS) }
@@ -2556,7 +2558,11 @@ class RecoveryActivityUiTest {
             val rescan = collectViews(decor).filterIsInstance<Button>().first { it.text.startsWith("Finding your files") }
             assertFalse("Rescan waits for the running scan", rescan.isEnabled)
             val heading = collectViews(decor).filterIsInstance<TextView>().first { it.text == "Largest folders" }
+            val freeBefore = "${UiKit.formatBytes(activity, 600 * block)} free"
+            assertTrue("Free space shown at launch: $waiting", waiting.contains(freeBefore))
 
+            // A big copy from a computer while Storage is open: the scan's end must show the new free space.
+            org.robolectric.shadows.ShadowStatFs.registerStats(tempStorageRoot.absolutePath, 1000, 300, 300)
             activity.beforeCensusWorkForTest = null
             gate.countDown()
             val deadline = System.currentTimeMillis() + 8_000L
@@ -2576,10 +2582,14 @@ class RecoveryActivityUiTest {
             assertTrue("Same Rescan button", collectViews(decor).any { it === rescan })
             assertTrue("Rescan usable again", rescan.isEnabled)
             assertEquals("Rescan storage", rescan.text.toString())
+            val freeAfter = "${UiKit.formatBytes(activity, 300 * block)} free"
+            assertTrue("Free space follows the scan: $done", done.contains(freeAfter) && !done.contains(freeBefore))
+            assertTrue("Percent used follows too: $done", done.contains("70% used"))
         } finally {
             gate.countDown()
             controller.get().beforeCensusWorkForTest = null
             controller.pause().stop().destroy()
+            org.robolectric.shadows.ShadowStatFs.reset()
         }
     }
 
