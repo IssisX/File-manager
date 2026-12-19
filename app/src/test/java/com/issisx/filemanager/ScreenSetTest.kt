@@ -232,6 +232,122 @@ class ScreenSetTest {
     }
 
     @Test
+    fun aTickFromTheSingleScreenVersionDoesNotAllowEveryScreen() {
+        // 0.2.44 saved its tick as "enabled", given for the screen in use only.
+        val prefs = context.getSharedPreferences("screen_pictures", Context.MODE_PRIVATE)
+        prefs.edit().putBoolean("enabled", true).commit()
+        assertFalse("Old tick is not consent to every screen", ScreenPictures.enabled(context))
+        assertFalse(ScreenSet.due(context, 100045, 1_000_000L, force = true))
+        assertEquals("off", ScreenSet.statusWords(context))
+
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create()
+            .also { it.get().automaticIndexDownloadModelForTest = false }.start().resume().visible()
+        val sets = CopyOnWriteArrayList<List<Pair<String, ByteArray>>>()
+        val singles = CopyOnWriteArrayList<String>()
+        try {
+            val activity = controller.get()
+            activity.screenSetSinkForTest = { sets += it }
+            activity.screenPictureSinkForTest = { _, name, _ -> singles += name }
+            activity.screenSetIdleForTest = true
+            val looper = shadowOf(Looper.getMainLooper())
+            looper.idleFor(Duration.ofSeconds(8))
+            activity.startScreenSetForTest()
+            looper.idleFor(Duration.ofSeconds(40))
+            activity.submitPhoneStatusBarrierForTest {}.get()
+            assertEquals("After the update, nothing is drawn until ticked again", 0, sets.size)
+            assertEquals(0, activity.screenSetStepsDoneForTest())
+            assertEquals("Nor the screen in use", 0, singles.size)
+        } finally {
+            controller.pause().stop().destroy()
+        }
+        ScreenPictures.setEnabled(context, true)
+        assertTrue(ScreenPictures.enabled(context))
+        assertFalse("The old tick is cleared once a new one is given", prefs.contains("enabled"))
+    }
+
+    @Test
+    fun aPartialSetOnlyTidiesTheScreensItDrew() {
+        val drive = PhoneStatusTest.StatusDriveTransport()
+        fun client() = DriveOffload("token", journal, transport = drive, sleepMillis = {})
+        client().writeScreenSet(listOf(
+            "Every screen cover 01 Storage 1 of 2.jpg" to "a1".toByteArray(),
+            "Every screen cover 01 Storage 2 of 2.jpg" to "a2".toByteArray(),
+            "Every screen cover 02 Files.jpg" to "f1".toByteArray()
+        ), setOf("cover"), complete = true)
+
+        // Files failed to draw this time; Storage got shorter.
+        val r = client().writeScreenSet(listOf("Every screen cover 01 Storage.jpg" to "a3".toByteArray()), setOf("cover"))
+        assertEquals("Storage's old parts go", 2, r.trashed)
+        assertEquals("Files keeps its last picture", setOf("Every screen cover 01 Storage.jpg", "Every screen cover 02 Files.jpg"), live(drive))
+        assertEquals(setOf("Every screen cover 01 Storage.jpg"), r.savedNames)
+
+        // A full set tidies whatever it no longer has.
+        val r2 = client().writeScreenSet(listOf("Every screen cover 01 Storage.jpg" to "a4".toByteArray()), setOf("cover"), complete = true)
+        assertEquals(1, r2.trashed)
+        assertEquals(setOf("Every screen cover 01 Storage.jpg"), live(drive))
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w310dp-h683dp-xhdpi")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun aScreenThatFailsToDrawKeepsItsLastPicturesAndIsReported() {
+        val drive = PhoneStatusTest.StatusDriveTransport()
+        // The last good set: inner Files in two parts, and a cover Files picture someone shared.
+        DriveOffload("token", journal, transport = drive, sleepMillis = {}).writeScreenSet(listOf(
+            "Every screen inner 02 Files 1 of 2.jpg" to "old1".toByteArray(),
+            "Every screen inner 02 Files 2 of 2.jpg" to "old2".toByteArray(),
+            "Every screen cover 02 Files.jpg" to "old3".toByteArray()
+        ), setOf("cover", "inner"), complete = true)
+        drive.files.values.first { it.name == "Every screen cover 02 Files.jpg" }.shared = true
+
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create()
+            .also { it.get().automaticIndexDownloadModelForTest = false }.start().resume().visible()
+        try {
+            val activity = controller.get()
+            val looper = shadowOf(Looper.getMainLooper())
+            activity.phoneStatusTokenForTest = { "token" }
+            activity.phoneStatusClientForTest = { DriveOffload(it, journal, transport = drive, sleepMillis = {}) }
+            activity.screenPictureSinkForTest = { _, _, _ -> }
+            activity.screenSetIdleForTest = true
+            activity.screenSetFailForTest = { size, word -> size == "inner" && word == "Files" }
+            looper.idleFor(Duration.ofSeconds(8))
+            ScreenPictures.setEnabled(context, true)
+            activity.startScreenSetForTest()
+            val result = context.getSharedPreferences("screen_set", Context.MODE_PRIVATE)
+            val deadline = System.currentTimeMillis() + 90_000L
+            while (result.getLong("lastResultAt", 0L) == 0L && System.currentTimeMillis() < deadline) {
+                looper.idleFor(Duration.ofMillis(500))
+                Thread.sleep(5)
+            }
+            activity.submitPhoneStatusBarrierForTest {}.get()
+
+            val files = drive.files.values.filter { !it.trashed }
+            listOf("Every screen inner 02 Files 1 of 2.jpg" to "old1", "Every screen inner 02 Files 2 of 2.jpg" to "old2").forEach { (name, old) ->
+                assertTrue("$name kept as it was", files.single { it.name == name }.content.contains(old))
+            }
+            assertTrue("Shared picture untouched", files.single { it.name == "Every screen cover 02 Files.jpg" }.content.contains("old3"))
+            val saved = live(drive)
+            assertTrue("The rest of the set was saved: $saved", saved.any { it.startsWith("Every screen inner 01 Storage") })
+            assertTrue("Settings drawn at both sizes: $saved", saved.count { it.contains(" 12 Settings") } >= 2)
+
+            val hashes = ScreenSet.savedHashes(context)
+            assertFalse("A skipped picture is not remembered as saved", hashes.containsKey("Every screen cover 02 Files.jpg"))
+            assertFalse(hashes.keys.any { it.startsWith("Every screen inner 02 ") })
+            val line = ScreenSet.settingsLine(context)
+            assertTrue(line, line.startsWith("Every screen saved"))
+            assertTrue(line, line.contains("1 of 24 screens could not be drawn"))
+            assertTrue(line, line.contains("1 picture not sent: shared in Drive"))
+            val words = ScreenSet.statusWords(context, TimeZone.getTimeZone("UTC"))
+            assertTrue(words, words.contains("latest try only partly saved"))
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    private fun live(drive: PhoneStatusTest.StatusDriveTransport): Set<String> =
+        drive.files.values.filter { !it.trashed && it.name.startsWith("Every screen ") }.map { it.name }.toSet()
+
+    @Test
     fun driveSetNeverGoesIntoASharedFolderOrSharedFile() {
         val drive = PhoneStatusTest.StatusDriveTransport()
         fun client() = DriveOffload("token", journal, transport = drive, sleepMillis = {})

@@ -269,13 +269,16 @@ class RecoveryActivity : Activity() {
     internal var screenSetSinkForTest: ((List<Pair<String, ByteArray>>) -> Unit)? = null
     /** Tests: whether the phone counts as idle (a Robolectric window has no focus or touch history). */
     internal var screenSetIdleForTest: Boolean? = null
+    /** Makes the screen with these words (size, screen) fail to draw, as a real drawing error would. */
+    internal var screenSetFailForTest: ((String, String) -> Boolean)? = null
     internal fun startScreenSetForTest() = startScreenSet(force = true)
     internal fun screenSetStepsDoneForTest(): Int = screenSetRun?.next ?: 0
 
     private class ScreenSetRun(val build: Long, val sizes: List<ScreenSet.Size>, val startedAt: Long) {
         var next = 0
         var longestMs = 0L
-        var failedSteps = 0
+        /** Screens that could not be drawn or encoded; their old pictures in Drive are kept. */
+        val failedSteps = java.util.concurrent.atomic.AtomicInteger()
         /** Stopped before every screen was drawn (app left, switched off): nothing of it is sent. */
         @Volatile var cancelled = false
         /** Every screen drawn; saving to Drive is under way and finishes even if the app is left. */
@@ -1328,13 +1331,14 @@ class RecoveryActivity : Activity() {
         val size = run.sizes[run.next / ScreenSet.STEPS.size]
         val started = android.os.SystemClock.uptimeMillis()
         val parts = try {
+            check(screenSetFailForTest?.invoke(size.word, step.word) != true) { "Drawing failed (test)" }
             captureSetStep(step, size)
         } catch (_: Throwable) {
             null
         }
         run.longestMs = maxOf(run.longestMs, android.os.SystemClock.uptimeMillis() - started)
         run.next++
-        if (parts.isNullOrEmpty()) run.failedSteps++ else encodeSetParts(run, size, step, parts)
+        if (parts.isNullOrEmpty()) run.failedSteps.incrementAndGet() else encodeSetParts(run, size, step, parts)
         if (run.next < run.total) phoneStatusHandler.postDelayed(screenSetStep, ScreenSet.STEP_GAP_MS)
         else finishScreenSet(run)
     }
@@ -1447,13 +1451,18 @@ class RecoveryActivity : Activity() {
             phoneStatusExecutor.execute {
                 try {
                     if (run.cancelled || !ScreenPictures.enabled(applicationContext)) return@execute
-                    parts.forEachIndexed { i, bmp ->
+                    // All parts of a screen or none: a half-encoded screen counts as not drawn.
+                    val encoded = parts.mapIndexed { i, bmp ->
                         val jpeg = java.io.ByteArrayOutputStream().use { out ->
                             bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, ScreenPictures.JPEG_QUALITY, out)
                             out.toByteArray()
                         }
-                        run.pictures += ScreenSet.fileName(size.word, step, i + 1, parts.size) to jpeg
+                        check(jpeg.isNotEmpty()) { "JPEG encode failed" }
+                        ScreenSet.fileName(size.word, step, i + 1, parts.size) to jpeg
                     }
+                    run.pictures.addAll(encoded)
+                } catch (_: Throwable) {
+                    run.failedSteps.incrementAndGet()
                 } finally {
                     parts.forEach { it.recycle() }
                 }
@@ -1483,8 +1492,11 @@ class RecoveryActivity : Activity() {
                         return@execute
                     }
                     val hashes = pictures.associate { (name, bytes) -> name to ScreenSet.hash(bytes) }
-                    if (sink != null) {
+                    val failed = run.failedSteps.get()
+                    val before = ScreenSet.savedHashes(ctx)
+                    val result = if (sink != null) {
                         sink(pictures)
+                        DriveOffload.ScreenSetResult(pictures.size, 0, 0, 0, hashes.keys)
                     } else {
                         val token = if (tokenSource != null) tokenSource() else refreshDriveTokenSync()
                         if (token.isNullOrBlank()) {
@@ -1493,12 +1505,18 @@ class RecoveryActivity : Activity() {
                         }
                         val client = clientFactory?.invoke(token)
                             ?: DriveOffload(token, journal, tokenRefresher = { refreshDriveTokenSync() })
-                        val before = ScreenSet.savedHashes(ctx)
                         val unchanged = hashes.filter { (name, h) -> before[name] == h }.keys
-                        client.writeScreenSet(pictures, sizes.toSet(), unchanged) { ScreenPictures.enabled(ctx) }
+                        // Only a full set may tidy away screens it has no picture of; a partial one keeps them.
+                        client.writeScreenSet(pictures, sizes.toSet(), unchanged, complete = failed == 0) { ScreenPictures.enabled(ctx) }
                     }
-                    ScreenSet.saveHashes(ctx, hashes)
-                    ScreenSet.recordResult(ctx, at, pictures.size, sizes, null, run.longestMs)
+                    // Remember only what Drive really holds now: a skipped (shared) picture is not "unchanged" next time.
+                    val notSaved = hashes.keys - result.savedNames
+                    ScreenSet.saveHashes(ctx, before - notSaved + hashes.filterKeys { it in result.savedNames })
+                    val problems = listOfNotNull(
+                        if (failed > 0) "$failed of ${run.total} screens could not be drawn" else null,
+                        if (result.skippedShared > 0) "${result.skippedShared} picture${if (result.skippedShared == 1) "" else "s"} not sent: shared in Drive" else null
+                    )
+                    ScreenSet.recordResult(ctx, at, result.savedNames.size, sizes, problems.joinToString("; ").ifEmpty { null }, run.longestMs)
                 } catch (_: DriveOffload.ScreenPicturesOffException) {
                     // Switched off mid-save: nothing more was sent.
                 } catch (_: DriveOffload.SharedDestinationException) {

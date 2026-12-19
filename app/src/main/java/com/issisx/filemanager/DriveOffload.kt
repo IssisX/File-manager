@@ -914,19 +914,23 @@ class DriveOffload(
         return if (r.code == 409) fileId else id(ok(r).getString("id")).also { require(it == fileId) { "Unexpected Drive file ID" } }
     }
 
-    data class ScreenSetResult(val sent: Int, val unchanged: Int, val skippedShared: Int, val trashed: Int)
+    /** [savedNames]: pictures Drive now holds with these bytes (sent or unchanged); skipped ones are not in it. */
+    data class ScreenSetResult(val sent: Int, val unchanged: Int, val skippedShared: Int, val trashed: Int, val savedNames: Set<String>)
 
     /**
      * Saves an "every screen" set ([ScreenSet]) into the phone status folder: each picture replaces the
      * app-made file of the same name in place, a picture whose bytes match [unchangedNames] and already
-     * exists is not sent again, and set files of the same [sizes] that this set no longer has (a screen
-     * got shorter) are moved to the trash. Never sends into a shared folder; a shared file is left alone.
+     * exists is not sent again, and set files this set replaces but no longer has (a screen got shorter)
+     * are moved to the trash. Only a [complete] set (every screen drawn) also trashes pictures of screens
+     * it has none of; a partial set keeps those, so a screen that failed to draw keeps its last pictures.
+     * Never sends into a shared folder; a shared file is left alone.
      * [allowed] is checked right before every request that carries a picture, retries included.
      */
     fun writeScreenSet(
         pictures: List<Pair<String, ByteArray>>,
         sizes: Set<String>,
         unchangedNames: Set<String> = emptySet(),
+        complete: Boolean = false,
         allowed: () -> Boolean = { true }
     ): ScreenSetResult {
         pictures.forEach { (name, bytes) ->
@@ -963,6 +967,7 @@ class DriveOffload(
         var sent = 0
         var unchanged = 0
         var skippedShared = 0
+        val savedNames = LinkedHashSet<String>()
         for ((name, bytes) in pictures) {
             val same = byName[name].orEmpty()
             if (same.any { it.shared }) {
@@ -972,6 +977,7 @@ class DriveOffload(
             val target = same.firstOrNull()
             if (target != null && name in unchangedNames) {
                 unchanged++
+                savedNames += name
                 continue
             }
             if (target != null) {
@@ -987,6 +993,7 @@ class DriveOffload(
                 if (r.code != 404) {
                     require(id(ok(r).getString("id")) == target.id) { "Unexpected Drive file ID" }
                     sent++
+                    savedNames += name
                     continue
                 }
             }
@@ -1008,13 +1015,17 @@ class DriveOffload(
             )
             if (r.code != 409) require(id(ok(r).getString("id")) == fileId) { "Unexpected Drive file ID" }
             sent++
+            savedNames += name
         }
 
         // Pictures of these sizes the new set no longer has: to the trash (restorable), never a shared one.
+        // A partial set only tidies screens it drew (e.g. "3 of 3" when the screen now has 2 parts).
         val keep = pictures.mapTo(HashSet()) { it.first }
+        val drawn = pictures.mapNotNullTo(HashSet()) { ScreenSet.screenKey(it.first) }
         var trashed = 0
         for (old in existing) {
             if (old.name in keep || old.shared || ScreenSet.sizeOf(old.name) !in sizes) continue
+            if (!complete && ScreenSet.screenKey(old.name) !in drawn) continue
             val r = requestWithRetry(
                 url = "$API/files/${old.id}?fields=id",
                 method = "POST",
@@ -1027,7 +1038,7 @@ class DriveOffload(
                 trashed++
             }
         }
-        return ScreenSetResult(sent, unchanged, skippedShared, trashed)
+        return ScreenSetResult(sent, unchanged, skippedShared, trashed, savedNames)
     }
 
     /** The status folder or a picture slot is shared with someone; screen pictures are not sent there. */

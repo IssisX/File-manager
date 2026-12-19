@@ -83,6 +83,9 @@ object ScreenSet {
     /** The size word a set file name belongs to, or null. */
     fun sizeOf(name: String): String? = NAME.find(name)?.groupValues?.get(1)
 
+    /** One screen at one size, e.g. "cover 02" for "Every screen cover 02 Files 2 of 3.jpg", or null. */
+    fun screenKey(name: String): String? = if (NAME.matches(name)) name.removePrefix("Every screen ").take(8) else null
+
     /**
      * Cuts a screen [total] pixels tall into pictures one screen ([partHeight]) tall, top to bottom.
      * A last sliver shorter than a sixth of a screen joins the picture before it. At most [MAX_PARTS].
@@ -220,12 +223,13 @@ object ScreenSet {
         prefs(context).edit().putLong("lastRunAt", atMillis).putLong("lastBuild", build).apply()
     }
 
+    /** [saved] > 0 with a [problem] is a partly saved set: it counts as saved and the problem is shown too. */
     fun recordResult(context: Context, atMillis: Long, saved: Int, sizes: List<String>, problem: String?, longestStepMs: Long) {
         val edit = prefs(context).edit()
             .putString("lastProblem", problem)
             .putLong("lastResultAt", atMillis)
             .putLong("longestStepMs", longestStepMs)
-        if (problem == null) {
+        if (saved > 0) {
             edit.putLong("lastSavedAt", atMillis).putInt("lastCount", saved).putString("lastSizes", sizes.joinToString(" and "))
         }
         edit.apply()
@@ -278,7 +282,7 @@ object ScreenSet {
         val longest = p.getLong("longestStepMs", 0L)
         if (longest > 0) parts += "longest drawing step $longest ms"
         val problem = p.getString("lastProblem", null)
-        if (problem != null) parts += "latest try failed"
+        if (problem != null) parts += if (saved > 0 && saved == p.getLong("lastResultAt", 0L)) "latest try only partly saved" else "latest try failed"
         return parts.joinToString(", ")
     }
 
