@@ -239,7 +239,7 @@ class FileCatalog(context:Context,private val databaseName:String="file_catalog.
     /** What the last walk and check cost, for timing lines and the phone status file. */
     data class WalkStats(val folders:Long,val ms:Long,val readMs:Long,val saveMs:Long)
     /** [relisted]: folders listed again only because their turn came (see [checkForChanges]). */
-    data class CheckStats(val folders:Int,val changedFolders:Int,val editedFiles:Int,val ms:Long,val relisted:Int=0)
+    data class CheckStats(val folders:Int,val changedFolders:Int,val editedFiles:Int,val ms:Long,val relisted:Int=0,val mediaReported:Int=-1)
     @Volatile var lastWalk:WalkStats?=null; private set
     @Volatile var lastCheck:CheckStats?=null; private set
     // Only one census at a time. This must be a private lock, not @Synchronized: SQLiteOpenHelper's
@@ -366,7 +366,7 @@ class FileCatalog(context:Context,private val databaseName:String="file_catalog.
             if(media!=null){flag(db,"media_version",media.version);flag(db,"media_generation",media.generation)}
             if(edited>0)bumpRevision(db)
         }
-        CheckStats(known.size,moved.size+gone.size,edited,(System.nanoTime()-started)/1_000_000,due.size).also{lastCheck=it}
+        CheckStats(known.size,moved.size+gone.size,edited,(System.nanoTime()-started)/1_000_000,due.size,media?.files?.size ?: -1).also{lastCheck=it}
     }
     private class MediaFile(val path:String,val bytes:Long,val seconds:Long)
     private class MediaChanges(val version:Long,val generation:Long,val files:List<MediaFile>)

@@ -430,6 +430,15 @@ def scan_rate(device, out):
         }
         result["checks"] = checks
         print("SCAN_RATE_CHECKS", json.dumps(checks), flush=True)
+        # A file edited in place that Android's media index didn't report is caught when its folder's turn
+        # comes (each open lists the folders listed longest ago). Count the opens that takes.
+        edited = f"{r}/top_11/mid_12/leaf_13/f_05.dat"
+        opens = 0
+        while catalog_rows("path=? AND bytes=16", (edited,)) == [] and opens < 30:
+            opens += 1
+            timed(f"reopen {opens + 1} after changes", 3 * 60)
+        report["edited_file_caught_after_opens"] = opens + 1 if catalog_rows("path=? AND bytes=16", (edited,)) else None
+        print("SCAN_RATE_EDIT_CAUGHT", report["edited_file_caught_after_opens"], flush=True)
     finally:
         log = device.adb("logcat", "-d", timeout=180).decode(errors="replace")
         (out / "logcat.txt").write_text(log[-2_000_000:])

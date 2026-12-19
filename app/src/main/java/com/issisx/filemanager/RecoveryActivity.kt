@@ -4284,7 +4284,7 @@ class RecoveryActivity : Activity() {
                     ScanMode.CHECK -> {
                         val check = files.checkForChanges()
                         byTurn = check.relisted.toLong()
-                        android.util.Log.i("FmScan", "check ms=${check.ms} folders=${check.folders} changed=${check.changedFolders} edited=${check.editedFiles} relisted=${check.relisted}")
+                        android.util.Log.i("FmScan", "check ms=${check.ms} folders=${check.folders} changed=${check.changedFolders} edited=${check.editedFiles} relisted=${check.relisted} media=${check.mediaReported}")
                     }
                     ScanMode.CONTINUE -> {}
                 }
