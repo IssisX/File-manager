@@ -5,7 +5,7 @@ Resume using [the move map and instructions](PLAN.md). Read open PRs and fetch r
 every step. Skip their active edits with `--hold`, then revisit the deferred names before the final step.
 
 - [x] 1. Copies screen and scan. Run the screen robot.
-- [ ] 2. Files, row holders, sorting, Largest, search, selection and file details.
+- [x] 2. Files, row holders, sorting, Largest, search, selection and file details.
 - [ ] 3. Storage, groups, goals, cleanup, settings and Claude.
 - [ ] 4. Drive, local file operations, review and sharing.
 - [ ] 5. Catalog, indexing, status reporting and screen capture.
@@ -13,10 +13,9 @@ every step. Skip their active edits with `--hold`, then revisit the deferred nam
 
 ## Active overlap
 
-At step 1 the scan PR (#47) still owns scan, home, mutate, mutateSelection, removeVerifiedReceipts,
-activityJobs, refreshWork, resumeFinding, scheduleAutomaticIndex, startCatalogSearch, phoneStatusText,
-onResume and onDestroy. Recheck before moving any of these. Lifecycle overrides stay in the class.
+The scan PR (#47) merged before step 2. Its new catalogComplete helper joins CatalogWork in step 5.
+No deferred moves.
 
 ## Noticed
 
-No unrelated defects recorded.
+On unchanged main (37badb6), stoppedFolderDeletionPreservesAccumulatedChangesAndScans failed locally at GoalDrivenManagementTest.kt line 1494. It assumes a particular first child from listFiles(). The Android APK check passed. Left both the operation and test alone.
