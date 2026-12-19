@@ -114,8 +114,11 @@ class RecoveryActivity : Activity() {
     private var searching = false
     @Volatile private var analyzing = false
     @Volatile private var findingPaused = false
-    /** True until the paused scan has actually queued a catalog refresh. */
-    @Volatile private var findingRefreshPending = false
+    /** The scan to run when a paused one resumes: a check or full rescan until it has queued its folders. */
+    @Volatile private var findingModePending = ScanMode.CONTINUE
+    /** True while launch looks for changed folders, before any are listed. */
+    @Volatile private var checkingChanges = false
+    private val scanPublishWorker = Executors.newSingleThreadExecutor()
     internal var beforeCensusWorkForTest: (() -> Unit)? = null
     internal var beforeFolderTotalsForTest: (() -> Unit)? = null
     internal fun isFindingPausedForTest(): Boolean = findingPaused
@@ -1037,6 +1040,13 @@ class RecoveryActivity : Activity() {
                 scanFinishedAtMillis = summary?.completedAt,
                 scanRunning = analyzing,
                 scanPaused = findingPaused,
+                scanChecking = checkingChanges,
+                checkMs = files.lastCheck?.ms,
+                checkFolders = files.lastCheck?.folders,
+                checkChanged = files.lastCheck?.changedFolders,
+                checkEdited = files.lastCheck?.editedFiles,
+                listedFolders = files.lastWalk?.folders,
+                listedMs = files.lastWalk?.ms,
                 searchableFiles = searchable,
                 indexEntries = ov?.totalEntries,
                 textParts = ov?.chunks,
@@ -1628,11 +1638,11 @@ class RecoveryActivity : Activity() {
             if (!initializedCatalog) {
                 initializedCatalog = true
                 resumeScan = false
-                // Refresh persisted directory metadata too; a completed catalog is not a current one.
-                scan(true)
+                // A completed catalog is not a current one: look for what changed since it was saved.
+                scan(ScanMode.CHECK)
             } else if (resumeScan) {
                 resumeScan = false
-                scan(false)
+                scan(ScanMode.CHECK)
             }
             pendingDriveStart?.let { deferred ->
                 pendingDriveStart = null
@@ -1820,6 +1830,7 @@ class RecoveryActivity : Activity() {
             else -> "Pause"
         }
         val headline = when {
+            discovering && checkingChanges -> WorkStatus.CHECKING
             discovering -> catalogSummary?.let { "${WorkStatus.FINDING} · ${WorkStatus.count(it.count)}" } ?: WorkStatus.FINDING + "…"
             else -> work.headline.substringBefore('\n')
         }
@@ -1864,9 +1875,9 @@ class RecoveryActivity : Activity() {
     private fun resumeFinding() {
         if (!findingPaused || analyzing) return
         if (statusMessage.startsWith("Paused finding")) setStatus("")
-        val refresh = findingRefreshPending
+        val mode = findingModePending
         findingPaused = false
-        scan(refresh = refresh)
+        scan(mode)
     }
 
     private data class ActivityJob(
@@ -1878,6 +1889,8 @@ class RecoveryActivity : Activity() {
 
     private fun activityJobs(): List<ActivityJob> {
         val findingDetail = when {
+            analyzing && checkingChanges -> "Checking for changes" +
+                (catalogSummary?.let { " · " + WorkStatus.count(it.count) + " files saved" } ?: "")
             analyzing -> catalogSummary?.let { summary ->
                 WorkStatus.count(summary.count) + " files listed · " + WorkStatus.count(summary.pending) + " folders pending"
             } ?: "Checking names, sizes and dates"
@@ -1906,8 +1919,8 @@ class RecoveryActivity : Activity() {
                 WorkStatus.activityDetail(raw)
             }
             indexPaused -> "Paused" + (indexPauseReason?.let { " · $it" } ?: "")
-            findingPaused -> "Waiting for file discovery to resume"
-            analyzing -> "Starts automatically after the file scan"
+            findingPaused && !catalogComplete() -> "Waiting for file discovery to resume"
+            analyzing && !catalogComplete() -> "Starts automatically after the file scan"
             automaticIndexNeeded -> "Queued · starts when the app is free"
             indexOverviewError != null -> "Search details unavailable"
             searchable != null -> "${WorkStatus.count(searchable.toLong())} files with searchable text"
@@ -2462,7 +2475,7 @@ class RecoveryActivity : Activity() {
                 if (analyzing) "${WorkStatus.FINDING}…" else RESCAN_LABEL,
                 primary = false,
                 enabled = !analyzing
-            ) { scan() },
+            ) { scan(ScanMode.FULL) },
             LinearLayout.LayoutParams(-2, dp(UiKit.CONTROL))
         )
         rightCol.addView(rescanRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
@@ -4024,12 +4037,31 @@ class RecoveryActivity : Activity() {
         }
     }
 
-    private fun scan(refresh: Boolean = true) {
+    /**
+     * How a file scan starts. Launch only checks for changes: listing all ~18k folders of a big phone again
+     * on every open took many minutes, started over each time the app was reopened, and held text search
+     * back the whole time.
+     */
+    internal enum class ScanMode {
+        /** List only folders already queued: an interrupted scan, or folders the app itself changed. */
+        CONTINUE,
+        /** Queue only folders that changed since the saved list was made, then list those. */
+        CHECK,
+        /** List every folder again (Rescan storage). */
+        FULL
+    }
+
+    /** A complete file list has been saved once, so text search can work from it while a scan runs. */
+    private fun catalogComplete(): Boolean = (catalogSummary?.completedAt ?: 0L) > 0L
+
+    private fun scan(mode: ScanMode) {
         if (!allowed()) return
         if (analyzing) return
-        cancelAutomaticIndex()
+        // Text search keeps going: it reads each file as it is on disk now, and a scan that adds files
+        // queues another pass when this one ends. Stopping it here restarted it from the beginning.
         findingPaused = false
-        findingRefreshPending = refresh
+        findingModePending = mode
+        checkingChanges = mode == ScanMode.CHECK
         analyzing = true
         val generation = ++censusGeneration
         if (statusMessage.startsWith("Paused finding")) statusMessage = ""
@@ -4038,7 +4070,7 @@ class RecoveryActivity : Activity() {
         censusJob = censusWorker.submit {
             var lastPublish = 0L
             val scanStarted = System.nanoTime()
-            android.util.Log.i("FmScan", "start refresh=$refresh")
+            android.util.Log.i("FmScan", "start mode=$mode")
             fun publish(force: Boolean = false): FileCatalog.Summary? {
                 val now = System.nanoTime()
                 if (!force && now - lastPublish < 1_500_000_000L) return null
@@ -4071,26 +4103,51 @@ class RecoveryActivity : Activity() {
                 }
                 return summary
             }
+            // Counts and folder sizes are read on their own thread: on the census thread these whole-catalog
+            // queries paused the scan every 1.5 s. One at a time; a refresh still running is not doubled.
+            var pendingPublish: java.util.concurrent.Future<*>? = null
+            fun publishSoon() {
+                if (pendingPublish?.isDone == false) return
+                pendingPublish = try { scanPublishWorker.submit { publish() } } catch (_: java.util.concurrent.RejectedExecutionException) { null }
+            }
             try {
                 beforeCensusWorkForTest?.invoke()
-                publish(true)
-                if (refresh) {
-                    files.requestRefresh()
-                    findingRefreshPending = false
+                val first = publish(true)
+                when (mode) {
+                    ScanMode.FULL -> files.requestRefresh()
+                    ScanMode.CHECK -> {
+                        val check = files.checkForChanges()
+                        android.util.Log.i("FmScan", "check ms=${check.ms} folders=${check.folders} changed=${check.changedFolders} edited=${check.editedFiles}")
+                    }
+                    ScanMode.CONTINUE -> {}
                 }
-                if (files.pending(Recovery.SearchScope()) > 0) {
-                    files.populate({}, { publish() })
+                findingModePending = ScanMode.CONTINUE
+                checkingChanges = false
+                val queued = files.pending(Recovery.SearchScope())
+                // With a saved list, text search needn't wait for a long listing (an update's one-time
+                // re-check, a full rescan). A short one ends in seconds, so it starts after that instead
+                // of making two passes.
+                if (queued >= EARLY_INDEX_FOLDERS && (first?.completedAt ?: 0L) > 0L) {
+                    ui { if (generation == censusGeneration) requestAutomaticIndex() }
                 }
+                if (queued > 0) {
+                    ui { if (generation == censusGeneration) refreshWork() }
+                    files.populate({}, { publishSoon() })
+                    files.lastWalk?.let { w ->
+                        android.util.Log.i("FmScan", "walk ms=${w.ms} folders=${w.folders} readMs=${w.readMs} saveMs=${w.saveMs}")
+                    }
+                }
+                // The last counts must land after any still on their way.
+                try { pendingPublish?.get() } catch (_: java.util.concurrent.ExecutionException) {} catch (_: java.util.concurrent.CancellationException) {}
                 val final = checkNotNull(publish(true))
                 android.util.Log.i("FmScan", "done ms=${(System.nanoTime() - scanStarted) / 1_000_000} files=${final.count} pending=${final.pending} skipped=${final.skipped}")
                 ui {
                     if (generation == censusGeneration && granted()) {
                         catalogSummary = final
                         analyzing = false
-                        findingRefreshPending = false
                         refreshWork()
                         if (page == "Largest" && limit > 160) refreshCatalogView()
-                        if (final.pending > 0) scan(false)
+                        if (final.pending > 0) scan(ScanMode.CONTINUE)
                         else {
                             requestAutomaticIndex()
                             if (page == "Home" || page == "Largest" || (page == "Index" && automaticIndexJob == null)) render(false)
@@ -4101,6 +4158,7 @@ class RecoveryActivity : Activity() {
                 ui {
                     if (generation == censusGeneration) {
                         analyzing = false
+                        checkingChanges = false
                         findingPaused = true
                         setStatus("Paused finding your files: ${e.message ?: e.javaClass.simpleName}")
                         if (page in setOf("Home", "Largest", "Index")) render(false)
@@ -4121,7 +4179,8 @@ class RecoveryActivity : Activity() {
     /** Run only while the app is usable and idle; interactive index work preempts the index worker without blocking file actions or goal planning. */
     private fun scheduleAutomaticIndex() {
         if (!automaticIndexNeeded || automaticIndexPaused || automaticIndexJob != null ||
-            analyzing || findingPaused || anyLaneBusy() || !inForeground || !granted() || isFinishing || isDestroyed) return
+            ((analyzing || findingPaused) && !catalogComplete()) ||
+            anyLaneBusy() || !inForeground || !granted() || isFinishing || isDestroyed) return
         indexPauseReason = null
         val generation = ++automaticIndexGeneration
         val requestSeqAtStart = automaticIndexRequestSeq
@@ -4480,7 +4539,7 @@ class RecoveryActivity : Activity() {
                 publish()
                 if (forceLive) files.requestRefresh(scope)
                 else if (prioritize && (files.pending(scope) > 0 || scope.folder.isNotEmpty())) files.prioritize(scope)
-                if (files.pending(scope) > 0) ui { if (generation == searchGeneration && !analyzing) scan(false) }
+                if (files.pending(scope) > 0) ui { if (generation == searchGeneration && !analyzing) scan(ScanMode.CONTINUE) }
                 var revision = files.revision()
                 while (files.pending(scope) > 0 && !Thread.currentThread().isInterrupted) {
                     Thread.sleep(1500)
@@ -6150,7 +6209,7 @@ class RecoveryActivity : Activity() {
                     receipts = saved
                     invalidateBrowse()
                     refreshCatalogView()
-                    if (removed.isNotEmpty() && !analyzing) scan(errors.isNotEmpty())
+                    if (removed.isNotEmpty() && !analyzing) scan(if (errors.isNotEmpty()) ScanMode.CHECK else ScanMode.CONTINUE)
                     val headline = "Deleted ${removed.size} local ${if (removed.size == 1) "file" else "files"} · ${bytes(freedBytes)} freed"
                     showResult(headline)
                     render(false)
@@ -6837,7 +6896,7 @@ class RecoveryActivity : Activity() {
                 }
                 render(false)
                 refreshCatalogView()
-                if ((completedFolders > 0 || allProcessedChanges.isNotEmpty()) && !analyzing) scan(catalogErrors.isNotEmpty())
+                if ((completedFolders > 0 || allProcessedChanges.isNotEmpty()) && !analyzing) scan(if (catalogErrors.isNotEmpty()) ScanMode.CHECK else ScanMode.CONTINUE)
 
                 val details = buildString {
                     if (errors.isNotEmpty()) {
@@ -6993,7 +7052,7 @@ class RecoveryActivity : Activity() {
                 if (removed.isNotEmpty() && searchTerm.isNotEmpty()) searchDetail = "Files changed · refresh search"
                 render(false)
                 refreshCatalogView()
-                if (done.isNotEmpty() && !analyzing) scan(catalogErrors.isNotEmpty())
+                if (done.isNotEmpty() && !analyzing) scan(if (catalogErrors.isNotEmpty()) ScanMode.CHECK else ScanMode.CONTINUE)
 
                 val details = buildString {
                     if (errors.isNotEmpty()) {
@@ -7246,6 +7305,7 @@ class RecoveryActivity : Activity() {
         stopAll()
         browseWorker.shutdownNow()
         censusWorker.shutdownNow()
+        scanPublishWorker.shutdownNow()
         catalogWorker.shutdownNow()
         searchWorker.shutdownNow()
         contentSearchWorker.execute { searchIndex.dispose() }
@@ -7269,6 +7329,8 @@ class RecoveryActivity : Activity() {
         /** The home tile totals this many of the biggest files, whatever the Largest page has loaded. */
         private const val LARGEST_HOME_COUNT = 160
         const val RESCAN_LABEL = "Rescan storage"
+        /** Folders left to list after the launch check above which text search starts without waiting. */
+        private const val EARLY_INDEX_FOLDERS = 200L
         const val RESULT_LINGER_MS = 6_000L
         internal fun duplicateOffloadTargets(members: List<Recovery.Item>, selectedPaths: Set<String>): List<Recovery.Item> {
             val picked = members.filter { it.path in selectedPaths }

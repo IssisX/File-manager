@@ -70,7 +70,16 @@ object PhoneStatus {
         val lastCrashBuild: Long? = null,
         val lastCrashDuring: String? = null,
         val screenPicturesOn: Boolean = false,
-        val screenPicturesWords: String? = null
+        val screenPicturesWords: String? = null,
+        val scanChecking: Boolean = false,
+        /** The launch check in this run of the app: time taken, folders looked at, changed, files edited in place. */
+        val checkMs: Long? = null,
+        val checkFolders: Int? = null,
+        val checkChanged: Int? = null,
+        val checkEdited: Int? = null,
+        /** The last folder listing in this run of the app: folders listed and time taken. */
+        val listedFolders: Long? = null,
+        val listedMs: Long? = null
     )
 
     private val SAFE_WORD = Regex("[^A-Za-z0-9 ._-]")
@@ -150,10 +159,18 @@ object PhoneStatus {
             "${count(found)} (folders left ${count(f.foldersLeft ?: 0)}, skipped ${count(f.filesSkipped ?: 0)}, not yet confirmed ${count(f.filesUnconfirmed ?: 0)})"
         } ?: "not counted yet")
         lines += "File scan: " + when {
+            f.scanRunning && f.scanChecking -> "checking for changes"
             f.scanRunning -> "running"
             f.scanPaused -> "paused"
             f.scanFinishedAtMillis != null && f.scanFinishedAtMillis > 0 -> "finished at ${clock.format(Date(f.scanFinishedAtMillis))}"
             else -> "not run yet"
+        }
+        if (f.checkMs != null) {
+            lines += String.format(Locale.US, "Last check: %.1f s, %s folders, %s changed, %s files edited", f.checkMs / 1000.0,
+                count((f.checkFolders ?: 0).toLong()), count((f.checkChanged ?: 0).toLong()), count((f.checkEdited ?: 0).toLong()))
+        }
+        if (f.listedFolders != null && f.listedMs != null) {
+            lines += String.format(Locale.US, "Last listing: %s folders in %.1f s", count(f.listedFolders), f.listedMs / 1000.0)
         }
         lines += "Text search: " + when {
             f.indexRunning -> "running"

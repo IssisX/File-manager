@@ -17,6 +17,7 @@ object WorkStatus {
     }
 
     const val FINDING = "Finding your files"
+    const val CHECKING = "Checking for changes"
     const val SEARCHABLE = "Making files searchable"
     /** Neutral: a finished pass can still leave unreadable or unsupported files without content. */
     const val FINISHED = "Search pass finished"
