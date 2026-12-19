@@ -1067,6 +1067,7 @@ class RecoveryActivity : Activity() {
                 checkFolders = files.lastCheck?.folders,
                 checkChanged = files.lastCheck?.changedFolders,
                 checkEdited = files.lastCheck?.editedFiles,
+                checkRelisted = files.lastCheck?.relisted,
                 listedFolders = files.lastWalk?.folders,
                 listedMs = files.lastWalk?.ms,
                 searchableFiles = searchable,
@@ -1946,8 +1947,9 @@ class RecoveryActivity : Activity() {
 
     private fun activityJobs(): List<ActivityJob> {
         val findingDetail = when {
-            analyzing && checkingChanges -> "Checking for changes" +
-                (catalogSummary?.let { " · " + WorkStatus.count(it.count) + " files saved" } ?: "")
+            analyzing && checkingChanges -> "Checking for changes" + (catalogSummary?.let {
+                if (it.pending > 0) " · " + WorkStatus.count(it.pending) + " folders left" else " · " + WorkStatus.count(it.count) + " files saved"
+            } ?: "")
             analyzing -> catalogSummary?.let { summary ->
                 WorkStatus.count(summary.count) + " files listed · " + WorkStatus.count(summary.pending) + " folders pending"
             } ?: "Checking names, sizes and dates"
@@ -4280,12 +4282,11 @@ class RecoveryActivity : Activity() {
                     ScanMode.FULL -> files.requestRefresh()
                     ScanMode.CHECK -> {
                         val check = files.checkForChanges()
-                        android.util.Log.i("FmScan", "check ms=${check.ms} folders=${check.folders} changed=${check.changedFolders} edited=${check.editedFiles}")
+                        android.util.Log.i("FmScan", "check ms=${check.ms} folders=${check.folders} changed=${check.changedFolders} edited=${check.editedFiles} relisted=${check.relisted}")
                     }
                     ScanMode.CONTINUE -> {}
                 }
                 findingModePending = ScanMode.CONTINUE
-                checkingChanges = false
                 val queued = files.pending(Recovery.SearchScope())
                 // With a saved list, text search needn't wait for a long listing (an update's one-time
                 // re-check, a full rescan). A short one ends in seconds, so it starts after that instead
@@ -4300,6 +4301,7 @@ class RecoveryActivity : Activity() {
                         android.util.Log.i("FmScan", "walk ms=${w.ms} folders=${w.folders} readMs=${w.readMs} saveMs=${w.saveMs}")
                     }
                 }
+                checkingChanges = false
                 // The last counts must land after any still on their way.
                 try { pendingPublish?.get() } catch (_: java.util.concurrent.ExecutionException) {} catch (_: java.util.concurrent.CancellationException) {}
                 val final = checkNotNull(publish(true))

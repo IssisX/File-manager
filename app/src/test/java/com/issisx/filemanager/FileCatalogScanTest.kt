@@ -81,7 +81,7 @@ class FileCatalogScanTest {
         walk()
         assertEquals(disk(), saved())
         val revision = catalog.revision()
-        val check = catalog.checkForChanges()
+        val check = catalog.checkForChanges(relist = 0)
         assertEquals("Every saved folder is checked", 3 + 12 + 1 + 1, check.folders)
         assertEquals("Nothing changed, so nothing is listed again", 0, check.changedFolders)
         assertTrue(pendingFolders().isEmpty())
@@ -101,7 +101,7 @@ class FileCatalogScanTest {
         File(root, "Top1/Fresh/Deep").mkdirs()
         File(root, "Top1/Fresh/Deep/inside.dat").writeBytes(ByteArray(3))
         File(root, "Top2/Mid0").deleteRecursively()
-        val check = catalog.checkForChanges()
+        val check = catalog.checkForChanges(relist = 0)
         // The deleted folder can't be read, so it is queued too; listing its parent removes it.
         assertEquals(setOf("Top0/Mid1", "Top1/Mid2", "Top2/Mid3", "Top1", "Top2", "Top2/Mid0"), pendingFolders())
         assertEquals(6, check.changedFolders)
@@ -111,9 +111,9 @@ class FileCatalogScanTest {
         assertTrue(pendingFolders().isEmpty())
         // The folders just listed were changed seconds ago, so they are listed once more next time; then settle.
         settle()
-        catalog.checkForChanges()
+        catalog.checkForChanges(relist = 0)
         walk()
-        assertEquals(0, catalog.checkForChanges().changedFolders)
+        assertEquals(0, catalog.checkForChanges(relist = 0).changedFolders)
     }
 
     @Test
@@ -122,7 +122,7 @@ class FileCatalogScanTest {
         // Fresh folder times (just now) are saved as unknown: a change in the same millisecond can't be missed.
         File(root, "Flat").setLastModified(System.currentTimeMillis())
         walk()
-        assertEquals(setOf("Flat"), catalog.checkForChanges().let { pendingFolders() })
+        assertEquals(setOf("Flat"), catalog.checkForChanges(relist = 0).let { pendingFolders() })
     }
 
     @Test
@@ -136,13 +136,13 @@ class FileCatalogScanTest {
         try {
             File(root, "Top0").setLastModified(old + 1_000) // the parent looks changed; the child can't be read
             dir.setLastModified(old + 1_000)
-            catalog.checkForChanges()
+            catalog.checkForChanges(relist = 0)
             walk()
             assertEquals("A failed read is not a deletion", before, saved().count { it.key.startsWith("Top0/Mid0/") })
         } finally {
             dir.setReadable(true)
         }
-        assertTrue("Tried again on the next check", "Top0/Mid0" in catalog.checkForChanges().let { pendingFolders() })
+        assertTrue("Tried again on the next check", "Top0/Mid0" in catalog.checkForChanges(relist = 0).let { pendingFolders() })
     }
 
     @Test
@@ -181,12 +181,42 @@ class FileCatalogScanTest {
         }.apply { writableDatabase; close() }
         catalog = FileCatalog(context, dbName)
         assertEquals("Every saved file survives the update", disk(), saved())
-        val check = catalog.checkForChanges()
+        val check = catalog.checkForChanges(relist = 0)
         assertEquals("Folders without a saved time are listed once", 17, pendingFolders().size)
         assertTrue(check.changedFolders > 0)
         walk()
         assertEquals(disk(), saved())
-        assertEquals("After that one listing, reopening lists nothing", 0, catalog.checkForChanges().changedFolders)
+        assertEquals("After that one listing, reopening lists nothing", 0, catalog.checkForChanges(relist = 0).changedFolders)
+    }
+
+    @Test
+    fun fileEditedInPlaceWithoutAMediaEventIsCaughtWhenItsFolderTurnComes() {
+        tree()
+        walk()
+        // Same name, same folder, new size: the folder's own time doesn't move and no media index event comes.
+        File(root, "Flat/img7.jpg").writeBytes(ByteArray(4321))
+        settle()
+        var checks = 0
+        while (saved()["Flat/img7.jpg"] != 4321L && checks < 10) {
+            val check = catalog.checkForChanges(relist = 5)
+            assertEquals(0, check.changedFolders)
+            assertEquals(5, check.relisted)
+            walk()
+            checks++
+        }
+        assertEquals("Caught once every folder had its turn (17 folders, 5 a time)", 4321L, saved()["Flat/img7.jpg"])
+        assertTrue(checks <= 4)
+        assertEquals(disk(), saved())
+    }
+
+    @Test
+    fun defaultTurnListsAShareOfFoldersEachOpen() {
+        tree()
+        walk()
+        val check = catalog.checkForChanges()
+        assertEquals("Small phones list every folder (the minimum is ${FileCatalog.ROTATE_MIN})", 17, check.relisted)
+        walk()
+        assertEquals(disk(), saved())
     }
 
     @Test

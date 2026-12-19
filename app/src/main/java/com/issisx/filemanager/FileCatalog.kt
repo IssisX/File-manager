@@ -20,7 +20,7 @@ class FileCatalog(context:Context,private val databaseName:String="file_catalog.
         db.execSQL("CREATE TABLE files(path TEXT PRIMARY KEY,parent TEXT NOT NULL,name TEXT NOT NULL,ext TEXT NOT NULL,bytes INTEGER NOT NULL,modified INTEGER NOT NULL,verified INTEGER NOT NULL)")
         db.execSQL("CREATE INDEX file_parent ON files(parent)")
         db.execSQL("CREATE INDEX file_size ON files(bytes DESC,path)")
-        db.execSQL("CREATE TABLE dirs(path TEXT PRIMARY KEY,parent TEXT NOT NULL DEFAULT '',pending INTEGER NOT NULL,priority INTEGER NOT NULL DEFAULT 0,skipped INTEGER NOT NULL DEFAULT 0,revision INTEGER NOT NULL DEFAULT 0,modified INTEGER NOT NULL DEFAULT 0)")
+        db.execSQL("CREATE TABLE dirs(path TEXT PRIMARY KEY,parent TEXT NOT NULL DEFAULT '',pending INTEGER NOT NULL,priority INTEGER NOT NULL DEFAULT 0,skipped INTEGER NOT NULL DEFAULT 0,revision INTEGER NOT NULL DEFAULT 0,modified INTEGER NOT NULL DEFAULT 0,listed INTEGER NOT NULL DEFAULT 0)")
         db.execSQL("CREATE INDEX dir_parent ON dirs(parent)")
         db.execSQL("CREATE INDEX file_name ON files(name,path)")
         db.execSQL("CREATE INDEX file_ext ON files(ext)")
@@ -34,6 +34,8 @@ class FileCatalog(context:Context,private val databaseName:String="file_catalog.
         // The time each folder last changed, as of its last listing (0 = not known). An app update keeps
         // every saved file; folders without a time are listed once more, then only changed ones are.
         db.execSQL("ALTER TABLE dirs ADD COLUMN modified INTEGER NOT NULL DEFAULT 0")
+        // When each folder was last listed, so every folder is listed again now and then (see checkForChanges).
+        db.execSQL("ALTER TABLE dirs ADD COLUMN listed INTEGER NOT NULL DEFAULT 0")
     }
     private fun active() {
         if(Thread.currentThread().isInterrupted)throw InterruptedException("Cancelled")
@@ -175,7 +177,7 @@ class FileCatalog(context:Context,private val databaseName:String="file_catalog.
         val listing=o.listing
         if(listing==null) {
             // Unreadable now: its saved files stay, and the next check looks at it again (time 0 = unknown).
-            db.execSQL("UPDATE dirs SET pending=0,priority=0,skipped=1,modified=0 WHERE path=?",arrayOf<Any>(path))
+            db.execSQL("UPDATE dirs SET pending=0,priority=0,skipped=1,modified=0,listed=? WHERE path=?",arrayOf<Any>(System.currentTimeMillis(),path))
             return skippedBefore!=1L
         }
         val priority=scalar(db,"SELECT priority FROM dirs WHERE path=?",arrayOf(path))
@@ -206,7 +208,7 @@ class FileCatalog(context:Context,private val databaseName:String="file_catalog.
         }
         children.forEach{removeSubtree(db,it)}
         db.execSQL("INSERT OR IGNORE INTO dirs(path,parent,pending) VALUES(?,?,0)",arrayOf<Any>(path,parent(path)))
-        db.execSQL("UPDATE dirs SET pending=0,priority=0,skipped=?,modified=? WHERE path=?",arrayOf<Any>(listing.skipped,o.modified,path))
+        db.execSQL("UPDATE dirs SET pending=0,priority=0,skipped=?,modified=?,listed=? WHERE path=?",arrayOf<Any>(listing.skipped,o.modified,System.currentTimeMillis(),path))
         return changes.isNotEmpty()||missing.isNotEmpty()||children.isNotEmpty()||skippedBefore!=listing.skipped
     }
     /** A folder's own time; it moves when anything directly inside it is added, removed or renamed. -1 if unreadable. */
@@ -234,7 +236,8 @@ class FileCatalog(context:Context,private val databaseName:String="file_catalog.
         }
     /** What the last walk and check cost, for timing lines and the phone status file. */
     data class WalkStats(val folders:Long,val ms:Long,val readMs:Long,val saveMs:Long)
-    data class CheckStats(val folders:Int,val changedFolders:Int,val editedFiles:Int,val ms:Long)
+    /** [relisted]: folders listed again only because their turn came (see [checkForChanges]). */
+    data class CheckStats(val folders:Int,val changedFolders:Int,val editedFiles:Int,val ms:Long,val relisted:Int=0)
     @Volatile var lastWalk:WalkStats?=null; private set
     @Volatile var lastCheck:CheckStats?=null; private set
     // Only one census at a time. This must be a private lock, not @Synchronized: SQLiteOpenHelper's
@@ -293,20 +296,22 @@ class FileCatalog(context:Context,private val databaseName:String="file_catalog.
      * moves whenever something directly in it is added, removed or renamed, so only folders whose time moved
      * (or was never saved) are queued to be listed. Editing a file in place doesn't move its folder's time;
      * Android's media index numbers each change it records (its generation), so files it reports changed since
-     * the last check are read again one by one. Returns after queueing; [populate] does the listing.
+     * the last check are read again one by one. The media index skips some folders (hidden ones, ones marked
+     * no-media), so on top of that the [relist] folders listed longest ago are listed again: every folder is
+     * looked at within about [ROTATE_SHARE] opens whatever changed. Returns after queueing; [populate] lists.
      */
-    fun checkForChanges():CheckStats=synchronized(populateLock){
+    fun checkForChanges(relist:Int=-1):CheckStats=synchronized(populateLock){
         active()
         val started=System.nanoTime()
-        val known=ArrayList<Pair<String,Long>>()
+        val known=ArrayList<Triple<String,Long,Long>>()
         // Pages by path: one cursor over tens of thousands of rows refills its window from the first row.
         var after:String?=null
         while(true) {
             val rows=readableDatabase.rawQuery(
-                if(after==null)"SELECT path,modified FROM dirs WHERE pending=0 ORDER BY path LIMIT $SNAPSHOT_PAGE"
-                else "SELECT path,modified FROM dirs WHERE pending=0 AND path>? ORDER BY path LIMIT $SNAPSHOT_PAGE",
+                if(after==null)"SELECT path,modified,listed FROM dirs WHERE pending=0 ORDER BY path LIMIT $SNAPSHOT_PAGE"
+                else "SELECT path,modified,listed FROM dirs WHERE pending=0 AND path>? ORDER BY path LIMIT $SNAPSHOT_PAGE",
                 if(after==null)null else arrayOf(after)).use{c->
-                buildList{while(c.moveToNext())add(c.getString(0) to c.getLong(1))}
+                buildList{while(c.moveToNext())add(Triple(c.getString(0),c.getLong(1),c.getLong(2)))}
             }
             known.addAll(rows)
             if(rows.size<SNAPSHOT_PAGE)break
@@ -316,7 +321,7 @@ class FileCatalog(context:Context,private val databaseName:String="file_catalog.
         val pool=readers()
         try {
             runAll(pool,known.chunked(256).map{part->java.util.concurrent.Callable{
-                for((path,saved) in part) {
+                for((path,saved,_) in part) {
                     if(Thread.currentThread().isInterrupted)throw InterruptedException("Cancelled")
                     if(saved<=0L||folderTime(path)!=saved)moved.add(path)
                 }
@@ -339,9 +344,12 @@ class FileCatalog(context:Context,private val databaseName:String="file_catalog.
             val a=try{Files.readAttributes(File(base,m.path).toPath(),BasicFileAttributes::class.java,LinkOption.NOFOLLOW_LINKS)}catch(e:Exception){null}
             if(a==null||!a.isRegularFile)gone.add(p) else edits.add(item(m.path,a.size(),a.lastModifiedTime().toMillis()))
         }
+        val turn=if(relist>=0)relist else if(known.isEmpty())0 else maxOf(ROTATE_MIN,known.size/ROTATE_SHARE)
+        val due=known.asSequence().filter{it.first !in moved&&it.first !in gone}
+            .sortedWith(compareBy({it.third},{it.first})).take(turn).map{it.first}.toList()
         var edited=0
         write(false){db->
-            for(path in moved+gone)db.execSQL("UPDATE dirs SET pending=1,revision=revision+1 WHERE path=? AND pending=0",arrayOf<Any>(path))
+            for(path in moved+gone+due)db.execSQL("UPDATE dirs SET pending=1,revision=revision+1 WHERE path=? AND pending=0",arrayOf<Any>(path))
             for(i in edits) {
                 val same=db.rawQuery("SELECT bytes,modified,verified FROM files WHERE path=?",arrayOf(i.path)).use{c->
                     if(!c.moveToFirst())null else c.getInt(2)==1&&c.getLong(0)==i.bytes&&c.getLong(1)==i.modified
@@ -356,7 +364,7 @@ class FileCatalog(context:Context,private val databaseName:String="file_catalog.
             if(media!=null){flag(db,"media_version",media.version);flag(db,"media_generation",media.generation)}
             if(edited>0)bumpRevision(db)
         }
-        CheckStats(known.size,moved.size+gone.size,edited,(System.nanoTime()-started)/1_000_000).also{lastCheck=it}
+        CheckStats(known.size,moved.size+gone.size,edited,(System.nanoTime()-started)/1_000_000,due.size).also{lastCheck=it}
     }
     private class MediaFile(val path:String,val bytes:Long,val seconds:Long)
     private class MediaChanges(val version:Long,val generation:Long,val files:List<MediaFile>)
@@ -631,6 +639,9 @@ class FileCatalog(context:Context,private val databaseName:String="file_catalog.
         /** Folders read and saved together, and how many are read at once. */
         internal const val READ_BATCH=96
         internal const val READERS=4
+        /** Each open lists again at least [ROTATE_MIN] folders, or 1/[ROTATE_SHARE] of them, longest-ago first. */
+        internal const val ROTATE_MIN=200
+        internal const val ROTATE_SHARE=24
         /** A folder whose time is this recent is saved as unknown, so the next check lists it again. */
         private const val RECENT_MS=2_000L
         @Volatile internal var afterSnapshotPageForTest:(()->Unit)?=null

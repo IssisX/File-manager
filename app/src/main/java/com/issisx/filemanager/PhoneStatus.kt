@@ -77,6 +77,7 @@ object PhoneStatus {
         val checkFolders: Int? = null,
         val checkChanged: Int? = null,
         val checkEdited: Int? = null,
+        val checkRelisted: Int? = null,
         /** The last folder listing in this run of the app: folders listed and time taken. */
         val listedFolders: Long? = null,
         val listedMs: Long? = null
@@ -166,8 +167,9 @@ object PhoneStatus {
             else -> "not run yet"
         }
         if (f.checkMs != null) {
-            lines += String.format(Locale.US, "Last check: %.1f s, %s folders, %s changed, %s files edited", f.checkMs / 1000.0,
-                count((f.checkFolders ?: 0).toLong()), count((f.checkChanged ?: 0).toLong()), count((f.checkEdited ?: 0).toLong()))
+            lines += String.format(Locale.US, "Last check: %.1f s, %s folders, %s changed, %s files edited, %s listed by turn", f.checkMs / 1000.0,
+                count((f.checkFolders ?: 0).toLong()), count((f.checkChanged ?: 0).toLong()), count((f.checkEdited ?: 0).toLong()),
+                count((f.checkRelisted ?: 0).toLong()))
         }
         if (f.listedFolders != null && f.listedMs != null) {
             lines += String.format(Locale.US, "Last listing: %s folders in %.1f s", count(f.listedFolders), f.listedMs / 1000.0)
