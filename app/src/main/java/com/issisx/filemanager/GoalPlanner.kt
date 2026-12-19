@@ -93,6 +93,122 @@ object GoalPlanner {
     ) {
         val hasSubject: Boolean get() = namedSubjects.isNotEmpty() || keywords.isNotEmpty() || typeFilters.isNotEmpty()
         val restrictedScope: Boolean get() = exclusiveScope || namedSubjects.isNotEmpty() || exclusions.isNotEmpty()
+
+        /** Each named subject's words, worked out once per goal instead of once per file. */
+        internal val subjectTargets: List<List<String>> by lazy {
+            namedSubjects.map { subjectTokens(it) }.filter { it.isNotEmpty() }
+        }
+        internal val joinedTargets: List<String> by lazy { subjectTargets.map { it.joinToString("") } }
+
+        /**
+         * The keyword forms the matcher compares, if all are plain ASCII words (else null, no shortcut).
+         * A token that matches one starts with it, so text without it as a substring can't match.
+         */
+        internal val keywordNeedles: List<String>? by lazy {
+            keywords.map { normalizedTerm(it) }.takeIf { needles -> needles.all { isAsciiWord(it) } }
+        }
+
+        /** Same idea for named subjects: every word of a subject appears in text that matches it. */
+        internal val subjectNeedles: List<List<String>>? by lazy {
+            subjectTargets.takeIf { targets -> targets.all { words -> words.all { isAsciiWord(it) } } }
+        }
+    }
+
+    private fun isAsciiWord(word: String): Boolean =
+        word.isNotEmpty() && word.all { it in 'a'..'z' || it in '0'..'9' }
+
+    /**
+     * Exactly `text.contains(needle, ignoreCase = true)` for a lowercase ASCII letters-and-digits
+     * [needle], without a Unicode case lookup per character (it runs on every file on the phone).
+     * The only non-ASCII characters that equal an ASCII letter ignoring case are İ and ı (i),
+     * ſ (s) and the Kelvin sign (k).
+     */
+    internal fun containsAsciiIgnoreCase(text: String, needle: String): Boolean {
+        val n = needle.length
+        if (n == 0) return true
+        val last = text.length - n
+        var i = 0
+        while (i <= last) {
+            var j = 0
+            while (j < n && foldAscii(text[i + j]) == needle[j]) j++
+            if (j == n) return true
+            i++
+        }
+        return false
+    }
+
+    private fun foldAscii(c: Char): Char = when {
+        c in 'A'..'Z' -> c + 32
+        c.code < 128 -> c
+        c == '\u0130' || c == '\u0131' -> 'i'
+        c == '\u017F' -> 's'
+        c == '\u212A' -> 'k'
+        else -> c
+    }
+
+    /**
+     * Which of [words] (lowercase ASCII letters and digits, at most 64) each path holds, ignoring case
+     * exactly as [containsAsciiIgnoreCase]. Such a word can't run across the "/" before a file's name,
+     * and the catalog lists a folder's files together, so each folder's part is checked once and then
+     * only the names: a fraction of the work of reading every full path on a big phone.
+     */
+    private class PathWordScan(private val words: List<String>) {
+        private val folded = FoldedText()
+        private var folder: String? = null
+        private var folderBits = 0L
+
+        fun mask(subset: Collection<String>): Long =
+            subset.fold(0L) { acc, word -> words.indexOf(word).let { if (it < 0) acc else acc or (1L shl it) } }
+
+        fun bits(path: String): Long {
+            val slash = path.lastIndexOf('/')
+            val end = maxOf(slash, 0)
+            val last = folder
+            if (last == null || last.length != end || !path.regionMatches(0, last, 0, end)) {
+                folder = path.substring(0, end)
+                folded.load(path, 0, end)
+                folderBits = found()
+            }
+            folded.load(path, slash + 1, path.length)
+            return folderBits or found()
+        }
+
+        private fun found(): Long {
+            var bits = 0L
+            words.forEachIndexed { i, word -> if (folded.contains(word)) bits = bits or (1L shl i) }
+            return bits
+        }
+    }
+
+    /** One text folded once (as [foldAscii]) into a reused buffer, for several [contains] lookups. */
+    private class FoldedText {
+        private var chars = CharArray(256)
+        private var length = 0
+
+        fun load(text: String, start: Int = 0, end: Int = text.length) {
+            val n = end - start
+            if (chars.size < n) chars = CharArray(n * 2)
+            for (i in 0 until n) chars[i] = foldAscii(text[start + i])
+            length = n
+        }
+
+        /** Same answer as [containsAsciiIgnoreCase] on the loaded text, for a lowercase ASCII word. */
+        fun contains(word: String): Boolean {
+            val n = word.length
+            if (n == 0) return true
+            val first = word[0]
+            val last = length - n
+            var i = 0
+            while (i <= last) {
+                if (chars[i] == first) {
+                    var j = 1
+                    while (j < n && chars[i + j] == word[j]) j++
+                    if (j == n) return true
+                }
+                i++
+            }
+            return false
+        }
     }
 
     data class PreparedAiBatch(
@@ -429,11 +545,14 @@ object GoalPlanner {
     )
 
     internal fun matchesNamedSubject(intent: GoalIntent, vararg evidence: String): Boolean {
-        val targets = intent.namedSubjects.map { subjectTokens(it) }.filter { it.isNotEmpty() }
+        val targets = intent.subjectTargets
         if (targets.isEmpty()) return false
-        val joinedTargets = targets.map { it.joinToString("") }
+        val joinedTargets = intent.joinedTargets
+        val needles = intent.subjectNeedles
         return evidence.any { field ->
             if (field.isEmpty()) return@any false
+            // Most files hold none of the subject's words: skip splitting their text into words.
+            if (needles != null && needles.none { words -> words.all { containsAsciiIgnoreCase(field, it) } }) return@any false
             val words = subjectTokens(field)
             if (words.isEmpty()) return@any false
             for (idx in targets.indices) {
@@ -446,6 +565,12 @@ object GoalPlanner {
     private fun matchesSubject(intent: GoalIntent, vararg evidence: String): Boolean {
         if (intent.namedSubjects.isNotEmpty()) return matchesNamedSubject(intent, *evidence)
         if (intent.keywords.isEmpty()) return false
+        // Most files hold none of the keywords: skip splitting their text into words.
+        intent.keywordNeedles?.let { needles ->
+            fun present(needle: String) = evidence.any { containsAsciiIgnoreCase(it, needle) }
+            val possible = if (intent.categoryAlternatives) needles.any(::present) else needles.all(::present)
+            if (!possible) return false
+        }
         val words = HashSet<String>(16)
         for (field in evidence) {
             if (field.isEmpty()) continue
@@ -534,7 +659,7 @@ object GoalPlanner {
         // Each step names how many files it covers, so a long one doesn't look stuck.
         progress("Checking saved notes on ${WorkStatus.count(totalCatalogFiles.toLong())} files…")
         checkActive()
-        val cachedIntel = store.getIntelForItems(scopedItems)
+        val cachedIntel = store.getIntelForItems(scopedItems, if (scopedItems === snapshot.items) snapshot.byPath else null)
         val indexedInScope = if (index != null) {
             try {
                 index.sharedIndexedCount(storageRoot, scope)
@@ -584,6 +709,36 @@ object GoalPlanner {
 
         // Prioritize path/content matches first so large scopes (>800 files) never miss relevant cached excerpts.
         checkActive()
+        // One pass over every path, each folded to lower case once. It finds the paths that name a keyword
+        // (the excerpt and quick-read steps rank by them) and the paths that hold the matcher's word forms:
+        // a file whose path holds none, and that has no saved text, can't match the goal's keywords.
+        val keywordPaths = HashSet<String>()
+        val keywordNeedles = intent.keywordNeedles?.takeIf { intent.namedSubjects.isEmpty() && intent.keywords.isNotEmpty() }
+        val pathMayMatch = if (keywordNeedles != null) BooleanArray(scopedItems.size) else null
+        if (intent.keywords.isNotEmpty()) {
+            val asciiKeywords = intent.keywords.filter(::isAsciiWord)
+            val otherKeywords = intent.keywords.filterNot(::isAsciiWord)
+            val words = (asciiKeywords + keywordNeedles.orEmpty()).distinct()
+            val scan = if (words.size <= 64) PathWordScan(words) else null
+            val keywordBits = scan?.mask(asciiKeywords) ?: 0L
+            val needleBits = if (keywordNeedles != null) scan?.mask(keywordNeedles) ?: 0L else 0L
+            scopedItems.forEachIndexed { idx, item ->
+                if ((idx and 255) == 0) checkActive()
+                val path = item.path
+                val bits = scan?.bits(path) ?: 0L
+                val namesKeyword = if (scan != null) (bits and keywordBits) != 0L || otherKeywords.any { path.contains(it, ignoreCase = true) }
+                    else intent.keywords.any { if (isAsciiWord(it)) containsAsciiIgnoreCase(path, it) else path.contains(it, ignoreCase = true) }
+                if (namesKeyword) keywordPaths.add(path)
+                if (pathMayMatch != null && keywordNeedles != null) {
+                    pathMayMatch[idx] = when {
+                        scan == null -> if (intent.categoryAlternatives) keywordNeedles.any { containsAsciiIgnoreCase(path, it) }
+                            else keywordNeedles.all { containsAsciiIgnoreCase(path, it) }
+                        intent.categoryAlternatives -> (bits and needleBits) != 0L
+                        else -> (bits and needleBits) == needleBits
+                    }
+                }
+            }
+        }
         val excerptCandidates = if (scopedItems.size <= 800) {
             scopedItems
         } else {
@@ -591,9 +746,7 @@ object GoalPlanner {
             val seen = HashSet<String>(1024)
             for (item in scopedItems) {
                 checkActive()
-                if (item.path in contentHits ||
-                    (intent.keywords.isNotEmpty() && intent.keywords.any { item.path.contains(it, ignoreCase = true) })
-                ) {
+                if (item.path in contentHits || item.path in keywordPaths) {
                     if (seen.add(item.path)) {
                         prioritized.add(item)
                         if (prioritized.size >= 800) break
@@ -624,14 +777,13 @@ object GoalPlanner {
         cachedIntel.forEach { (path, intel) ->
             if (intel.excerpt.isNotBlank()) localExcerpts.putIfAbsent(path, intel.excerpt)
         }
+        // Size first: it is a plain number, and rules out most files before any text work.
         val sniffCandidates = scopedItems.filter { item ->
-            !localExcerpts.containsKey(item.path) &&
-                item.bytes in 1L..MAX_LOCAL_TEXT_BYTES &&
-                item.file.extension.lowercase(Locale.ROOT) in PLAIN_TEXT_EXTS
+            item.bytes in 1L..MAX_LOCAL_TEXT_BYTES &&
+                item.file.extension.lowercase(Locale.ROOT) in PLAIN_TEXT_EXTS &&
+                !localExcerpts.containsKey(item.path)
         }.sortedWith(
-            compareByDescending<Recovery.Item> { item ->
-                intent.keywords.isNotEmpty() && intent.keywords.any { item.path.contains(it, ignoreCase = true) }
-            }.thenByDescending { it.modified }
+            compareByDescending<Recovery.Item> { it.path in keywordPaths }.thenByDescending { it.modified }
         )
         var quickReadCount = 0
         for (item in sniffCandidates) {
@@ -656,9 +808,13 @@ object GoalPlanner {
             }
         }
         val relevantPaths = HashSet<String>()
+        // The same files in catalog order, so later steps visit only these instead of every file again.
+        val relevantItems = ArrayList<Recovery.Item>()
         scopedItems.forEachIndexed { idx, item ->
             if ((idx and 255) == 0) checkActive()
-            if (subjectMatches(item)) relevantPaths.add(item.path)
+            // Its path can't match and there is no text to match: the answer is no without the matcher.
+            if (pathMayMatch != null && !pathMayMatch[idx] && item.path !in localExcerpts && item.path !in contentHits) return@forEachIndexed
+            if (subjectMatches(item) && relevantPaths.add(item.path)) relevantItems.add(item)
         }
 
         if (isFolderGoal(intent)) {
@@ -783,8 +939,8 @@ object GoalPlanner {
         val candidateReasons = HashMap<String, String>()
         val candidateTopics = HashMap<String, Pair<String, String>>() // path -> (topic, defaultDir)
 
-        for (item in scopedItems) {
-            if (intent.duplicateOnly || item.path in assignedPaths || item.path !in relevantPaths) continue
+        for (item in relevantItems) {
+            if (intent.duplicateOnly || item.path in assignedPaths) continue
             val lowerPath = item.path.lowercase(Locale.ROOT)
             val lowerName = item.file.name.lowercase(Locale.ROOT)
             val ext = item.file.extension.lowercase(Locale.ROOT)
@@ -1056,7 +1212,9 @@ object GoalPlanner {
         val batchCount = if (intent.duplicateOnly || candidateCount == 0) 0 else ceil(candidateCount.toDouble() / DEFAULT_AI_BATCH_SIZE).toInt()
         val indexedCount = maxOf(
             indexedInScope.coerceAtMost(totalCatalogFiles),
-            scopedItems.count { localExcerpts.containsKey(it.path) || contentHits.containsKey(it.path) }
+            // Every key of both maps is a file of this scope, so their union is the count, without
+            // looking up each of the phone's files in both maps.
+            HashSet<String>(localExcerpts.keys).apply { addAll(contentHits.keys) }.size
         )
         val reusedCount = cachedIntel.size
         val distinctDirs = actions.map { it.sourcePath.substringBeforeLast('/', "") }.toSet().size
