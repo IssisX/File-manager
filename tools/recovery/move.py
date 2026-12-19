@@ -102,7 +102,7 @@ def direct_calls(moved):
         path = TEST / (test + ".kt")
         before = path.read_text()
         after = before
-        for name in REFLECTED & moved:
+        for name in sorted(REFLECTED & moved):
             pattern = (r'(?:            @Suppress\("UNCHECKED_CAST"\)\n)?'
                        r'            (val jobs2? = )?RecoveryActivity::class.java.getDeclaredMethod\("' +
                        name + r'"[^\n]*\n +\.apply \{ isAccessible = true \}\.invoke\('
@@ -117,7 +117,7 @@ def direct_calls(moved):
             path.write_text(after)
 
 
-VISIBILITY = re.compile(r'(?m)^((?:    )?(?:@Volatile )?)private ')
+VISIBILITY = re.compile(r'(?m)^((?:    ){0,2}(?:@Volatile )?)private ')
 
 
 def move(step, held):
@@ -133,6 +133,8 @@ def move(step, held):
     # The sorting panel declares a local scroll and forEachIndexed supplies index.
     if step == 2:
         uses -= {"scroll", "index"}
+    if step == 3:
+        uses.discard("title")  # Local label in groupsLiveCard.
     types = {d.name for d in decls if d.kind == "type"}
     companion = {d.name for d in decls if d.owner == 'companion'}
     # A signature or inferred property type can expose another nested type.
@@ -163,7 +165,7 @@ def move(step, held):
             checks.update(INIT.findall(d.text))
         elif d.name in uses and VISIBILITY.search(d.text):
             new = VISIBILITY.sub(r'\1internal ', d.text, count=1)
-            if d.name in REFLECTED:
+            if d.name in REFLECTED or d.name == "setAutomaticIndexPaused":
                 new = new.replace("internal fun " + d.name, f'@JvmName("{d.name}")\n    internal fun {d.name}', 1)
                 annotations.append(d.name)
             edits.append((d.start, d.end, new))
@@ -209,8 +211,12 @@ def move(step, held):
     print(f'Equal declarations and bodies {len(after)}/{len(before)} including {len(moving)} moved. Fields and nested types unchanged in order and text except visibility.')
     print('Mechanical edits: extension header, indentation, file headers/imports and separator lines.')
     print('private → internal for cross-file access or exposed types:', ', '.join(widened) or 'none')
-    print('Temporary @JvmName for reflection:', ', '.join(annotations) or 'none')
+    print('Temporary @JvmName to preserve reflection or avoid a property setter clash:', ', '.join(annotations) or 'none')
     print('New activity isInitialized accessors:', ', '.join(checks) or 'none')
+    for d in decls:
+        if d.name in {'onResume', 'onDestroy'} and step == 6 and d.name not in held:
+            for x in INIT.findall(d.text):
+                print(d.name, '::' + x + '.isInitialized → ' + guard(x) + '()')
     for d in moving:
         if 'this@RecoveryActivity' in d.text:
             print('this@RecoveryActivity → this@' + d.name, d.text.count('this@RecoveryActivity'))
