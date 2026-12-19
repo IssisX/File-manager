@@ -2501,6 +2501,43 @@ class RecoveryActivityUiTest {
     }
 
     @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun searchWordIsClearedWhenLeavingTheSearchPage() {
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
+        try {
+            val activity = controller.get()
+            val decor = activity.window.decorView
+            waitForText(activity, decor, 720, 1600) { it.contains("Claude groups") }
+            val field = collectViews(decor).filterIsInstance<EditText>().first()
+            fun search(word: String) {
+                field.setText(word)
+                collectViews(decor).filterIsInstance<Button>().first { it.text == "Find" }.performClick()
+                val found = waitForText(activity, decor, 720, 1600) { it.contains("alpha_small.txt") }
+                assertTrue("Search shows the file: $found", found.contains("alpha_small.txt"))
+                assertEquals("Search", activity.currentPageForTest())
+            }
+
+            search("alpha")
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Storage" }.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            assertEquals("Storage starts with an empty box", "", field.text.toString())
+            assertEquals("Field hides again on the narrow screen", View.GONE, (field.parent as View).visibility)
+
+            // The old word must not become what Claude groups organizes either.
+            search("alpha")
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Storage" }.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            clickRow(decor, "Claude groups")
+            Shadows.shadowOf(activity.mainLooper).idle()
+            assertEquals("Groups", activity.currentPageForTest())
+            assertEquals("Claude groups starts with an empty box", "", field.text.toString())
+
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
     fun refreshWritesOnlyChangedAndUnverifiedFiles() {
         val catalog = FileCatalog.get(ApplicationProvider.getApplicationContext<Context>())
         catalog.populate({}, {})
