@@ -31,7 +31,7 @@ stay separate. No changes to task policy, transfers, file operations or layout.
 | 4 | LocalFileOperations | promptCreateFolder promptRenameFile promptRenameFolder mutationReady mutateSelection mutate |
 | 4 | FileMutationReviewUi | confirmSelectionMutation showSelectionMutationReview confirmMutation showMutationReview |
 | 4 | FileSharing | open share |
-| 5 | CatalogWork | storageRoot invalidateBrowse refreshCatalogView scan |
+| 5 | CatalogWork | storageRoot invalidateBrowse refreshCatalogView catalogComplete scan |
 | 5 | IndexActivityUi | refreshIndexOverview indexBatch indexPage |
 | 5 | IndexWork | isIndexingActive setAutomaticIndexPaused requestAutomaticIndex pauseDeviceIndexing cancelAutomaticIndex scheduleAutomaticIndex |
 | 5 | PhoneStatusWork | phoneStatusText writePhoneStatus |

@@ -61,12 +61,12 @@ class RecoveryActivity : Activity() {
     private val indexWorker = Executors.newSingleThreadExecutor()
     private val analysisWorker = Executors.newSingleThreadExecutor()
     private val mutationWorker = Executors.newSingleThreadExecutor()
-    private val browseWorker = Executors.newSingleThreadExecutor()
-    private val searchWorker = Executors.newSingleThreadExecutor()
-    private val contentSearchWorker = Executors.newSingleThreadExecutor()
+    internal val browseWorker = Executors.newSingleThreadExecutor()
+    internal val searchWorker = Executors.newSingleThreadExecutor()
+    internal val contentSearchWorker = Executors.newSingleThreadExecutor()
     private val censusWorker = Executors.newSingleThreadExecutor()
     // Catalog summaries and folder sizes. Kept off browseWorker so a slow query never delays opening a folder.
-    private val catalogWorker = Executors.newSingleThreadExecutor()
+    internal val catalogWorker = Executors.newSingleThreadExecutor()
 
     private val lanes = mapOf(
         TaskLane.INDEX to LaneState(),
@@ -83,9 +83,9 @@ class RecoveryActivity : Activity() {
         TaskLane.MUTATION -> mutationWorker
     }
 
-    private var contentSearchJob: java.util.concurrent.Future<*>? = null
-    private var browseJob: java.util.concurrent.Future<*>? = null
-    private var searchJob: java.util.concurrent.Future<*>? = null
+    internal var contentSearchJob: java.util.concurrent.Future<*>? = null
+    internal var browseJob: java.util.concurrent.Future<*>? = null
+    internal var searchJob: java.util.concurrent.Future<*>? = null
     private var censusJob: java.util.concurrent.Future<*>? = null
     private var automaticIndexJob: java.util.concurrent.Future<*>? = null
     @Volatile private var automaticIndexGeneration = 0L
@@ -105,14 +105,14 @@ class RecoveryActivity : Activity() {
     internal fun submitIndexWorkerBarrierForTest(action: () -> Unit): java.util.concurrent.Future<*> = indexWorker.submit(action)
     internal fun submitAnalysisWorkerBarrierForTest(action: () -> Unit): java.util.concurrent.Future<*> = analysisWorker.submit(action)
 
-    private var queryGeneration = 0L
-    @Volatile private var browseGeneration = 0L
-    private var searchGeneration = 0L
+    internal var queryGeneration = 0L
+    @Volatile internal var browseGeneration = 0L
+    internal var searchGeneration = 0L
     private var censusGeneration = 0L
 
-    private var contentSearching = false
-    private var searching = false
-    @Volatile private var analyzing = false
+    internal var contentSearching = false
+    internal var searching = false
+    @Volatile internal var analyzing = false
     @Volatile private var findingPaused = false
     /** The scan to run when a paused one resumes: a check or full rescan until it has queued its folders. */
     @Volatile private var findingModePending = ScanMode.CONTINUE
@@ -123,16 +123,16 @@ class RecoveryActivity : Activity() {
     internal var beforeFolderTotalsForTest: (() -> Unit)? = null
     internal fun isFindingPausedForTest(): Boolean = findingPaused
     internal fun isAnalyzingForTest(): Boolean = analyzing
-    @Volatile private var contentSearchNote = ""
+    @Volatile internal var contentSearchNote = ""
 
-    private var listingPath: String? = null
-    private var listing: Recovery.Directory? = null
-    private var listingError: String? = null
-    private var loadingPath: String? = null
+    internal var listingPath: String? = null
+    internal var listing: Recovery.Directory? = null
+    internal var listingError: String? = null
+    internal var loadingPath: String? = null
 
     internal lateinit var files: FileCatalog
     private lateinit var index: Index
-    private lateinit var searchIndex: Index
+    internal lateinit var searchIndex: Index
     private lateinit var analysisIndex: Index
     private lateinit var keys: ApiKeyStore
     private lateinit var offloadJournal: OffloadJournal
@@ -140,20 +140,18 @@ class RecoveryActivity : Activity() {
     internal var haikuTransportForTest: Haiku.Transport? = null
 
     private var initializedCatalog = false
-    private var catalogSummary: FileCatalog.Summary? = null
-    private var largestItems = emptyList<Recovery.Item>()
-    private var homeFolders = emptyList<FileCatalog.FolderTotal>()
-    private var browseFolders = emptyMap<String, FileCatalog.FolderTotal>()
+    internal var catalogSummary: FileCatalog.Summary? = null
+    internal var largestItems = emptyList<Recovery.Item>()
+    internal var homeFolders = emptyList<FileCatalog.FolderTotal>()
+    internal var browseFolders = emptyMap<String, FileCatalog.FolderTotal>()
     /** Last sizes read for recently opened folders, shown until fresh ones arrive (no "Size unknown" flash). */
-    private val folderTotalsSeen = object : LinkedHashMap<String, Map<String, FileCatalog.FolderTotal>>(16, 0.75f, true) {
+    internal val folderTotalsSeen = object : LinkedHashMap<String, Map<String, FileCatalog.FolderTotal>>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Map<String, FileCatalog.FolderTotal>>?) = size > 24
     }
 
-    private fun lastKnownTotals(path: String): Map<String, FileCatalog.FolderTotal> =
-        folderTotalsSeen[path] ?: if (path.isEmpty()) homeFolders.associateBy { it.path } else emptyMap()
     private var permissionPrompted = false
 
-    private fun storageRoot() = Environment.getExternalStorageDirectory()
+    internal fun storageRoot() = Environment.getExternalStorageDirectory()
 
     // Top-level chrome & containers
     private lateinit var root: LinearLayout
@@ -183,24 +181,24 @@ class RecoveryActivity : Activity() {
         }
     }
     private lateinit var backButton: Button
-    private lateinit var query: EditText
+    internal lateinit var query: EditText
     private lateinit var scroll: ScrollView
     private lateinit var normalContent: LinearLayout
     internal lateinit var content: LinearLayout
-    private lateinit var listPanel: LinearLayout
+    internal lateinit var listPanel: LinearLayout
     private lateinit var listControls: LinearLayout
-    private lateinit var listFooterBar: LinearLayout
-    private var loadingMoreCatalog = false
-    private var revealAfterMore: Set<String>? = null
-    private lateinit var fileList: ListView
-    private lateinit var fileGrid: GridView
-    private lateinit var fileColumns: GridView
+    internal lateinit var listFooterBar: LinearLayout
+    internal var loadingMoreCatalog = false
+    internal var revealAfterMore: Set<String>? = null
+    internal lateinit var fileList: ListView
+    internal lateinit var fileGrid: GridView
+    internal lateinit var fileColumns: GridView
     private lateinit var overflowButton: Button
-    private lateinit var fileAdapter: BaseAdapter
-    private lateinit var gridAdapter: BaseAdapter
-    private lateinit var selectionDivider: View
-    private lateinit var selectionBar: LinearLayout
-    private lateinit var selectionLabel: TextView
+    internal lateinit var fileAdapter: BaseAdapter
+    internal lateinit var gridAdapter: BaseAdapter
+    internal lateinit var selectionDivider: View
+    internal lateinit var selectionBar: LinearLayout
+    internal lateinit var selectionLabel: TextView
     private lateinit var navBar: LinearLayout
     private lateinit var liveDriveBanner: DriveFlowUi.LiveBannerHolder
     private var liveDriveCard: DriveFlowUi.LiveCardHolder? = null
@@ -208,17 +206,11 @@ class RecoveryActivity : Activity() {
     private var lastHeaderSearch = false
     private var lastTwoColumns = false
 
-    private var gridMode = false
-    private fun activeFileView(): AbsListView = when {
-        gridMode -> fileGrid
-        ::fileColumns.isInitialized && fileColumns.visibility == View.VISIBLE -> fileColumns
-        else -> fileList
-    }
+    internal var gridMode = false
+    internal var listEntries = emptyList<ListEntry>()
+    internal var publishedEntries = emptyList<ListEntry>()
 
-    private var listEntries = emptyList<ListEntry>()
-    private var publishedEntries = emptyList<ListEntry>()
-
-    private sealed interface ListEntry {
+    internal sealed interface ListEntry {
         data class Folder(val path: String) : ListEntry
         data class Entry(val match: Match, val showPath: Boolean = true) : ListEntry
     }
@@ -228,7 +220,7 @@ class RecoveryActivity : Activity() {
     private var statusUsesAi = false
     // A finished result ("Deleted 3 of 3 files…") shows in the strip for a moment, then lives on in Activity.
     private var lastResult: Pair<String, Long>? = null
-    private val resultHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    internal val resultHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val clearResult = Runnable { if (statusMessage.isNotBlank() && statusMessage == lastResult?.first) setStatus("") }
 
     // Google Drive state (Google Drive v3 REST API is the sole Drive transfer mechanism)
@@ -322,7 +314,7 @@ class RecoveryActivity : Activity() {
     private val driveTransferListener: (DriveTransferService.ProgressState) -> Unit = { st -> onDriveServiceState(st) }
 
     // Catalog, search, index & cleanup state
-    private var largestCategory = StorageToolkit.MediaCategory.ALL
+    internal var largestCategory = StorageToolkit.MediaCategory.ALL
     private var indexOverview: StorageToolkit.IndexOverview? = null
     /** Why "Making files searchable" stopped, in plain words; shown in Activity, never raw errors. */
     private var indexPauseReason: String? = null
@@ -338,7 +330,7 @@ class RecoveryActivity : Activity() {
     private val cleanupReviews = mutableMapOf<String, CleanupReview>()
     private fun reviewKey(item: Recovery.Item) = Triple(item.path, item.bytes, item.modified)
 
-    private var receipts = emptyList<OffloadJournal.Entry>()
+    internal var receipts = emptyList<OffloadJournal.Entry>()
     private val tabs = linkedMapOf<String, Button>()
     private val taskGatedPages = setOf("Goals", "Copies", "Cleanup", "Index", "Home")
     @Volatile internal var page = "Home"
@@ -356,25 +348,25 @@ class RecoveryActivity : Activity() {
     /** Holds the file-change lane busy until [release] returns, as a Drive check or a move would. */
     internal fun holdMutationLaneForTest(release: () -> Unit) = runLaneTask(TaskLane.MUTATION, "Checking Drive account…") { release() }
     internal fun isMutationBusyForTest(): Boolean = laneBusy(TaskLane.MUTATION)
-    @Volatile private var folder = ""
+    @Volatile internal var folder = ""
     private var sizeSort = false
-    private var folderSortMenuOpen = false
-    private var folderSort = Recovery.SortOrder.NAME_ASC
-    private var largestSortMenuOpen = false
-    private var largestSort = Recovery.SortOrder.SIZE_DESC
+    internal var folderSortMenuOpen = false
+    internal var folderSort = Recovery.SortOrder.NAME_ASC
+    internal var largestSortMenuOpen = false
+    internal var largestSort = Recovery.SortOrder.SIZE_DESC
     internal var limit = 80
-    private var localHits = emptyList<Match>()
-    private var searchScope = Recovery.SearchScope()
-    private var resultScope = Recovery.SearchScope()
-    private var searchSort = Recovery.SortOrder.RELEVANCE
-    private var sortMenuOpen = false
-    private var searchTerm = ""
-    private var searchDetail = ""
-    @Volatile private var contentMatches = emptyList<Match>()
-    private var searchWake: java.util.concurrent.Semaphore? = null
+    internal var localHits = emptyList<Match>()
+    internal var searchScope = Recovery.SearchScope()
+    internal var resultScope = Recovery.SearchScope()
+    internal var searchSort = Recovery.SortOrder.RELEVANCE
+    internal var sortMenuOpen = false
+    internal var searchTerm = ""
+    internal var searchDetail = ""
+    @Volatile internal var contentMatches = emptyList<Match>()
+    internal var searchWake: java.util.concurrent.Semaphore? = null
     /** The name search's last catalog rows; read and written only on the single search thread. */
-    private var catalogRows: CatalogRows? = null
-    private data class CatalogRows(
+    internal var catalogRows: CatalogRows? = null
+    internal data class CatalogRows(
         val request: Long,
         val term: String,
         val scope: Recovery.SearchScope,
@@ -382,7 +374,7 @@ class RecoveryActivity : Activity() {
         val revision: Long,
         val result: FileCatalog.Results
     )
-    private var groupParent: ReviewGroup? = null
+    internal var groupParent: ReviewGroup? = null
     private var aiGroups = emptyList<ReviewGroup>()
     private var groupDetail = ""
     /** What the last Claude organize attempt ended with, kept on the page (the status strip is often showing indexing). */
@@ -397,17 +389,11 @@ class RecoveryActivity : Activity() {
     }
     private data class GroupsOutcome(val failed: Boolean, val text: String, val sent: Boolean = false)
     private class GroupsLive(val title: TextView, val detail: TextView, val bar: ProgressBar)
-    private var openedGroup: ReviewGroup? = null
+    internal var openedGroup: ReviewGroup? = null
     internal var duplicates: Recovery.DuplicateScan? = null
     private var deviceIndexReport = ""
-    private val selected = linkedMapOf<String, Recovery.Item>()
-    private val selectedFolders = linkedSetOf<String>()
-
-    private fun hasSelection(): Boolean = selected.isNotEmpty() || selectedFolders.isNotEmpty()
-    private fun clearSelection() {
-        selected.clear()
-        selectedFolders.clear()
-    }
+    internal val selected = linkedMapOf<String, Recovery.Item>()
+    internal val selectedFolders = linkedSetOf<String>()
 
     private var pendingListFirst = -1
     private var pendingListOffset = 0
@@ -428,7 +414,7 @@ class RecoveryActivity : Activity() {
     private var draftGoalText: String = ""
     private var goalScopeFolder: String = ""
 
-    private data class Match(
+    internal data class Match(
         val item: Recovery.Item,
         val evidence: String = "",
         val part: String = "",
@@ -951,7 +937,7 @@ class RecoveryActivity : Activity() {
         pendingScrollY = state.getInt("scrollY", 0)
     }
 
-    private fun captureListScroll() {
+    internal fun captureListScroll() {
         if (!uiReady || listEntries.isEmpty()) return
         val active = activeFileView()
         // A list that has not been laid out reports position 0. Don't let that wipe a saved position.
@@ -1740,7 +1726,7 @@ class RecoveryActivity : Activity() {
         }
     }
 
-    private fun switch(name: String) {
+    internal fun switch(name: String) {
         // An idle one-off message belongs to the page it came from. Pause and finish notices stay:
         // they describe the whole app and the pause one carries Resume.
         if (name != page && !anyLaneBusy() && !searching && !contentSearching && !analyzing &&
@@ -1758,15 +1744,6 @@ class RecoveryActivity : Activity() {
         if (name == "Largest") refreshCatalogView()
         if (name == "Drive") loadLocalReceipts(reconcile = false)
         if (name == "Index") refreshIndexOverview()
-    }
-
-    private fun cancelSearch() {
-        searchGeneration++
-        queryGeneration++
-        searchJob?.cancel(true)
-        contentSearchJob?.cancel(true)
-        searching = false
-        contentSearching = false
     }
 
     private fun prioritizedActiveLane(): TaskLane? {
@@ -1876,7 +1853,7 @@ class RecoveryActivity : Activity() {
         refreshWork()
     }
 
-    private fun refreshWork() {
+    internal fun refreshWork() {
         if (!::statusStrip.isInitialized) return
         val driveRunning = DriveTransferService.isRunning()
         val activeLane = prioritizedActiveLane()
@@ -2198,7 +2175,7 @@ class RecoveryActivity : Activity() {
         return row
     }
 
-    private fun invalidateBrowse() {
+    internal fun invalidateBrowse() {
         browseGeneration++
         browseJob?.cancel(true)
         listingPath = null
@@ -2208,96 +2185,9 @@ class RecoveryActivity : Activity() {
         browseFolders = emptyMap()
     }
 
-    private fun loadDirectory(path: String) {
-        // A load dropped by stopAll() or a permission change must not block the next one.
-        if (loadingPath == path && browseJob?.isDone == false) return
-        browseJob?.cancel(true)
-        val generation = ++browseGeneration
-        loadingPath = path
-        browseJob = browseWorker.submit {
-            val result = try {
-                Result.success(Recovery.list(storageRoot(), path))
-            } catch (e: Throwable) {
-                val message = if (e is OutOfMemoryError) "This folder has too many files to open at once." else e.message
-                Result.failure(if (message.isNullOrBlank()) e else RuntimeException(message, e))
-            }
-            // Show the folder as soon as the disk listing is back. Folder sizes come from the catalog
-            // afterwards, on their own worker, so a slow query or a running scan never holds up the list.
-            ui {
-                if (generation == browseGeneration && granted()) {
-                    loadingPath = null
-                    if (listingPath != path) browseFolders = lastKnownTotals(path)
-                    listingPath = path
-                    listing = result.getOrNull()
-                    listingError = result.exceptionOrNull()?.message
-                    if (page == "Files" && folder == path) render(false)
-                }
-            }
-            if (result.isSuccess) loadFolderTotals(path, generation)
-        }
-    }
-
-    private fun loadFolderTotals(path: String, generation: Long) {
-        catalogWorker.submit {
-            if (generation != browseGeneration) return@submit
-            beforeFolderTotalsForTest?.invoke()
-            val totals = try {
-                files.folderTotals(path, includeCompletedZero = true).associateBy { it.path }
-            } catch (_: Throwable) {
-                return@submit
-            }
-            ui {
-                folderTotalsSeen[path] = totals
-                if (generation == browseGeneration && granted() && listingPath == path && totals != browseFolders) {
-                    browseFolders = totals
-                    if (page == "Files" && folder == path) render(false)
-                }
-            }
-        }
-    }
-
     private fun refreshLiveDriveBanner() {
         if (!::liveDriveBanner.isInitialized) return
         liveDriveBanner.bind(driveTransferState, visibleOnCurrentPage = page != "Drive")
-    }
-
-    private fun knownFolderBytes(relPath: String): Long? =
-        browseFolders[relPath]?.bytes ?: homeFolders.firstOrNull { it.path == relPath }?.bytes
-
-    /** Pages that list files you can select; elsewhere the bar would cover the page's own buttons. */
-    private fun selectionPage(): Boolean =
-        openedGroup != null || page in setOf("Files", "Search", "Largest", "Copies", "Cleanup", "Groups")
-
-    private fun updateSelectionBar() {
-        // The selection is kept when you leave; the bar comes back on the next file list.
-        val vis = if (!hasSelection() || !selectionPage()) View.GONE else View.VISIBLE
-        selectionBar.visibility = vis
-        selectionDivider.visibility = vis
-        if (!hasSelection()) return
-        val fileBytes = selected.values.sumOf { it.bytes }
-        if (selectedFolders.isEmpty()) {
-            selectionLabel.text = "${selected.size} selected · ${bytes(fileBytes)}"
-            return
-        }
-        var folderBytes = 0L
-        var allFoldersKnown = true
-        for (rel in selectedFolders) {
-            val kb = knownFolderBytes(rel)
-            if (kb == null) allFoldersKnown = false else folderBytes += kb
-        }
-        selectionLabel.text = buildString {
-            append(UiKit.plural(selectedFolders.size, "folder"))
-            if (selected.isEmpty()) {
-                // The bar already says this is a selection; the cover needs the room for the size.
-                if (UiKit.headerFitsSearch(this@RecoveryActivity)) append(" selected")
-                if (allFoldersKnown && folderBytes > 0L) append(" · ").append(bytes(folderBytes))
-            } else {
-                append(", ").append(UiKit.plural(selected.size, "file"))
-                val total = folderBytes + fileBytes
-                if (allFoldersKnown && total > 0L) append(" · ").append(bytes(total))
-                else if (fileBytes > 0L) append(" · ").append(bytes(fileBytes)).append("+")
-            }
-        }
     }
 
     private fun openSearchField() {
@@ -2802,32 +2692,9 @@ class RecoveryActivity : Activity() {
         return valueLabel
     }
 
-    private fun publishFileEntries() {
-        publishedEntries = listEntries
-        fileAdapter.notifyDataSetChanged()
-        gridAdapter.notifyDataSetChanged()
-    }
+    internal val shortDateFormat = java.text.SimpleDateFormat("MMM d, yyyy", Locale.US)
 
-    private fun toggleFileView() {
-        if (!granted() || listPanel.visibility != View.VISIBLE) return
-        captureListScroll()
-        gridMode = !gridMode
-        getSharedPreferences("file_presentation", MODE_PRIVATE).edit().putBoolean("grid", gridMode).apply()
-        render(false)
-    }
-
-    private fun viewModeButton(): Button =
-        UiKit.chip(this, if (gridMode) "Grid" else "List", selected = true) { toggleFileView() }.apply {
-            contentDescription = if (gridMode) {
-                "View, currently grid. Switch to list"
-            } else {
-                "View, currently list. Switch to grid"
-            }
-        }
-
-    private val shortDateFormat = java.text.SimpleDateFormat("MMM d, yyyy", Locale.US)
-
-    private class FolderRowHolder(
+    internal class FolderRowHolder(
         val outer: LinearLayout,
         val row: LinearLayout,
         val checkbox: CheckBox,
@@ -2839,7 +2706,7 @@ class RecoveryActivity : Activity() {
         val table: Boolean
     )
 
-    private class FileRowHolder(
+    internal class FileRowHolder(
         val outer: LinearLayout,
         val row: LinearLayout,
         val checkbox: CheckBox,
@@ -2854,7 +2721,7 @@ class RecoveryActivity : Activity() {
         val table: Boolean
     )
 
-    private class GridTileHolder(
+    internal class GridTileHolder(
         val tile: LinearLayout,
         val typeLabel: TextView,
         val checkbox: CheckBox,
@@ -2866,1193 +2733,14 @@ class RecoveryActivity : Activity() {
     )
 
     /** Name medium weight, like a desktop file list; bold everywhere read as a toy. */
-    private val rowNameFace: Typeface by lazy { Typeface.create("sans-serif-medium", Typeface.NORMAL) }
+    internal val rowNameFace: Typeface by lazy { Typeface.create("sans-serif-medium", Typeface.NORMAL) }
 
-    /** One-line rows with right-aligned columns once the screen has the width (Fold inner). */
-    private fun tableRows(): Boolean = UiKit.headerFitsSearch(this) && !twoColumnList()
-
-    /** Tablet widths split the list in two; each half is too narrow for table columns. */
-    private fun twoColumnList(): Boolean = resources.configuration.screenWidthDp >= 840
-
-    /**
-     * The checkbox and the icon beside it form one selection target the full height of the row,
-     * so a compact row still has a tap area (~70dp wide) that selects instead of opening.
-     */
-    private fun selectZone(checkbox: CheckBox, icon: ImageView): LinearLayout =
-        UiKit.horizontal(this).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            addView(checkbox, LinearLayout.LayoutParams(dp(36), dp(36)))
-            addView(icon, LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginStart = dp(4); marginEnd = dp(10) })
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            setOnClickListener { checkbox.toggle() }
-        }
-
-    private fun createFolderRowHolder(): FolderRowHolder {
-        val table = tableRows()
-        val outer = UiKit.vertical(this)
-        val row = UiKit.horizontal(this).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(if (table) 36 else 40)
-            setPadding(0, if (table) 0 else dp(2), dp(6), if (table) 0 else dp(2))
-        }
-        val checkbox = CheckBox(this).apply {
-            buttonTintList = ColorStateList.valueOf(UiKit.ACCENT)
-        }
-        row.addView(
-            selectZone(checkbox, UiKit.icon(this, R.drawable.ic_folder_outline, UiKit.FOLDER_TINT)),
-            LinearLayout.LayoutParams(-2, -1)
-        )
-        val nameLabel = UiKit.label(this, "", 14f, UiKit.INK).apply {
-            typeface = rowNameFace
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-            setLineSpacing(0f, 1f)
-        }
-        val countLabel = UiKit.label(this, "", if (table) 12f else 11.5f, UiKit.MUTED).apply {
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-            setLineSpacing(0f, 1f)
-        }
-        val sizeLabel = UiKit.label(this, "", 12.5f, UiKit.INK).apply {
-            maxLines = 1
-            gravity = Gravity.END
-            setLineSpacing(0f, 1f)
-        }
-        if (table) {
-            row.addView(nameLabel, LinearLayout.LayoutParams(0, -2, 1f))
-            countLabel.gravity = Gravity.END
-            row.addView(countLabel, LinearLayout.LayoutParams(dp(88), -2).apply { marginStart = dp(8) })
-            row.addView(sizeLabel, LinearLayout.LayoutParams(dp(80), -2).apply { marginStart = dp(8) })
-        } else {
-            val details = UiKit.vertical(this)
-            details.addView(nameLabel)
-            details.addView(countLabel)
-            row.addView(details, LinearLayout.LayoutParams(0, -2, 1f))
-            row.addView(sizeLabel, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
-        }
-        outer.addView(row)
-        val meter = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-            max = 1000
-            progressTintList = ColorStateList.valueOf(UiKit.FOLDER_TINT)
-            progressBackgroundTintList = ColorStateList.valueOf(UiKit.RAISED)
-            contentDescription = "Relative folder size"
-            visibility = View.GONE
-        }
-        outer.addView(meter, LinearLayout.LayoutParams(-1, dp(3)).apply {
-            marginStart = dp(34)
-            marginEnd = dp(6)
-            bottomMargin = dp(6)
-        })
-        val divider = UiKit.divider(this).apply { alpha = 0.6f }
-        outer.addView(divider, LinearLayout.LayoutParams(-1, dp(1)).apply { marginStart = dp(40) })
-        val holder = FolderRowHolder(outer, row, checkbox, nameLabel, countLabel, sizeLabel, meter, divider, table)
-        outer.tag = holder
-        return holder
-    }
-
-    private fun bindFolderRowHolder(
-        holder: FolderRowHolder,
-        path: String,
-        isHome: Boolean,
-        sizeFraction: Double?,
-        showDivider: Boolean
-    ) {
-        val total = if (isHome) homeFolders.firstOrNull { it.path == path } else browseFolders[path]
-        val isChosen = !isHome && path in selectedFolders
-        holder.row.background = UiKit.rippleRound(this, if (isHome) UiKit.SURFACE else if (isChosen) UiKit.RAISED else UiKit.BG, 8)
-        holder.checkbox.setOnCheckedChangeListener(null)
-        // Home lists folders to open, not to select: there the icon is part of the row's tap.
-        (holder.checkbox.parent as? View)?.let { zone ->
-            if (isHome) {
-                zone.setOnClickListener(null)
-                zone.isClickable = false
-            } else {
-                zone.setOnClickListener { holder.checkbox.toggle() }
-            }
-        }
-        if (isHome) {
-            holder.checkbox.visibility = View.GONE
-            holder.checkbox.isChecked = false
-            holder.checkbox.contentDescription = null
-        } else {
-            holder.checkbox.visibility = View.VISIBLE
-            holder.checkbox.isChecked = isChosen
-            holder.checkbox.contentDescription = "Select folder " + path.substringAfterLast('/')
-            holder.checkbox.setOnCheckedChangeListener { _, checked ->
-                if (checked) selectedFolders.add(path) else selectedFolders.remove(path)
-                holder.row.background = UiKit.rippleRound(this, if (checked) UiKit.RAISED else UiKit.BG, 8)
-                updateSelectionBar()
-            }
-        }
-        holder.nameLabel.text = path.substringAfterLast('/')
-        holder.countLabel.text = when {
-            total != null -> counted(total.count, "file")
-            // The table column is 88dp: the long words were cut to "Calculating si…" on the inner screen.
-            analyzing -> if (holder.table) "Counting…" else "Calculating size…"
-            else -> "Size unknown"
-        }
-        if (total != null && total.count > 0) {
-            holder.sizeLabel.text = bytes(total.bytes)
-            holder.sizeLabel.visibility = View.VISIBLE
-        } else {
-            holder.sizeLabel.text = ""
-            holder.sizeLabel.visibility = if (holder.table) View.INVISIBLE else View.GONE
-        }
-        if (sizeFraction != null) {
-            holder.meter.progress = (sizeFraction * 1000).toInt().coerceIn(0, 1000)
-            holder.meter.visibility = View.VISIBLE
-        } else {
-            holder.meter.visibility = View.GONE
-        }
-        holder.divider.visibility = if (showDivider) View.VISIBLE else View.GONE
-        holder.row.setOnClickListener {
-            if (!isHome && hasSelection()) {
-                holder.checkbox.isChecked = !holder.checkbox.isChecked
-            } else {
-                folder = path
-                page = "Files"
-                openedGroup = null
-                groupParent = null
-                limit = 80
-                render()
-            }
-        }
-        if (!isHome) {
-            holder.row.setOnLongClickListener {
-                holder.checkbox.isChecked = !holder.checkbox.isChecked
-                true
-            }
-        } else {
-            holder.row.setOnLongClickListener(null)
-        }
-    }
-
-    private fun createFileRowHolder(): FileRowHolder {
-        val table = tableRows()
-        val outer = UiKit.vertical(this)
-        val row = UiKit.horizontal(this).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(if (table) 36 else 40)
-            setPadding(0, if (table) 0 else dp(3), dp(6), if (table) 0 else dp(3))
-        }
-        val checkbox = CheckBox(this).apply {
-            buttonTintList = ColorStateList.valueOf(UiKit.ACCENT)
-        }
-        val iconBadge = UiKit.icon(this, R.drawable.ic_file_outline, UiKit.FILE_TINT)
-        row.addView(selectZone(checkbox, iconBadge), LinearLayout.LayoutParams(-2, -1))
-        // Narrow (cover): name may take two lines, details below. Wide: one line, details in
-        // right-aligned columns like a desktop file list.
-        val nameLabel = UiKit.label(this, "", 14f, UiKit.INK).apply {
-            typeface = rowNameFace
-            maxLines = if (table) 1 else 2
-            ellipsize = if (table) TextUtils.TruncateAt.MIDDLE else TextUtils.TruncateAt.END
-            setLineSpacing(0f, 1f)
-            breakStrategy = android.text.Layout.BREAK_STRATEGY_BALANCED
-            hyphenationFrequency = android.text.Layout.HYPHENATION_FREQUENCY_NONE
-        }
-        val metaRow = UiKit.horizontal(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        val pathLabel = UiKit.label(this, "", if (table) 12f else 11.5f, UiKit.MUTED).apply {
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.MIDDLE
-            setLineSpacing(0f, 1f)
-            if (table) gravity = Gravity.END
-        }
-        val sizeLabel = UiKit.label(this, "", if (table) 12.5f else 11.5f, UiKit.INK).apply {
-            maxLines = 1
-            gravity = Gravity.END
-            setLineSpacing(0f, 1f)
-        }
-        val typeTag = UiKit.label(this, "", 10.5f, UiKit.MUTED, bold = true).apply {
-            gravity = Gravity.END
-            maxLines = 1
-            setLineSpacing(0f, 1f)
-        }
-        metaRow.addView(pathLabel, LinearLayout.LayoutParams(0, -2, 1f))
-        if (table) {
-            metaRow.addView(sizeLabel, LinearLayout.LayoutParams(dp(80), -2).apply { marginStart = dp(8) })
-            metaRow.addView(typeTag, LinearLayout.LayoutParams(dp(44), -2).apply { marginStart = dp(6) })
-            row.addView(nameLabel, LinearLayout.LayoutParams(0, -2, 1.1f))
-            row.addView(metaRow, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(8) })
-        } else {
-            metaRow.addView(sizeLabel, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
-            metaRow.addView(typeTag, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(6) })
-            val details = UiKit.vertical(this)
-            details.addView(nameLabel, LinearLayout.LayoutParams(-1, -2))
-            details.addView(metaRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(1) })
-            row.addView(details, LinearLayout.LayoutParams(0, -2, 1f))
-        }
-        outer.addView(row)
-        val matchHeader = UiKit.label(this, "", 11f, UiKit.ACCENT, bold = true).apply {
-            setPadding(dp(40), dp(2), 0, 0)
-            visibility = View.GONE
-        }
-        val matchBody = UiKit.label(this, "", 12f, UiKit.MUTED).apply {
-            setPadding(dp(40), dp(2), dp(8), dp(6))
-            maxLines = 4
-            ellipsize = TextUtils.TruncateAt.END
-            visibility = View.GONE
-        }
-        outer.addView(matchHeader)
-        outer.addView(matchBody)
-        val divider = UiKit.divider(this).apply { alpha = 0.6f }
-        outer.addView(divider, LinearLayout.LayoutParams(-1, dp(1)).apply { marginStart = dp(40) })
-        val holder = FileRowHolder(outer, row, checkbox, iconBadge, nameLabel, pathLabel, sizeLabel, typeTag, matchHeader, matchBody, divider, table)
-        outer.tag = holder
-        return holder
-    }
-
-    private fun bindFileRowHolder(
-        holder: FileRowHolder,
-        match: Match,
-        showPath: Boolean,
-        showDivider: Boolean
-    ) {
-        val item = match.item
-        val isChosen = selected.containsKey(item.path)
-        val vis = UiKit.fileVisual(item.path)
-        holder.row.background = UiKit.rippleRound(this, if (isChosen) UiKit.RAISED else UiKit.BG, 8)
-        holder.checkbox.setOnCheckedChangeListener(null)
-        holder.checkbox.isChecked = isChosen
-        holder.checkbox.contentDescription = "Select " + item.file.name
-        holder.checkbox.setOnCheckedChangeListener { _, checked ->
-            if (checked) selected[item.path] = item else selected.remove(item.path)
-            holder.row.background = UiKit.rippleRound(this, if (checked) UiKit.RAISED else UiKit.BG, 8)
-            updateSelectionBar()
-        }
-        holder.iconBadge.setImageResource(vis.iconRes)
-        holder.iconBadge.setColorFilter(vis.tint)
-        holder.nameLabel.text = item.file.name
-        val datePart = if (item.modified > 0L) synchronized(shortDateFormat) { shortDateFormat.format(java.util.Date(item.modified)) } else ""
-        val parentFolder = item.path.substringBeforeLast('/', "Internal storage")
-        if (page == "Files") {
-            bindFilesSortValue(holder, item, vis, datePart)
-        } else {
-            holder.pathLabel.ellipsize = if (holder.table && showPath) TextUtils.TruncateAt.START else TextUtils.TruncateAt.MIDDLE
-            holder.pathLabel.text = when {
-                // Table column is narrow: the folder path alone, its end (the nearest folder) kept.
-                holder.table && showPath -> parentFolder
-                showPath && datePart.isNotEmpty() -> "$parentFolder · $datePart"
-                showPath -> parentFolder
-                datePart.isNotEmpty() -> datePart
-                else -> vis.tag
-            }
-            holder.pathLabel.visibility = View.VISIBLE
-            holder.sizeLabel.text = bytes(item.bytes)
-            holder.sizeLabel.setTextColor(if (item.bytes >= 100L * 1024L * 1024L) UiKit.ACCENT else UiKit.INK)
-            holder.typeTag.text = vis.tag
-            holder.typeTag.setTextColor(vis.tint)
-        }
-        holder.row.setOnClickListener {
-            if (hasSelection()) holder.checkbox.isChecked = !holder.checkbox.isChecked else open(item)
-        }
-        holder.row.isClickable = true
-        holder.row.setOnLongClickListener {
-            holder.checkbox.isChecked = !holder.checkbox.isChecked
-            true
-        }
-        if (match.evidence.isNotBlank()) {
-            holder.matchHeader.text = (if (match.semantic) "Smart match · " else "Text match · ") + match.part.ifBlank { "Inside file" }
-            holder.matchHeader.visibility = View.VISIBLE
-            holder.matchBody.text = match.evidence.take(260)
-            holder.matchBody.visibility = View.VISIBLE
-        } else {
-            holder.matchHeader.visibility = View.GONE
-            holder.matchBody.visibility = View.GONE
-        }
-        holder.divider.visibility = if (showDivider) View.VISIBLE else View.GONE
-    }
-
-    private fun createGridTileHolder(): GridTileHolder {
-        // Top: icon, type and size, checkbox. Below: the name across the whole tile, so long
-        // file names wrap in two even lines instead of being squeezed beside the checkbox.
-        val tile = UiKit.vertical(this).apply {
-            gravity = Gravity.START
-            setPadding(dp(8), 0, 0, dp(6))
-        }
-        val top = UiKit.horizontal(this).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(UiKit.CONTROL)
-        }
-        val iconView = ImageView(this)
-        top.addView(iconView, LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(6) })
-        val typeLabel = UiKit.label(this, "", 10.5f, UiKit.MUTED).apply {
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-            setPadding(0, 0, dp(5), 0)
-        }
-        val metadata = UiKit.vertical(this)
-        val properties = UiKit.horizontal(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        properties.addView(typeLabel, LinearLayout.LayoutParams(-2, -2))
-        val sizeLabel = UiKit.label(this, "", 11.5f, UiKit.INK, bold = true).apply {
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-        }
-        properties.addView(sizeLabel, LinearLayout.LayoutParams(0, -2, 1f))
-        metadata.addView(properties)
-        val subLabel = UiKit.label(this, "", 10.5f, UiKit.MUTED).apply {
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.MIDDLE
-            setPadding(0, 0, dp(2), 0)
-        }
-        metadata.addView(subLabel, LinearLayout.LayoutParams(-1, -2))
-
-        top.addView(metadata, LinearLayout.LayoutParams(0, -2, 1f))
-        val checkbox = CheckBox(this).apply {
-            buttonTintList = ColorStateList.valueOf(UiKit.ACCENT)
-        }
-        top.addView(checkbox, LinearLayout.LayoutParams(dp(UiKit.CONTROL), dp(UiKit.CONTROL)))
-        tile.addView(top, LinearLayout.LayoutParams(-1, -2))
-
-        val nameLabel = UiKit.label(this, "", 13f, UiKit.INK, bold = true).apply {
-            minLines = 2
-            maxLines = 2
-            ellipsize = TextUtils.TruncateAt.END
-            breakStrategy = android.text.Layout.BREAK_STRATEGY_BALANCED
-            hyphenationFrequency = android.text.Layout.HYPHENATION_FREQUENCY_NONE
-            gravity = Gravity.START
-            setPadding(0, 0, dp(10), 0)
-        }
-        tile.addView(nameLabel, LinearLayout.LayoutParams(-1, -2))
-        val matchLabel = UiKit.label(this, "", 11f, UiKit.ACCENT, bold = true).apply {
-            gravity = Gravity.START
-            setPadding(0, dp(2), 0, 0)
-            visibility = View.GONE
-        }
-        tile.addView(matchLabel, LinearLayout.LayoutParams(-1, LinearLayout.LayoutParams.WRAP_CONTENT))
-        val holder = GridTileHolder(tile, typeLabel, checkbox, iconView, nameLabel, sizeLabel, subLabel, matchLabel)
-        tile.tag = holder
-        return holder
-    }
-
-    private fun bindGridTileHolder(holder: GridTileHolder, entry: ListEntry) {
-        val entryRow = entry as? ListEntry.Entry
-        val match = entryRow?.match
-        val item = match?.item
-        val path = if (entry is ListEntry.Folder) entry.path else requireNotNull(item).path
-        val folderEntry = entry is ListEntry.Folder
-        val total = if (folderEntry) browseFolders[path] else null
-        val chosen = if (folderEntry) path in selectedFolders else (item != null && selected.containsKey(path))
-
-        holder.tile.background = UiKit.rippleRound(this, if (chosen) UiKit.RAISED else UiKit.SURFACE, 6, if (chosen) UiKit.ACCENT else UiKit.LINE)
-        if (folderEntry) {
-            holder.typeLabel.visibility = View.GONE
-            holder.iconView.setImageResource(R.drawable.ic_folder_outline)
-            holder.iconView.imageTintList = ColorStateList.valueOf(UiKit.FOLDER_TINT)
-        } else {
-            val vis = UiKit.fileVisual(path)
-            holder.typeLabel.visibility = View.VISIBLE
-            holder.typeLabel.text = vis.tag
-            holder.typeLabel.setTextColor(vis.tint)
-            holder.iconView.setImageResource(vis.iconRes)
-            holder.iconView.imageTintList = ColorStateList.valueOf(vis.tint)
-        }
-
-        holder.checkbox.setOnCheckedChangeListener(null)
-        holder.checkbox.visibility = View.VISIBLE
-        holder.checkbox.isChecked = chosen
-        holder.checkbox.contentDescription = if (folderEntry) "Select folder " + path.substringAfterLast('/') else "Select " + item!!.file.name
-        holder.checkbox.setOnCheckedChangeListener { _, checked ->
-            if (folderEntry) {
-                if (checked) selectedFolders.add(path) else selectedFolders.remove(path)
-            } else if (item != null) {
-                if (checked) selected[path] = item else selected.remove(path)
-            }
-            holder.tile.background = UiKit.rippleRound(this, if (checked) UiKit.RAISED else UiKit.SURFACE, 6, if (checked) UiKit.ACCENT else UiKit.LINE)
-            updateSelectionBar()
-        }
-        holder.nameLabel.text = UiKit.wrappableName(path.substringAfterLast('/'))
-        when {
-            !folderEntry -> {
-                val b = item!!.bytes
-                val datePart = if (item.modified > 0L) synchronized(shortDateFormat) { shortDateFormat.format(java.util.Date(item.modified)) } else ""
-                val sizeText = bytes(b)
-                if (page == "Files" && (folderSort == Recovery.SortOrder.DATE_ASC || folderSort == Recovery.SortOrder.DATE_DESC)) {
-                    holder.sizeLabel.text = datePart.ifEmpty { "No date" }
-                    holder.sizeLabel.setTextColor(UiKit.ACCENT)
-                    holder.subLabel.text = sizeText
-                    holder.subLabel.visibility = View.VISIBLE
-                } else if (page == "Files" && (folderSort == Recovery.SortOrder.TYPE_ASC || folderSort == Recovery.SortOrder.TYPE_DESC)) {
-                    holder.sizeLabel.text = holder.typeLabel.text
-                    holder.sizeLabel.setTextColor(holder.typeLabel.currentTextColor)
-                    holder.subLabel.text = sizeText
-                    holder.subLabel.visibility = View.VISIBLE
-                } else {
-                    holder.sizeLabel.text = sizeText
-                    holder.sizeLabel.setTextColor(
-                        if (page == "Files" && (folderSort == Recovery.SortOrder.SIZE_ASC || folderSort == Recovery.SortOrder.SIZE_DESC)) UiKit.ACCENT
-                        else if (b >= 100L * 1024L * 1024L) UiKit.ACCENT else UiKit.INK
-                    )
-                    if (entryRow?.showPath == true) {
-                        holder.subLabel.text = path.substringBeforeLast('/', "Internal storage")
-                        holder.subLabel.visibility = View.VISIBLE
-                    } else if (datePart.isNotEmpty()) {
-                        holder.subLabel.text = datePart
-                        holder.subLabel.visibility = View.VISIBLE
-                    } else {
-                        holder.subLabel.visibility = View.GONE
-                    }
-                }
-            }
-            // Use the same metadata area for files and folders, leaving the full width for names.
-            total != null && total.count == 0L -> {
-                holder.sizeLabel.text = ""
-                holder.subLabel.text = "0 files"
-                holder.subLabel.visibility = View.VISIBLE
-            }
-            total != null -> {
-                holder.sizeLabel.text = bytes(total.bytes)
-                holder.sizeLabel.setTextColor(UiKit.INK)
-                holder.subLabel.text = UiKit.plural(total.count, "file")
-                holder.subLabel.visibility = View.VISIBLE
-            }
-            analyzing -> {
-                holder.sizeLabel.text = ""
-                holder.subLabel.text = "Calculating…"
-                holder.subLabel.visibility = View.VISIBLE
-            }
-            else -> {
-                holder.sizeLabel.text = ""
-                holder.subLabel.text = "Folder"
-                holder.subLabel.visibility = View.VISIBLE
-            }
-        }
-        if (match != null && match.evidence.isNotBlank()) {
-            holder.matchLabel.text = if (match.semantic) "Smart match" else "Text match"
-            holder.matchLabel.visibility = View.VISIBLE
-        } else {
-            holder.matchLabel.visibility = View.GONE
-        }
-        holder.tile.setOnClickListener {
-            if (hasSelection()) {
-                holder.checkbox.isChecked = !holder.checkbox.isChecked
-            } else if (folderEntry) {
-                folder = path
-                page = "Files"
-                openedGroup = null
-                groupParent = null
-                limit = 80
-                render()
-            } else {
-                open(item!!)
-            }
-        }
-        holder.tile.setOnLongClickListener {
-            holder.checkbox.isChecked = !holder.checkbox.isChecked
-            true
-        }
-    }
-
-    private fun folderEntries(data: Recovery.Directory): List<ListEntry> {
-        val order = folderSort
-        val name = compareBy<String> { it.substringAfterLast('/').lowercase(Locale.ROOT) }.thenBy { it }
-        val folders = when (order) {
-            Recovery.SortOrder.SIZE_DESC, Recovery.SortOrder.SIZE_ASC -> {
-                val direction = if (order == Recovery.SortOrder.SIZE_DESC) -1 else 1
-                data.folders.sortedWith(
-                    compareBy<String> { browseFolders[it] == null }
-                        .thenComparator { left, right ->
-                            val l = browseFolders[left]?.bytes
-                            val r = browseFolders[right]?.bytes
-                            if (l != null && r != null) direction * l.compareTo(r) else 0
-                        }
-                        .then(name)
-                )
-            }
-            Recovery.SortOrder.NAME_DESC -> data.folders.sortedWith(name.reversed())
-            else -> data.folders.sortedWith(name)
-        }
-        val items = order.sorted(data.items) { it }
-        return folders.map { ListEntry.Folder(it) } + items.map { ListEntry.Entry(Match(it), showPath = false) }
-    }
-
-    private fun counted(n: Long, singular: String): String {
+    internal fun counted(n: Long, singular: String): String {
         val word = if (n == 1L) singular else "${singular}s"
         return "${WorkStatus.count(n)} $word"
     }
 
-    private fun counted(n: Int, singular: String): String = counted(n.toLong(), singular)
-
-    private fun setFolderSort(order: Recovery.SortOrder) {
-        folderSort = order
-        getSharedPreferences("file_presentation", MODE_PRIVATE).edit().putString("folder_sort", order.name).apply()
-    }
-
-    /** Field named on the Files sort chip. Direction lives in the arrow, not a second control. */
-    private fun filesSortField(order: Recovery.SortOrder): String = when (order) {
-        Recovery.SortOrder.NAME_ASC, Recovery.SortOrder.NAME_DESC -> "Name"
-        Recovery.SortOrder.SIZE_ASC, Recovery.SortOrder.SIZE_DESC -> "Size"
-        Recovery.SortOrder.DATE_ASC, Recovery.SortOrder.DATE_DESC -> "Date"
-        Recovery.SortOrder.TYPE_ASC, Recovery.SortOrder.TYPE_DESC -> "Type"
-        Recovery.SortOrder.RELEVANCE, Recovery.SortOrder.PATH_ASC -> "Name"
-    }
-
-    private fun filesSortPointsUp(order: Recovery.SortOrder): Boolean = when (order) {
-        Recovery.SortOrder.NAME_ASC, Recovery.SortOrder.SIZE_ASC,
-        Recovery.SortOrder.DATE_ASC, Recovery.SortOrder.TYPE_ASC -> true
-        Recovery.SortOrder.NAME_DESC, Recovery.SortOrder.SIZE_DESC,
-        Recovery.SortOrder.DATE_DESC, Recovery.SortOrder.TYPE_DESC,
-        Recovery.SortOrder.RELEVANCE, Recovery.SortOrder.PATH_ASC -> false
-    }
-
-    private fun filesSortChipText(order: Recovery.SortOrder): String =
-        filesSortField(order) + " " + if (filesSortPointsUp(order)) "↑" else "↓"
-
-    private fun flipFolderSort(order: Recovery.SortOrder): Recovery.SortOrder = when (order) {
-        Recovery.SortOrder.NAME_ASC -> Recovery.SortOrder.NAME_DESC
-        Recovery.SortOrder.NAME_DESC -> Recovery.SortOrder.NAME_ASC
-        Recovery.SortOrder.SIZE_ASC -> Recovery.SortOrder.SIZE_DESC
-        Recovery.SortOrder.SIZE_DESC -> Recovery.SortOrder.SIZE_ASC
-        Recovery.SortOrder.DATE_ASC -> Recovery.SortOrder.DATE_DESC
-        Recovery.SortOrder.DATE_DESC -> Recovery.SortOrder.DATE_ASC
-        Recovery.SortOrder.TYPE_ASC -> Recovery.SortOrder.TYPE_DESC
-        Recovery.SortOrder.TYPE_DESC -> Recovery.SortOrder.TYPE_ASC
-        Recovery.SortOrder.RELEVANCE, Recovery.SortOrder.PATH_ASC -> order
-    }
-
-    private fun folderSortForField(field: String): Recovery.SortOrder {
-        if (filesSortField(folderSort) == field) return flipFolderSort(folderSort)
-        return when (field) {
-            "Size" -> Recovery.SortOrder.SIZE_DESC
-            "Date" -> Recovery.SortOrder.DATE_DESC
-            "Type" -> Recovery.SortOrder.TYPE_ASC
-            else -> Recovery.SortOrder.NAME_ASC
-        }
-    }
-
-    private fun filesViewChip(): Button = viewModeButton()
-
-    private fun setLargestSort(order: Recovery.SortOrder) {
-        largestSort = order
-        getSharedPreferences("file_presentation", MODE_PRIVATE).edit().putString("largest_sort", order.name).apply()
-    }
-
-    private fun listSortChipText(order: Recovery.SortOrder): String = when (order) {
-        Recovery.SortOrder.RELEVANCE -> "Best match"
-        Recovery.SortOrder.PATH_ASC -> "Folder"
-        Recovery.SortOrder.NAME_ASC, Recovery.SortOrder.NAME_DESC,
-        Recovery.SortOrder.SIZE_ASC, Recovery.SortOrder.SIZE_DESC,
-        Recovery.SortOrder.DATE_ASC, Recovery.SortOrder.DATE_DESC,
-        Recovery.SortOrder.TYPE_ASC, Recovery.SortOrder.TYPE_DESC -> filesSortChipText(order)
-    }
-
-    private fun listSortField(order: Recovery.SortOrder): String = when (order) {
-        Recovery.SortOrder.RELEVANCE -> "Best match"
-        Recovery.SortOrder.PATH_ASC -> "Folder"
-        Recovery.SortOrder.NAME_ASC, Recovery.SortOrder.NAME_DESC,
-        Recovery.SortOrder.SIZE_ASC, Recovery.SortOrder.SIZE_DESC,
-        Recovery.SortOrder.DATE_ASC, Recovery.SortOrder.DATE_DESC,
-        Recovery.SortOrder.TYPE_ASC, Recovery.SortOrder.TYPE_DESC -> filesSortField(order)
-    }
-
-    private fun sortFieldPanel(fields: List<String>, current: Recovery.SortOrder, onPick: (String) -> Unit): LinearLayout {
-        val panel = UiKit.vertical(this).apply {
-            background = UiKit.round(this@RecoveryActivity, UiKit.SURFACE, 16, UiKit.LINE)
-            setPadding(dp(8), dp(8), dp(8), dp(8))
-        }
-        panel.addView(UiKit.label(this, "Sort by", UiKit.TEXT_META, UiKit.MUTED, bold = true).apply {
-            setPadding(dp(4), 0, 0, dp(8))
-        })
-        val scroll = HorizontalScrollView(this).apply { isHorizontalFadingEdgeEnabled = true; setFadingEdgeLength(dp(32)); isHorizontalScrollBarEnabled = false }
-        val row = UiKit.horizontal(this)
-        val active = listSortField(current)
-        fields.forEachIndexed { index, field ->
-            row.addView(
-                UiKit.chip(this, field, selected = field == active) { onPick(field) },
-                LinearLayout.LayoutParams(-2, dp(UiKit.CONTROL)).apply { if (index > 0) marginStart = dp(8) }
-            )
-        }
-        scroll.addView(row)
-        panel.addView(scroll)
-        return panel
-    }
-
-    private fun pickListSort(current: Recovery.SortOrder, field: String): Recovery.SortOrder {
-        if (field == "Best match") return Recovery.SortOrder.RELEVANCE
-        if (field == "Folder") return Recovery.SortOrder.PATH_ASC
-        if (listSortField(current) == field) return flipFolderSort(current)
-        return when (field) {
-            "Size" -> Recovery.SortOrder.SIZE_DESC
-            "Date" -> Recovery.SortOrder.DATE_DESC
-            "Type" -> Recovery.SortOrder.TYPE_ASC
-            else -> Recovery.SortOrder.NAME_ASC
-        }
-    }
-
-    private fun showFilesOverflow() {
-        val d = UiKit.dialogBuilder(this)
-            .setTitle("Folder actions")
-            .setItems(arrayOf("New folder…", "Organize with Claude (paid)…", "Refresh folder")) { _, i ->
-                when (i) {
-                    0 -> promptCreateFolder(folder) { created -> folder = created; invalidateBrowse(); render() }
-                    1 -> group(folderScope = true)
-                    else -> { invalidateBrowse(); render(false) }
-                }
-            }
-            .create()
-        d.show()
-        UiKit.styleDialog(this, d)
-    }
-
-    private fun bindFilesSortValue(holder: FileRowHolder, item: Recovery.Item, vis: UiKit.FileVisual, datePart: String) {
-        val sizeText = bytes(item.bytes)
-        holder.pathLabel.ellipsize = TextUtils.TruncateAt.MIDDLE
-        when (folderSort) {
-            Recovery.SortOrder.SIZE_ASC, Recovery.SortOrder.SIZE_DESC -> {
-                holder.sizeLabel.text = sizeText
-                holder.sizeLabel.setTextColor(UiKit.ACCENT)
-                holder.pathLabel.text = datePart.ifEmpty { vis.tag }
-                holder.typeTag.text = ""
-            }
-            Recovery.SortOrder.DATE_ASC, Recovery.SortOrder.DATE_DESC -> {
-                holder.sizeLabel.text = datePart.ifEmpty { "No date" }
-                holder.sizeLabel.setTextColor(UiKit.ACCENT)
-                holder.pathLabel.text = sizeText
-                holder.typeTag.text = vis.tag
-                holder.typeTag.setTextColor(vis.tint)
-            }
-            Recovery.SortOrder.TYPE_ASC, Recovery.SortOrder.TYPE_DESC -> {
-                holder.sizeLabel.text = vis.tag
-                holder.sizeLabel.setTextColor(vis.tint)
-                holder.pathLabel.text = listOf(sizeText, datePart).filter { it.isNotEmpty() }.joinToString(" · ")
-                holder.typeTag.text = ""
-            }
-            Recovery.SortOrder.NAME_ASC, Recovery.SortOrder.NAME_DESC,
-            Recovery.SortOrder.RELEVANCE, Recovery.SortOrder.PATH_ASC -> {
-                holder.sizeLabel.text = sizeText
-                holder.sizeLabel.setTextColor(if (item.bytes >= 100L * 1024L * 1024L) UiKit.ACCENT else UiKit.INK)
-                holder.pathLabel.text = datePart.ifEmpty { vis.tag }
-                holder.typeTag.text = vis.tag
-                holder.typeTag.setTextColor(vis.tint)
-            }
-        }
-        holder.pathLabel.visibility = View.VISIBLE
-    }
-
-    private fun applyFilesSort(order: Recovery.SortOrder) {
-        setFolderSort(order)
-        folderSortMenuOpen = false
-        render(false)
-    }
-
-    private fun browse() {
-        val loadedDir = if (listingPath == folder) listing else null
-        // One toolbar row: where you are (current folder kept visible) with its counts, then the
-        // view controls. Two stacked rows here cost the list two of its rows.
-        val bar = UiKit.horizontal(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        val place = UiKit.vertical(this)
-        // Narrow: the current folder's name (Back goes up). Wide: the whole path.
-        val pathText = when {
-            folder.isEmpty() -> "Internal storage"
-            !tableRows() -> folder.substringAfterLast('/')
-            else -> "Internal storage / " + folder.replace("/", " / ")
-        }
-        place.addView(UiKit.label(this, pathText, 13f, UiKit.INK, bold = true).apply {
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.START
-        })
-        if (loadedDir != null) {
-            val counts = if (!tableRows()) {
-                counted(loadedDir.folders.size + loadedDir.items.size, "item") +
-                    if (loadedDir.skipped > 0) " · " + WorkStatus.count(loadedDir.skipped.toLong()) + " restricted" else ""
-            } else buildString {
-                append(counted(loadedDir.folders.size, "folder"))
-                append(" · ").append(counted(loadedDir.items.size, "file"))
-                if (loadedDir.skipped > 0) append(" · ").append(WorkStatus.count(loadedDir.skipped.toLong())).append(" restricted")
-            }
-            place.addView(UiKit.label(this, counts, 11f, UiKit.MUTED).apply {
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-            })
-        }
-        bar.addView(place, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(6) })
-
-        val chips = UiKit.horizontal(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        val sortChip = UiKit.chip(this, filesSortChipText(folderSort), selected = true) {
-            folderSortMenuOpen = !folderSortMenuOpen
-            render(false)
-        }.apply {
-            contentDescription = "Sort, currently ${filesSortField(folderSort)}, " +
-                if (filesSortPointsUp(folderSort)) "ascending" else "descending"
-        }
-        val selectChip = UiKit.chip(this, "Select", selected = false) { selectListed() }
-        val chipGap = if (tableRows()) 6 else 4
-        for (c in listOf(sortChip, filesViewChip(), selectChip)) {
-            if (!tableRows()) {
-                // Cover screen: slimmer chips so the folder name keeps its room.
-                c.textSize = 12f
-                c.setPadding(dp(7), 0, dp(7), 0)
-            }
-            chips.addView(c, LinearLayout.LayoutParams(-2, dp(UiKit.CONTROL)).apply { if (c !== selectChip) marginEnd = dp(chipGap) })
-        }
-        bar.addView(chips, LinearLayout.LayoutParams(-2, -2))
-        content.addView(bar, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(2) })
-
-        val panel = UiKit.vertical(this).apply {
-            background = UiKit.round(this@RecoveryActivity, UiKit.SURFACE, 16, UiKit.LINE)
-            setPadding(dp(8), dp(8), dp(8), dp(8))
-            visibility = if (folderSortMenuOpen) View.VISIBLE else View.GONE
-        }
-        panel.addView(UiKit.label(this, "Sort by", UiKit.TEXT_META, UiKit.MUTED, bold = true).apply {
-            setPadding(dp(4), 0, 0, dp(8))
-        })
-        val fields = listOf("Name", "Size", "Date", "Type")
-        val fieldRow = UiKit.horizontal(this)
-        fields.forEachIndexed { index, field ->
-            val active = filesSortField(folderSort) == field
-            val choice = UiKit.chip(this, field, selected = active) { applyFilesSort(folderSortForField(field)) }
-            fieldRow.addView(choice, LinearLayout.LayoutParams(0, dp(UiKit.CONTROL), 1f).apply { if (index > 0) marginStart = dp(8) })
-        }
-        panel.addView(fieldRow)
-        content.addView(panel, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
-
-        if (listingPath != folder) {
-            content.addView(UiKit.loadingRow(this, "Opening folder…"))
-            loadDirectory(folder)
-            return
-        }
-        val data = listing
-        if (data == null) {
-            val detail = listingError?.takeIf { it.isNotBlank() && !it.contains("Exception") }
-                ?: "This folder could not be read."
-            content.addView(
-                UiKit.emptyCard(
-                    this,
-                    R.drawable.ic_folder_outline,
-                    "Could not open this folder",
-                    detail,
-                    ctaLabel = "Try again",
-                    onCta = { invalidateBrowse(); render(false) }
-                )
-            )
-            return
-        }
-        listEntries = folderEntries(data)
-        if (data.folders.isEmpty() && data.items.isEmpty()) {
-            content.addView(
-                UiKit.emptyCard(
-                    this,
-                    R.drawable.ic_folder_outline,
-                    "Folder is empty",
-                    "There are no files or subfolders here."
-                )
-            )
-        }
-    }
-
-    private fun requestMoreLargestFiles() {
-        if (loadingMoreCatalog || !granted()) return
-        loadingMoreCatalog = true
-        revealAfterMore = largestItems.mapTo(HashSet()) { it.path }
-        limit = largestItems.size + 160
-        refreshCatalogView()
-    }
-
-    /**
-     * Rows loaded by "Show more" land below the ones on screen, so tapping it looked like nothing
-     * happened. Returns the row to put at the top (the last old one, so the new rows fill the
-     * screen), or -1 when the new rows aren't below the old ones.
-     */
-    private fun newLargestRowsTop(before: Set<String>, loaded: List<Recovery.Item>): Int {
-        if (page != "Largest" || before.isEmpty()) return -1
-        val shown = largestSort.sorted(loaded.filter { largestCategory.matches(it) }) { it }
-        val firstNew = shown.indexOfFirst { it.path !in before }
-        // Only when the new rows all come after the old ones (largest first); in a name or date
-        // order they are spread through the list, and jumping would lose your place.
-        if (firstNew <= 0 || shown.drop(firstNew).any { it.path in before }) return -1
-        return firstNew - 1
-    }
-
-    /**
-     * A position set right after the list's data changed can be lost when the list re-syncs to its
-     * old top row on its next layout, or when another redraw lands first and saves the old top row,
-     * so set it again after each layout until the list is there (a few layouts at most).
-     */
-    private fun scrollListAfterLayout(position: Int) {
-        val active = activeFileView()
-        active.addOnLayoutChangeListener(object : View.OnLayoutChangeListener {
-            var layouts = 0
-            override fun onLayoutChange(v: View, l: Int, t: Int, r: Int, b: Int, ol: Int, ot: Int, orr: Int, ob: Int) {
-                val there = active.childCount > 0 && active.firstVisiblePosition == position
-                val gone = page != "Largest" || active !== activeFileView() || position > listEntries.lastIndex
-                if (there || gone || ++layouts >= 4) {
-                    v.removeOnLayoutChangeListener(this)
-                    if (there || gone) return
-                }
-                // Outside the layout pass, so the list lays out again with the new position.
-                resultHandler.post {
-                    if (page != "Largest" || active !== activeFileView() || position > listEntries.lastIndex) return@post
-                    if (active.firstVisiblePosition == position) return@post
-                    if (active is ListView) active.setSelectionFromTop(position, 0) else active.setSelection(position)
-                }
-            }
-        })
-    }
-
-    private fun largestPage() {
-        val filtered = largestSort.sorted(largestItems.filter { largestCategory.matches(it) }) { it }
-        val tools = HorizontalScrollView(this).apply { isHorizontalFadingEdgeEnabled = true; setFadingEdgeLength(dp(32)); isHorizontalScrollBarEnabled = false }
-        val toolRow = UiKit.horizontal(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        toolRow.addView(
-            UiKit.chip(this, listSortChipText(largestSort), selected = true) {
-                largestSortMenuOpen = !largestSortMenuOpen
-                render(false)
-            }.apply {
-                contentDescription = "Sort, currently ${listSortField(largestSort)}"
-            },
-            LinearLayout.LayoutParams(-2, dp(UiKit.CONTROL)).apply { marginEnd = dp(8) }
-        )
-        // One row of controls: the type filter is a chip that opens a short list, so the files
-        // get the screen instead of a second row of chips.
-        val allTypes = largestCategory == StorageToolkit.MediaCategory.entries.first()
-        toolRow.addView(
-            UiKit.chip(this, (if (allTypes) "All types" else largestCategory.label) + " ▾", selected = !allTypes) {
-                val cats = StorageToolkit.MediaCategory.entries
-                val labels = cats.mapIndexed { i, c -> if (i == 0) "All types" else c.label }.toTypedArray()
-                var dlg: AlertDialog? = null
-                dlg = UiKit.dialogBuilder(this)
-                    .setTitle("Show")
-                    .setSingleChoiceItems(labels, cats.indexOf(largestCategory)) { _, which ->
-                        largestCategory = cats[which]
-                        dlg?.dismiss()
-                        render(false)
-                    }
-                    .create()
-                dlg.show()
-                UiKit.styleDialog(this, dlg)
-            }.apply { contentDescription = "Show file type, currently " + if (allTypes) "all types" else largestCategory.label },
-            LinearLayout.LayoutParams(-2, dp(UiKit.CONTROL)).apply { marginEnd = dp(8) }
-        )
-        toolRow.addView(viewModeButton(), LinearLayout.LayoutParams(-2, dp(UiKit.CONTROL)).apply { marginEnd = dp(8) })
-        toolRow.addView(
-            UiKit.chip(this, "Select", selected = false) { selectListed() },
-            LinearLayout.LayoutParams(-2, dp(UiKit.CONTROL)).apply { marginEnd = dp(8) }
-        )
-        toolRow.addView(
-            UiKit.chip(this, "More ▾", selected = false) {
-                // Uploading everything shown is a bulk action, so it lives here, named with its count,
-                // instead of as a one-tap chip next to Sort.
-                val uploadAll = "Upload all ${UiKit.plural(filtered.size, "file")} shown to Google Drive…"
-                val d = UiKit.dialogBuilder(this)
-                    .setTitle("Largest files")
-                    .setItems(arrayOf(uploadAll, "Organize with Claude (paid)…")) { _, which ->
-                        when (which) {
-                            0 -> if (filtered.isEmpty()) setStatus("No files in this filter") else startOffload(filtered)
-                            else -> group()
-                        }
-                    }
-                    .create()
-                d.show()
-                UiKit.styleDialog(this, d)
-            },
-            LinearLayout.LayoutParams(-2, dp(UiKit.CONTROL))
-        )
-        tools.addView(toolRow)
-        content.addView(tools, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
-        if (largestSortMenuOpen) {
-            content.addView(sortFieldPanel(listOf("Name", "Size", "Date", "Type"), largestSort) { field ->
-                setLargestSort(pickListSort(largestSort, field))
-                largestSortMenuOpen = false
-                render(false)
-            })
-        }
-
-        val s = catalogSummary
-        val subtitle = when {
-            s != null -> "Biggest ${UiKit.plural(filtered.size, "file")} · ${bytes(filtered.sumOf { it.bytes })} · of ${WorkStatus.count(s.count.toLong())} on this phone"
-            analyzing -> "Loading files…"
-            else -> "No files scanned yet"
-        }
-        content.addView(
-            UiKit.label(this, subtitle, 12f, UiKit.MUTED).apply {
-                setPadding(dp(2), 0, dp(2), dp(4))
-            }
-        )
-        listEntries = filtered.map { ListEntry.Entry(Match(it)) }
-
-        // Pagination belongs BELOW the files, never pushed above the file list
-        if ((s?.count ?: 0L) > largestItems.size) {
-            val moreBtn = UiKit.button(
-                this,
-                if (loadingMoreCatalog) "Loading more files…" else "Show more · ${WorkStatus.count(largestItems.size.toLong())} of ${WorkStatus.count(s!!.count.toLong())} shown",
-                primary = false,
-                enabled = !loadingMoreCatalog
-            ) {
-                requestMoreLargestFiles()
-            }
-            listFooterBar.addView(moreBtn, LinearLayout.LayoutParams(-1, dp(UiKit.CONTROL)))
-            listFooterBar.visibility = View.VISIBLE
-        }
-
-        if (largestItems.isEmpty()) {
-            if (s == null || analyzing) {
-                content.addView(UiKit.loadingRow(this, "Finding largest files…"))
-            } else {
-                content.addView(
-                    UiKit.emptyCard(
-                        this,
-                        R.drawable.ic_file_outline,
-                        "No files found yet",
-                        "Tap Rescan storage on the Storage page to look again."
-                    )
-                )
-            }
-        } else if (filtered.isEmpty()) {
-            content.addView(
-                UiKit.emptyCard(
-                    this,
-                    R.drawable.ic_file_outline,
-                    "No ${largestCategory.label.lowercase(Locale.ROOT)} found yet",
-                    "Load more files below or switch back to All."
-                )
-            )
-        }
-    }
-
-    private fun scopeLabel(scope: Recovery.SearchScope) =
-        (if (scope.folder.isEmpty()) "Internal storage" else "/${scope.folder}") +
-            if (scope.recursive) " · include subfolders" else " · this folder only"
-
-    private fun chooseScope() {
-        val paths = listOf("", folder, searchScope.folder).distinct()
-        val options = paths.map { if (it.isEmpty()) "Internal storage" else "/$it" } + "Choose folder…"
-        val d = UiKit.dialogBuilder(this)
-            .setTitle("Search location")
-            .setItems(options.toTypedArray()) { _, i ->
-                if (i == paths.size) pickScope(searchScope.folder) else setScope(paths[i])
-            }
-            .create()
-        d.show()
-        UiKit.styleDialog(this, d)
-    }
-
-    private fun pickScope(path: String, dialogTitle: String = "Search location", onPicked: (String) -> Unit = { setScope(it) }) {
-        browseWorker.submit {
-            try {
-                val dirs = Recovery.list(storageRoot(), path).folders.sorted()
-                ui {
-                    if (!granted()) return@ui
-                    val allowCreate = dialogTitle == "Move to"
-                    val headerActions = mutableListOf("Use this folder")
-                    if (allowCreate) headerActions.add("+ New folder here…")
-                    if (path.isNotEmpty()) headerActions.add("Up one level")
-                    val options = headerActions + dirs.map { it.substringAfterLast('/') }
-                    val d = UiKit.dialogBuilder(this)
-                        .setTitle("$dialogTitle\n${if (path.isEmpty()) "Internal storage" else "/$path"}")
-                        .setItems(options.toTypedArray()) { _, i ->
-                            when {
-                                i == 0 -> onPicked(path)
-                                allowCreate && i == 1 -> promptCreateFolder(path) { created -> pickScope(created, dialogTitle, onPicked) }
-                                path.isNotEmpty() && i == (if (allowCreate) 2 else 1) -> pickScope(path.substringBeforeLast('/', ""), dialogTitle, onPicked)
-                                else -> pickScope(dirs[i - headerActions.size], dialogTitle, onPicked)
-                            }
-                        }
-                        .create()
-                    d.show()
-                    UiKit.styleDialog(this, d)
-                }
-            } catch (e: Exception) {
-                update("Folder unavailable: ${e.message ?: e.javaClass.simpleName}")
-            }
-        }
-    }
-
-    private fun setScope(path: String) {
-        searchScope = Recovery.SearchScope(path, searchScope.recursive)
-        if (query.text.isNotBlank()) find() else render()
-    }
-
-    private fun orderedHits() = localHits
-
-    private fun visibleEntries(): List<ListEntry> {
-        val active = activeFileView()
-        val start = active.firstVisiblePosition.coerceAtLeast(0)
-        val end = (active.lastVisiblePosition + 1).coerceAtMost(publishedEntries.size)
-        return if (start < end) publishedEntries.subList(start, end) else emptyList()
-    }
-
-    private fun visibleHits(): List<Match> =
-        visibleEntries().mapNotNull { (it as? ListEntry.Entry)?.match }
-
-    private fun sortButtonText(order: Recovery.SortOrder) = "Sort: ${order.shortLabel} ▾"
-
-    /**
-     * The one sort control used by every file list: a toolbar button that always names the
-     * current order, plus an inline "Sort by" panel. Inline choices avoid modal dialogs and
-     * keep tools/check_sort_ui.py selectors stable. Picking an option updates the button and
-     * highlights in place, so callers can re-order without rebuilding the page.
-     */
-    private fun sortControl(
-        area: String,
-        current: Recovery.SortOrder,
-        options: List<Recovery.SortOrder>,
-        open: Boolean,
-        onToggle: (Boolean) -> Unit,
-        onPick: (Recovery.SortOrder) -> Unit
-    ): Pair<Button, LinearLayout> {
-        val panel = UiKit.vertical(this).apply {
-            background = UiKit.round(this@RecoveryActivity, UiKit.RAISED, 12, UiKit.LINE)
-            setPadding(dp(8), dp(6), dp(8), dp(4))
-            visibility = if (open) View.VISIBLE else View.GONE
-        }
-        val button = UiKit.button(this, sortButtonText(current), primary = false) {
-            CrashReport.operation = "$area / open sort"
-            val show = panel.visibility != View.VISIBLE
-            panel.visibility = if (show) View.VISIBLE else View.GONE
-            onToggle(show)
-        }.apply {
-            textSize = 12.5f
-            setPadding(dp(6), 0, dp(6), 0)
-            contentDescription = "Sort, currently ${current.label}"
-        }
-        panel.addView(UiKit.label(this, "Sort by", 12f, UiKit.MUTED, bold = true).apply {
-            setPadding(dp(4), dp(2), 0, dp(6))
-        })
-        val cols = if (UiKit.isWideScreen(this)) 4 else 2
-        val optionButtons = linkedMapOf<Recovery.SortOrder, Button>()
-        var selected = current
-        options.chunked(cols).forEach { chunk ->
-            val row = UiKit.horizontal(this)
-            chunk.forEachIndexed { index, order ->
-                val choice = UiKit.button(this, order.label, primary = order == current) {
-                    CrashReport.operation = "$area / sort ${order.name}"
-                    panel.visibility = View.GONE
-                    onToggle(false)
-                    if (order == selected) return@button
-                    selected = order
-                    button.text = sortButtonText(order)
-                    button.contentDescription = "Sort, currently ${order.label}"
-                    optionButtons.forEach { (mode, b) ->
-                        val active = mode == order
-                        b.background = UiKit.rippleRound(this@RecoveryActivity, if (active) UiKit.ACCENT else UiKit.SURFACE, 10, if (active) null else UiKit.LINE, lightSurface = active)
-                        b.setTextColor(if (active) UiKit.DARK_INK else UiKit.INK)
-                        b.setTypeface(null, if (active) Typeface.BOLD else Typeface.NORMAL)
-                        b.isSelected = active
-                    }
-                    onPick(order)
-                }.apply {
-                    textSize = 12.5f
-                    setPadding(dp(6), 0, dp(6), 0)
-                    isSelected = order == current
-                }
-                optionButtons[order] = choice
-                row.addView(choice, LinearLayout.LayoutParams(0, dp(UiKit.CONTROL), 1f).apply { if (index > 0) marginStart = dp(6) })
-            }
-            repeat(cols - chunk.size) {
-                row.addView(View(this), LinearLayout.LayoutParams(0, dp(UiKit.CONTROL), 1f).apply { marginStart = dp(6) })
-            }
-            panel.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
-        }
-        return button to panel
-    }
-
-    // Inline choices avoid modal dialogs and keep tools/check_sort_ui.py selectors intact.
-    private fun selectSort(next: Recovery.SortOrder) {
-        sortMenuOpen = false
-        if (next == searchSort) {
-            render(false)
-            return
-        }
-        searchSort = next
-        if (searchTerm.isNotEmpty()) {
-            searchDetail = "Sorting results…"
-            setStatus(searchDetail)
-            startCatalogSearch(forceLive = false, prioritize = false, resetScroll = true)
-        } else {
-            render(false)
-        }
-    }
-
-    private fun searchPage() {
-        val scopeBar = UiKit.horizontal(this)
-        val locationChip = UiKit.chip(this, "Location: ${if (searchScope.folder.isEmpty()) "Storage" else searchScope.folder.substringAfterLast('/')}", selected = false) { chooseScope() }
-        scopeBar.addView(locationChip, LinearLayout.LayoutParams(0, dp(UiKit.CONTROL), 1f).apply { marginEnd = dp(8) })
-        scopeBar.addView(
-            UiKit.chip(this, if (searchScope.recursive) "Subfolders: on" else "Subfolders: off", selected = searchScope.recursive) {
-                searchScope = searchScope.copy(recursive = !searchScope.recursive)
-                if (query.text.isNotBlank()) find() else render()
-            },
-            LinearLayout.LayoutParams(-2, dp(UiKit.CONTROL))
-        )
-        content.addView(scopeBar, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
-
-        val toolbar = UiKit.horizontal(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        toolbar.addView(
-            UiKit.chip(this, listSortChipText(searchSort), selected = true) {
-                sortMenuOpen = !sortMenuOpen
-                render(false)
-            }.apply {
-                contentDescription = "Sort, currently ${listSortField(searchSort)}"
-            },
-            LinearLayout.LayoutParams(-2, dp(UiKit.CONTROL)).apply { marginEnd = dp(8) }
-        )
-        toolbar.addView(viewModeButton(), LinearLayout.LayoutParams(-2, dp(UiKit.CONTROL)).apply { marginEnd = dp(8) })
-        toolbar.addView(
-            UiKit.chip(this, "Select", selected = false) { selectListed() },
-            LinearLayout.LayoutParams(-2, dp(UiKit.CONTROL)).apply { marginEnd = dp(8) }
-        )
-        toolbar.addView(
-            UiKit.chip(this, "More", selected = false) {
-                val d = UiKit.dialogBuilder(this)
-                    .setTitle("Search actions")
-                    .setItems(arrayOf("Organize with Claude (paid)…", "Refresh location", "Back to folders")) { _, i ->
-                        when (i) {
-                            0 -> group()
-                            1 -> find(forceLive = true)
-                            else -> switch("Files")
-                        }
-                    }
-                    .create()
-                d.show()
-                UiKit.styleDialog(this, d)
-            },
-            LinearLayout.LayoutParams(-2, dp(UiKit.CONTROL))
-        )
-        content.addView(toolbar, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
-        if (sortMenuOpen) {
-            content.addView(sortFieldPanel(listOf("Best match", "Name", "Size", "Date", "Type", "Folder"), searchSort) { field ->
-                val next = pickListSort(searchSort, field)
-                sortMenuOpen = false
-                selectSort(next)
-            })
-        }
-
-        val summaryLine = buildString {
-            if (searchTerm.isNotEmpty() && localHits.isNotEmpty()) {
-                append(UiKit.plural(localHits.size, "match", "matches")).append(" · ")
-            }
-            append(searchSort.label).append(" · ").append(scopeLabel(resultScope))
-        }
-        content.addView(UiKit.label(this, summaryLine, 11.5f, UiKit.MUTED).apply {
-            setPadding(dp(2), 0, 0, dp(4))
-        })
-
-        if (searchTerm.isEmpty()) {
-            content.addView(
-                UiKit.emptyCard(
-                    this,
-                    R.drawable.ic_file_outline,
-                    "Search by name or file text",
-                    "Try wildcards like *.zip or report-??.pdf, or plain words to also search inside indexed files."
-                )
-            )
-            return
-        }
-        if (localHits.isEmpty()) {
-            if (searching || contentSearching) {
-                content.addView(UiKit.loadingRow(this, "Searching files…"))
-            } else {
-                content.addView(
-                    UiKit.emptyCard(
-                        this,
-                        R.drawable.ic_file_outline,
-                        "No matches found",
-                        "Try another search term or refresh this folder."
-                    )
-                )
-            }
-        }
-        listEntries = localHits.map { ListEntry.Entry(it) }
-    }
+    internal fun counted(n: Int, singular: String): String = counted(n.toLong(), singular)
 
     private fun groupsPage() {
         val g = openedGroup
@@ -4220,7 +2908,7 @@ class RecoveryActivity : Activity() {
         content.addView(c, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
     }
 
-    private fun refreshCatalogView() {
+    internal fun refreshCatalogView() {
         if (!granted()) {
             loadingMoreCatalog = false
             return
@@ -4273,7 +2961,7 @@ class RecoveryActivity : Activity() {
     /** A complete file list has been saved once, so text search can work from it while a scan runs. */
     private fun catalogComplete(): Boolean = (catalogSummary?.completedAt ?: 0L) > 0L
 
-    private fun scan(mode: ScanMode) {
+    internal fun scan(mode: ScanMode) {
         if (!allowed()) return
         if (analyzing) return
         // Text search keeps going: it reads each file as it is on disk now, and a scan that adds files
@@ -4640,175 +3328,6 @@ class RecoveryActivity : Activity() {
         )
     }
 
-    private fun find(forceLive: Boolean = false, reorder: Boolean = false) {
-        if (!allowed()) return
-        val term = if (reorder) searchTerm else query.text.toString().trim()
-        if (term.isEmpty() || term.length > 512) {
-            setStatus("Enter a search term")
-            return
-        }
-        (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(query.windowToken, 0)
-        if (!reorder) {
-            sortMenuOpen = false
-            cancelSearch()
-            if (page == "Files") searchScope = Recovery.SearchScope(folder, true)
-            else if (page != "Search") searchScope = Recovery.SearchScope()
-            resultScope = searchScope
-            searchTerm = term
-            contentMatches = emptyList()
-            contentSearchNote = ""
-            localHits = emptyList()
-        }
-        page = "Search"
-        openedGroup = null
-        groupParent = null
-        limit = 80
-        searchDetail = if (reorder) "Sorting results…" else "Searching…"
-        setStatus(searchDetail)
-
-        val pattern = Recovery.NamePattern(term)
-        if (!reorder && !pattern.wildcard) {
-            contentSearching = true
-            val request = queryGeneration
-            val scope = resultScope
-            contentSearchJob = contentSearchWorker.submit {
-                try {
-                    val indexed = searchIndex.sharedSearch(storageRoot(), term, 80, scope)
-                    val base = storageRoot().canonicalFile
-                    val evidence = indexed.first.mapNotNull { hit ->
-                        val f = File(base, hit.path)
-                        val item = Recovery.Item(f, hit.path, f.length(), f.lastModified())
-                        if (Recovery.unchanged(item)) Match(item, hit.text, hit.part, (hit.semantic ?: 0.0) > 0.0) else null
-                    }
-                    ui {
-                        if (request == queryGeneration && granted()) {
-                            contentMatches = evidence
-                            contentSearchNote = if (evidence.isNotEmpty()) " · ${evidence.size} inside-file" else ""
-                            contentSearching = false
-                            if (page == "Search") mergeContentMatches() else refreshWork()
-                        }
-                    }
-                } catch (_: InterruptedException) {
-                } catch (_: Exception) {
-                    ui {
-                        if (request == queryGeneration) {
-                            contentSearching = false
-                            if (page == "Search") mergeContentMatches() else refreshWork()
-                        }
-                    }
-                }
-            }
-        }
-        startCatalogSearch(forceLive, !reorder, true)
-    }
-
-    /**
-     * Inside-file results arrived. The name search keeps running (or its finished rows are reused):
-     * restarting it here used to throw away seconds of work on a big phone.
-     */
-    private fun mergeContentMatches() {
-        if (searching) {
-            searchWake?.release()
-            refreshWork()
-        } else {
-            startCatalogSearch(false, false, false, reuseRows = true)
-        }
-    }
-
-    private fun startCatalogSearch(forceLive: Boolean, prioritize: Boolean, resetScroll: Boolean, reuseRows: Boolean = false) {
-        searchJob?.cancel(true)
-        val generation = ++searchGeneration
-        val request = queryGeneration
-        val term = searchTerm
-        val scope = resultScope
-        val sort = searchSort
-        val wake = java.util.concurrent.Semaphore(0)
-        searchWake = wake
-        searching = true
-        if (resetScroll) render() else refreshWork()
-        searchJob = searchWorker.submit {
-            try {
-                // Rows of the catalog query this search last ran; reused only for the same search and
-                // catalog revision, when the inside-file results are all that changed.
-                var catalogRevision = -1L
-                var mergedEvidence: List<Match>? = null
-                fun publish(requery: Boolean) {
-                    val queryStart = android.os.SystemClock.elapsedRealtime()
-                    val revision = files.revision()
-                    val cached = catalogRows?.takeIf {
-                        !requery && it.request == request && it.term == term && it.scope == scope && it.sort == sort && it.revision == revision
-                    }
-                    val result = cached?.result ?: files.search(term, scope, sort).also {
-                        catalogRows = CatalogRows(request, term, scope, sort, revision, it)
-                    }
-                    catalogRevision = revision
-                    android.util.Log.i("FmTiming", "name search reused=${cached != null} matches=${result.matched} " +
-                        "ms=${android.os.SystemClock.elapsedRealtime() - queryStart}")
-                    val evidence = contentMatches
-                    val note = contentSearchNote
-                    mergedEvidence = evidence
-                    val pending = files.pending(scope)
-                    val ranked = linkedMapOf<String, Match>()
-                    evidence.forEach { ranked[it.item.path] = it }
-                    result.items.forEach { ranked.putIfAbsent(it.path, Match(it)) }
-                    val matches = sort.sorted(ranked.values.toList()) { it.item }
-                    val detail = buildString {
-                        append(matches.size).append(if (matches.size == 1) " match" else " matches")
-                        append(note)
-                        if (pending > 0) append(" · scanning remaining folders")
-                        if (result.matched > 5000) append(" · showing first 5,000")
-                    }
-                    ui {
-                        if (generation == searchGeneration && granted()) {
-                            val changed = localHits != matches
-                            localHits = matches
-                            searchDetail = detail
-                            setStatus(if (pending > 0) detail else "")
-                            if (page == "Search" && changed) render(false)
-                        }
-                    }
-                }
-                publish(requery = !reuseRows)
-                if (forceLive) files.requestRefresh(scope)
-                else if (prioritize && (files.pending(scope) > 0 || scope.folder.isNotEmpty())) files.prioritize(scope)
-                if (files.pending(scope) > 0) ui { if (generation == searchGeneration && !analyzing) scan(ScanMode.CONTINUE) }
-                while (files.pending(scope) > 0 && !Thread.currentThread().isInterrupted) {
-                    // Wakes early when inside-file results arrive, so they show without waiting.
-                    wake.tryAcquire(1500, java.util.concurrent.TimeUnit.MILLISECONDS)
-                    if (files.revision() != catalogRevision) publish(requery = true)
-                    else if (contentMatches !== mergedEvidence) publish(requery = false)
-                    if (!analyzing && files.pending(scope) > 0) break
-                }
-                // A last pass only if something changed since the one on screen.
-                if (files.revision() != catalogRevision) publish(requery = true)
-                else if (contentMatches !== mergedEvidence) publish(requery = false)
-                val shown = mergedEvidence
-                ui {
-                    if (generation == searchGeneration) {
-                        searching = false
-                        setStatus("")
-                        refreshWork()
-                        if (page == "Search" && localHits.isEmpty()) render(false)
-                        // Inside-file results that landed after the last pass above.
-                        if (page == "Search" && request == queryGeneration && contentMatches !== shown) {
-                            startCatalogSearch(false, false, false, reuseRows = true)
-                        }
-                    }
-                }
-            } catch (e: Exception) {
-                ui {
-                    if (generation == searchGeneration) {
-                        searching = false
-                        searchDetail = "Search stopped: ${e.message ?: e.javaClass.simpleName}"
-                        setStatus(searchDetail)
-                        refreshWork()
-                        if (page == "Search") render(false)
-                    }
-                }
-            }
-        }
-    }
-
     /** Typical price of one organize run (80 files with short excerpts), shown on the model chips. */
     private fun groupsTypicalCost(model: Haiku.ClaudeModel): String =
         Haiku.estimateCost(model, 80 * 420 + 2_600, 80 * 30 + 250).formattedUsd()
@@ -4873,7 +3392,7 @@ class RecoveryActivity : Activity() {
         )
     }
 
-    private fun group(folderScope: Boolean = false) {
+    internal fun group(folderScope: Boolean = false) {
         if (laneBusy(TaskLane.ANALYSIS)) {
             setStatus("Claude is already working. Stop it first to start over.")
             return
@@ -5531,52 +4050,6 @@ class RecoveryActivity : Activity() {
             onOpenClaudeCosts = { showClaudeSheet() }
         )
 
-    private fun selectListed() {
-        val shownEntries = visibleEntries()
-        val shownFolders = shownEntries.mapNotNull { (it as? ListEntry.Folder)?.path }
-        val shownFiles = shownEntries.mapNotNull { (it as? ListEntry.Entry)?.match?.item }
-        val allFolders = listEntries.mapNotNull { (it as? ListEntry.Folder)?.path }
-        val allFiles = listEntries.mapNotNull { (it as? ListEntry.Entry)?.match?.item }
-        val options = if (allFolders.isEmpty()) {
-            arrayOf("Select visible (${shownFiles.size})", "Select all listed (${allFiles.size})", "Clear selection")
-        } else {
-            arrayOf(
-                "Select visible (${shownEntries.size})",
-                "Select all listed (${allFolders.size + allFiles.size})",
-                "Select all folders (${allFolders.size})",
-                "Clear selection"
-            )
-        }
-        val d = UiKit.dialogBuilder(this)
-            .setTitle(if (allFolders.isEmpty()) "Select files" else "Select items")
-            .setItems(options) { _, i ->
-                if (allFolders.isEmpty()) {
-                    when (i) {
-                        0 -> shownFiles.forEach { selected[it.path] = it }
-                        1 -> allFiles.forEach { selected[it.path] = it }
-                        else -> clearSelection()
-                    }
-                } else {
-                    when (i) {
-                        0 -> {
-                            shownFolders.forEach { selectedFolders.add(it) }
-                            shownFiles.forEach { selected[it.path] = it }
-                        }
-                        1 -> {
-                            allFolders.forEach { selectedFolders.add(it) }
-                            allFiles.forEach { selected[it.path] = it }
-                        }
-                        2 -> allFolders.forEach { selectedFolders.add(it) }
-                        else -> clearSelection()
-                    }
-                }
-                render(false)
-            }
-            .create()
-        d.show()
-        UiKit.styleDialog(this, d)
-    }
-
     private fun analyzeCleanup() {
         if (laneBusy(TaskLane.ANALYSIS) || !allowed()) return
         page = "Cleanup"
@@ -5999,7 +4472,7 @@ class RecoveryActivity : Activity() {
     }
 
     /** [fromSelection]: these are the selected files, so a started upload clears them from the selection. */
-    private fun startOffload(
+    internal fun startOffload(
         items: List<Recovery.Item>,
         goalHandoff: DriveTransferService.GoalHandoff? = null,
         fromSelection: Boolean = false
@@ -6487,7 +4960,7 @@ class RecoveryActivity : Activity() {
     // Local file management & ordinary Android sharing
     // -------------------------------------------------------------------------
 
-    private fun promptCreateFolder(parentRel: String, onCreated: (String) -> Unit) {
+    internal fun promptCreateFolder(parentRel: String, onCreated: (String) -> Unit) {
         if (!mutationReady()) return
         val box = UiKit.vertical(this).apply {
             setPadding(dp(16), dp(12), dp(16), dp(8))
@@ -6519,7 +4992,7 @@ class RecoveryActivity : Activity() {
         }
     }
 
-    private fun promptRenameFile(item: Recovery.Item) {
+    internal fun promptRenameFile(item: Recovery.Item) {
         if (!mutationReady()) return
         val box = UiKit.vertical(this).apply {
             setPadding(dp(16), dp(12), dp(16), dp(8))
@@ -6572,7 +5045,7 @@ class RecoveryActivity : Activity() {
         }
     }
 
-    private fun promptRenameFolder(relPath: String) {
+    internal fun promptRenameFolder(relPath: String) {
         if (!mutationReady() || relPath.isBlank()) return
         val box = UiKit.vertical(this).apply {
             setPadding(dp(16), dp(12), dp(16), dp(8))
@@ -6631,143 +5104,7 @@ class RecoveryActivity : Activity() {
         }
     }
 
-    private fun remapSelectedInsideFolder(oldPrefix: String, newPrefix: String?) {
-        val base = storageRoot().canonicalFile
-        val affected = selected.entries.filter { (p, _) -> p.startsWith("$oldPrefix/") }.map { it.value }
-        affected.forEach { selected.remove(it.path) }
-        if (newPrefix != null) {
-            affected.forEach { item ->
-                val updatedPath = newPrefix + item.path.removePrefix(oldPrefix)
-                selected[updatedPath] = item.copy(file = File(base, updatedPath), path = updatedPath)
-            }
-        }
-    }
-
-    private fun showFileDetailsDialog(item: Recovery.Item) {
-        val box = UiKit.vertical(this).apply {
-            setPadding(dp(18), dp(12), dp(18), dp(12))
-            setBackgroundColor(UiKit.SURFACE)
-        }
-        val mime = StorageToolkit.mimeTypeFor(item.file)
-        val modStr = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT).format(java.util.Date(item.modified))
-        val matchingReceipt = receipts.firstOrNull { it.path == item.path && it.bytes == item.bytes && it.modified == item.modified && it.verified }
-        val infoText = buildString {
-            append("Name: ").append(item.file.name).append('\n')
-            append("Location: /").append(item.path.substringBeforeLast('/', "")).append('\n')
-            append("Size: ").append(bytes(item.bytes)).append('\n')
-            append("Modified: ").append(modStr)
-            if (matchingReceipt != null) {
-                if (matchingReceipt.hasUnknownDestination) {
-                    append("\nGoogle Drive: Backed up (folder unknown)")
-                } else {
-                    append("\nGoogle Drive: Backed up to ").append(matchingReceipt.destinationSummary())
-                }
-            }
-        }
-        box.addView(UiKit.label(this, infoText, 13.5f, UiKit.INK).apply { setTextIsSelectable(true) })
-
-        val shaView = UiKit.label(this, if (matchingReceipt != null) "SHA-256: ${matchingReceipt.sha}" else "SHA-256: calculating…", 11.5f, UiKit.MUTED).apply {
-            setTextIsSelectable(true)
-        }
-        val techBox = UiKit.vertical(this).apply {
-            visibility = View.GONE
-            background = UiKit.round(this@RecoveryActivity, UiKit.BG, 10, UiKit.LINE)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-        }
-        techBox.addView(UiKit.label(this, "Full path: /${item.path}\nExact size: ${"%,d".format(Locale.US, item.bytes)} bytes\nType: $mime", 11.5f, UiKit.MUTED).apply {
-            setTextIsSelectable(true)
-            setPadding(0, 0, 0, dp(6))
-        })
-        techBox.addView(shaView)
-        var computedSha = matchingReceipt?.sha
-        techBox.addView(
-            UiKit.button(this, "Copy SHA-256", primary = false) {
-                val sha = computedSha
-                if (sha != null) UiKit.copyToClipboard(this, "SHA-256", sha, "SHA-256 copied")
-                else Toast.makeText(this, "Still calculating…", Toast.LENGTH_SHORT).show()
-            },
-            LinearLayout.LayoutParams(-1, dp(UiKit.CONTROL)).apply { topMargin = dp(8) }
-        )
-
-        val toggle = UiKit.button(this, "Details ▾", primary = false) {}
-        toggle.textSize = 12f
-        toggle.setTextColor(UiKit.MUTED)
-        toggle.setOnClickListener {
-            val open = techBox.visibility != View.VISIBLE
-            techBox.visibility = if (open) View.VISIBLE else View.GONE
-            toggle.text = if (open) "Details ▴" else "Details ▾"
-        }
-        box.addView(toggle, LinearLayout.LayoutParams(-2, dp(UiKit.CONTROL)).apply { topMargin = dp(10) })
-        box.addView(techBox, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
-
-        var cancelledHash = false
-        val dlg = UiKit.dialogBuilder(this)
-            .setTitle("File info")
-            .setView(ScrollView(this).apply { addView(box) })
-            .setOnDismissListener { cancelledHash = true }
-            .setPositiveButton("Close", null)
-            .create()
-        dlg.show()
-        UiKit.styleDialog(this, dlg)
-        if (computedSha == null) {
-            browseWorker.submit {
-                try {
-                    val sha = DriveOffload.hash(storageRoot().canonicalFile, item, { if (cancelledHash) throw InterruptedException() }) { done, total ->
-                        if (total > 0L) {
-                            val pct = ((done * 100L) / total).toInt().coerceIn(0, 100)
-                            ui { if (dlg.isShowing) shaView.text = "SHA-256: calculating ($pct%)…" }
-                        }
-                    }
-                    ui {
-                        computedSha = sha
-                        if (dlg.isShowing) shaView.text = "SHA-256: $sha"
-                    }
-                } catch (_: InterruptedException) {
-                } catch (e: Exception) {
-                    ui { if (dlg.isShowing) shaView.text = "SHA-256 unavailable: ${e.message ?: e.javaClass.simpleName}" }
-                }
-            }
-        }
-    }
-
-    private fun selectionActions() {
-        if (!mutationReady() || !hasSelection()) return
-        val foldersSnapshot = selectedFolders.toList()
-        val itemsSnapshot = selected.values.toList()
-        val singleFile = if (foldersSnapshot.isEmpty()) itemsSnapshot.singleOrNull() else null
-        val singleFolder = if (itemsSnapshot.isEmpty()) foldersSnapshot.singleOrNull() else null
-        val actions = mutableListOf<Pair<String, () -> Unit>>(
-            "Move to folder…" to {
-                pickScope(folder, "Move to") { destination ->
-                    confirmSelectionMutation(foldersSnapshot, itemsSnapshot, destination)
-                }
-            }
-        )
-        if (singleFile != null) {
-            actions.add("Rename…" to { promptRenameFile(singleFile) })
-            actions.add("File info" to { showFileDetailsDialog(singleFile) })
-        }
-        if (singleFolder != null) {
-            actions.add("Rename folder…" to { promptRenameFolder(singleFolder) })
-        }
-        if (foldersSnapshot.isEmpty()) {
-            actions.add("Share…" to { share(itemsSnapshot) })
-        }
-        actions.add("Delete from device…" to { confirmSelectionMutation(foldersSnapshot, itemsSnapshot, null) })
-        val dialogTitle = when {
-            foldersSnapshot.isEmpty() -> "${UiKit.plural(itemsSnapshot.size, "file")} · ${bytes(itemsSnapshot.sumOf { it.bytes })}"
-            itemsSnapshot.isEmpty() -> UiKit.plural(foldersSnapshot.size, "folder")
-            else -> "${UiKit.plural(foldersSnapshot.size, "folder")}, ${UiKit.plural(itemsSnapshot.size, "file")}"
-        }
-        val d = UiKit.dialogBuilder(this)
-            .setTitle(dialogTitle)
-            .setItems(actions.map { it.first }.toTypedArray()) { _, i -> actions[i].second() }
-            .create()
-        d.show()
-        UiKit.styleDialog(this, d)
-    }
-
-    private fun mutationReady(): Boolean {
+    internal fun mutationReady(): Boolean {
         if (!allowed()) return false
         if (laneBusy(TaskLane.MUTATION)) {
             setStatus("Wait for the current file operation to finish first")
@@ -6781,7 +5118,7 @@ class RecoveryActivity : Activity() {
      * [keepInside], when set, names a file in a folder's live contents that must not go with it; such a
      * folder is skipped with that reason instead of being offered whole.
      */
-    private fun confirmSelectionMutation(
+    internal fun confirmSelectionMutation(
         folders: List<String>,
         items: List<Recovery.Item>,
         destination: String?,
@@ -7327,7 +5664,7 @@ class RecoveryActivity : Activity() {
         }
     }
 
-    private fun open(item: Recovery.Item) {
+    internal fun open(item: Recovery.Item) {
         if (!granted()) return
         try {
             check(Recovery.unchanged(item)) { "File changed; refresh first" }
@@ -7340,7 +5677,7 @@ class RecoveryActivity : Activity() {
     }
 
     /** Preserves ordinary Android sharing without competing with Google Drive transfers. */
-    private fun share(items: List<Recovery.Item>) {
+    internal fun share(items: List<Recovery.Item>) {
         if (!granted() || items.isEmpty()) return
         if (items.size > 80) {
             setStatus("Select up to 80 files to share at once")
@@ -7373,11 +5710,11 @@ class RecoveryActivity : Activity() {
         UiKit.styleDialog(this, d)
     }
 
-    private fun ui(action: () -> Unit) {
+    internal fun ui(action: () -> Unit) {
         runOnUiThread { if (!tearingDown && !isDestroyed && !isFinishing) action() }
     }
 
-    private fun update(message: String) {
+    internal fun update(message: String) {
         ui { setStatus(message, statusUsesAi) }
     }
 
@@ -7569,6 +5906,8 @@ class RecoveryActivity : Activity() {
         mutationWorker.shutdown()
         super.onDestroy()
     }
+
+    internal fun isFileColumnsInitializedForUi() = ::fileColumns.isInitialized
 
     companion object {
         /** Behind a drawn dialog, like the dim behind a real one. */

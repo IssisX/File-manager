@@ -130,6 +130,9 @@ def move(step, held):
     assert moving, "No eligible functions"
     moved = {d.name for d in moving}
     uses = set.union(*(d.uses for d in moving))
+    # The sorting panel declares a local scroll and forEachIndexed supplies index.
+    if step == 2:
+        uses -= {"scroll", "index"}
     types = {d.name for d in decls if d.kind == "type"}
     companion = {d.name for d in decls if d.owner == 'companion'}
     # A signature or inferred property type can expose another nested type.
