@@ -2179,11 +2179,14 @@ class RecoveryActivity : Activity() {
         if (searchOpenPage != page) { searchOpen = false; searchOpenPage = page }
         // Typed words belong to the page they were typed on. Leaving it clears the box, so an old search
         // word doesn't sit on Storage or become what Claude groups organizes.
-        if (renderedPage != null && renderedPage != page && page != "Search" && query.text.isNotEmpty()) {
-            query.text.clear()
-            draftQuery = ""
+        // Drawing other pages for the "every screen" set is not leaving this one.
+        if (!snapshot) {
+            if (renderedPage != null && renderedPage != page && page != "Search" && query.text.isNotEmpty()) {
+                query.text.clear()
+                draftQuery = ""
+            }
+            renderedPage = page
         }
-        renderedPage = page
         val inlineSearch = UiKit.headerFitsSearch(this)
         val showField = pageHasSearch && (inlineSearch || searchOpen || page == "Search" || query.text.isNotEmpty())
         searchBar.visibility = if (showField) View.VISIBLE else View.GONE
