@@ -121,6 +121,60 @@ class ScreenPicturesTest {
     }
 
     @Test
+    fun sharedFolderOrSharedSlotNeverGetsAPicture() {
+        val drive = PhoneStatusTest.StatusDriveTransport()
+        val client = DriveOffload("token", journal, transport = drive, sleepMillis = {})
+        val name = "2026-12-19 14.00.00 Files cover.jpg"
+        client.writeScreenPicture(1, name, "jpeg-1".toByteArray())
+        val folder = drive.folders.values.single()
+
+        // A shared slot keeps its sharing when replaced, so it is refused.
+        drive.files.values.single().shared = true
+        assertRefused { client.writeScreenPicture(1, name, "secret".toByteArray()) }
+        assertEquals("jpeg-1\n", drive.files.values.single().content)
+
+        // A shared folder gets nothing, not even a new slot.
+        drive.files.values.single().shared = false
+        folder.shared = true
+        assertRefused { client.writeScreenPicture(2, name, "secret".toByteArray()) }
+        assertEquals(1, drive.files.size)
+        assertFalse("No picture bytes were sent", drive.requestBodies.any { it.contains("secret") })
+    }
+
+    private fun assertRefused(block: () -> Unit) {
+        try {
+            block()
+            fail("Should refuse a shared destination")
+        } catch (_: DriveOffload.SharedDestinationException) {
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w310dp-h760dp-xhdpi")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun turningOffDropsAPictureStillWaitingToUpload() {
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create()
+            .also { it.get().automaticIndexDownloadModelForTest = false }.start().resume().visible()
+        val saved = CopyOnWriteArrayList<String>()
+        try {
+            val activity = controller.get()
+            activity.screenPictureSinkForTest = { _, name, _ -> saved += name }
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(3))
+            ScreenPictures.setEnabled(context, true)
+            val gate = java.util.concurrent.CountDownLatch(1)
+            val barrier = activity.submitPhoneStatusBarrierForTest { gate.await() } // a status save still running
+            activity.captureScreenPicture() // taken, queued behind it
+            ScreenPictures.setEnabled(context, false)
+            gate.countDown()
+            barrier.get()
+            activity.submitPhoneStatusBarrierForTest {}.get() // the queued picture has had its turn
+            assertEquals("Switched off before upload: nothing sent", 0, saved.size)
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
     @Config(sdk = [35], qualifiers = "w310dp-h760dp-xhdpi")
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     fun appTakesPicturesOnlyWhenOnAndIncludesTheDialogOnTop() {

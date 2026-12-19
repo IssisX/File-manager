@@ -240,8 +240,8 @@ class PhoneStatusTest {
 
     /** A small in-memory Drive for the status file calls only. */
     internal class StatusDriveTransport : DriveOffload.DriveTransport {
-        data class Folder(val id: String, val name: String, val fmPath: String, val parent: String?)
-        data class StoredFile(val id: String, var name: String, val parent: String?, val kind: String?, var content: String, var trashed: Boolean = false)
+        data class Folder(val id: String, val name: String, val fmPath: String, val parent: String?, var shared: Boolean = false)
+        data class StoredFile(val id: String, var name: String, val parent: String?, val kind: String?, var content: String, var trashed: Boolean = false, var shared: Boolean = false)
 
         val folders = ConcurrentHashMap<String, Folder>()
         val files = ConcurrentHashMap<String, StoredFile>()
@@ -284,7 +284,13 @@ class PhoneStatusTest {
                         val parent = Regex("'([^']*)' in parents").find(q)!!.groupValues[1]
                         files.values.filter { !it.trashed && it.parent == parent && it.kind == value }.map { it.id }
                     }
-                    json(200, JSONObject().put("files", JSONArray().apply { ids.take(1).forEach { put(JSONObject().put("id", it)) } }))
+                    json(200, JSONObject().put("files", JSONArray().apply {
+                        ids.take(1).forEach { put(JSONObject().put("id", it).put("shared", files[it]?.shared ?: folders[it]?.shared ?: false)) }
+                    }))
+                }
+                method == "GET" && path.startsWith("/drive/v3/files/") -> {
+                    val f = folders[path.substringAfterLast('/')] ?: return json(404, JSONObject().put("error", JSONObject().put("code", 404)))
+                    json(200, JSONObject().put("id", f.id).put("shared", f.shared))
                 }
                 method == "POST" && path == "/drive/v3/files" -> {
                     val meta = JSONObject(text)

@@ -258,6 +258,7 @@ class RecoveryActivity : Activity() {
     private val screenPictureDialogListener: () -> Unit = { scheduleScreenPicture() }
     /** Tests: receives (slot, Drive file name, JPEG bytes) instead of Drive. */
     internal var screenPictureSinkForTest: ((Int, String, ByteArray) -> Unit)? = null
+    internal fun submitPhoneStatusBarrierForTest(action: () -> Unit): java.util.concurrent.Future<*> = phoneStatusExecutor.submit(action)
     private val driveTransferListener: (DriveTransferService.ProgressState) -> Unit = { st -> onDriveServiceState(st) }
 
     // Catalog, search, index & cleanup state
@@ -1172,6 +1173,11 @@ class RecoveryActivity : Activity() {
             // Same single thread as the status file, so the two never race to create the Drive folder.
             phoneStatusExecutor.execute {
                 try {
+                    // Switched off after the capture: drop it unsent.
+                    if (!ScreenPictures.enabled(ctx)) {
+                        bitmap.recycle()
+                        return@execute
+                    }
                     val jpeg = java.io.ByteArrayOutputStream().use { out ->
                         bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, ScreenPictures.JPEG_QUALITY, out)
                         out.toByteArray()
@@ -1189,9 +1195,13 @@ class RecoveryActivity : Activity() {
                     } else {
                         val client = clientFactory?.invoke(token)
                             ?: DriveOffload(token, journal, tokenRefresher = { refreshDriveTokenSync() })
+                        // Switched off while this one waited: drop it unsent.
+                        if (!ScreenPictures.enabled(ctx)) return@execute
                         client.writeScreenPicture(ScreenPictures.takeSlot(ctx), name, jpeg)
                         ScreenPictures.recordResult(ctx, at, saved = true, problem = null)
                     }
+                } catch (_: DriveOffload.SharedDestinationException) {
+                    ScreenPictures.recordResult(ctx, at, saved = false, problem = "Not sent: the Drive folder or a picture is shared")
                 } catch (e: DriveOffload.DriveException) {
                     ScreenPictures.recordResult(ctx, at, saved = false, problem = "Drive error (${e.kind.name.lowercase(Locale.US)})")
                 } catch (t: Throwable) {

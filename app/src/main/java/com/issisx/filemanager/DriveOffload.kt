@@ -864,12 +864,18 @@ class DriveOffload(
         require(jpeg.isNotEmpty()) { "Empty picture" }
         val kind = "$SCREEN_VALUE_PREFIX$slot"
         val folderId = ensureFolder(PhoneStatus.FOLDER_NAME, STATUS_FOLDER_KEY, null)
+        // Pictures show names: only send them into a folder nobody else can see. Unknown counts as shared.
+        val folder = ok(requestWithRetry("$API/files/${id(folderId)}?fields=id,shared"))
+        if (!folder.has("shared") || folder.optBoolean("shared", true)) throw SharedDestinationException()
         val q = "trashed=false and '${id(folderId)}' in parents and " +
             "appProperties has { key='$STATUS_PROP' and value='$kind' }"
         val found = ok(requestWithRetry(
-            "$API/files?q=${URLEncoder.encode(q, "UTF-8")}&spaces=drive&fields=files(id)&orderBy=modifiedTime%20desc&pageSize=1"
+            "$API/files?q=${URLEncoder.encode(q, "UTF-8")}&spaces=drive&fields=files(id,shared)&orderBy=modifiedTime%20desc&pageSize=1"
         )).optJSONArray("files")
-        val existing = if (found != null && found.length() > 0) id(found.getJSONObject(0).getString("id")) else null
+        val hit = if (found != null && found.length() > 0) found.getJSONObject(0) else null
+        // A replaced file keeps its sharing, so a shared slot is never reused.
+        if (hit != null && (!hit.has("shared") || hit.optBoolean("shared", true))) throw SharedDestinationException()
+        val existing = hit?.let { id(it.getString("id")) }
         if (existing != null) {
             val boundary = "fm_screen_${existing.takeLast(12)}"
             val r = requestWithRetry(
@@ -898,6 +904,9 @@ class DriveOffload(
         )
         return if (r.code == 409) fileId else id(ok(r).getString("id")).also { require(it == fileId) { "Unexpected Drive file ID" } }
     }
+
+    /** The status folder or a picture slot is shared with someone; screen pictures are not sent there. */
+    class SharedDestinationException : IllegalStateException("Drive status folder or picture is shared")
 
     private fun multipart(boundary: String, meta: JSONObject, contentType: String, bytes: ByteArray): ByteArray =
         ("--$boundary\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n$meta\r\n" +

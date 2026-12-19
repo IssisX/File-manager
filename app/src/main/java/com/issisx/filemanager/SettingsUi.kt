@@ -100,7 +100,8 @@ object SettingsUi {
         driveCard.addView(statusNoteLabel)
         // Screen pictures: off until the user turns them on, because they show names.
         fun pictureNote() = "Pictures of this app's screens, so Claude sees what you see. They show your file and " +
-            "folder names. Only the newest ${ScreenPictures.MAX_PICTURES} are kept, in the same private Drive folder.\n" +
+            "folder names. Only the newest ${ScreenPictures.MAX_PICTURES} are kept, in the same private Drive folder, and never " +
+            "if it is shared. Off stops new ones; saved ones stay in Drive until you delete them.\n" +
             ScreenPictures.settingsLine(activity)
         val pictureNoteLabel = UiKit.label(activity, pictureNote(), 12f, UiKit.MUTED).apply {
             setPadding(UiKit.dp(activity, 32), 0, 0, UiKit.dp(activity, 4))
