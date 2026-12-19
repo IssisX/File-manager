@@ -31,6 +31,7 @@ class FileCatalogSnapshotTest {
 
     @After
     fun tearDown() {
+        FileCatalog.afterSnapshotPageForTest = null
         catalog.close()
         context.deleteDatabase(dbName)
     }
@@ -93,5 +94,30 @@ class FileCatalogSnapshotTest {
         assertEquals(page * 2, catalog.snapshot(Recovery.SearchScope("Exact", recursive = true)).items.size)
         assertEquals(0, catalog.snapshot(Recovery.SearchScope("Missing", recursive = true)).items.size)
         assertEquals(0, catalog.snapshot(Recovery.SearchScope("Missing", recursive = false)).items.size)
+    }
+
+    @Test
+    fun aRowRewrittenMidReadIsNotReadTwice() {
+        val page = FileCatalog.SNAPSHOT_PAGE
+        val paths = (0 until page * 2 + 5).map { "Scan/f_%05d.txt".format(it) }
+        seed(paths)
+        // After the first page, the running scan re-saves an already-read row: REPLACE gives it a new,
+        // higher rowid, so a reader that pages by rowid without one consistent view would meet it again.
+        FileCatalog.afterSnapshotPageForTest = {
+            FileCatalog.afterSnapshotPageForTest = null
+            val writer = Thread {
+                catalog.writableDatabase.insertWithOnConflict("files", null, ContentValues().apply {
+                    put("path", paths[0]); put("parent", "Scan"); put("name", "f_00000.txt"); put("ext", "txt")
+                    put("bytes", 99L); put("modified", 99_000L); put("verified", 1)
+                }, android.database.sqlite.SQLiteDatabase.CONFLICT_REPLACE)
+            }
+            writer.start()
+            writer.join(10_000)
+            org.junit.Assert.assertFalse("The scan's write is not blocked by the read", writer.isAlive)
+        }
+        val all = catalog.snapshot().items.map { it.path }
+        assertEquals("Each row once", all.toSet().size, all.size)
+        assertEquals(paths.size, all.size)
+        assertEquals(paths.size, catalog.snapshot(Recovery.SearchScope("Scan", recursive = false)).items.size)
     }
 }

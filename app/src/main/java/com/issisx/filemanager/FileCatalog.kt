@@ -375,32 +375,41 @@ class FileCatalog(context:Context,private val databaseName:String="file_catalog.
         var lastPath=scope.folder+"/"
         var lastRow=0L
         var visited=0L
-        while(true) {
-            val args=when {
-                byPath->arrayOf(lastPath,scope.folder+"0")
-                !scope.recursive->arrayOf(scope.folder,lastRow.toString())
-                else->arrayOf(lastRow.toString())
-            }
-            var rows=0
-            db.rawQuery(sql,args).use{c->
-                while(c.moveToNext()){
-                    if(visited++%256L==0L&&Thread.currentThread().isInterrupted)throw InterruptedException()
-                    rows++
-                    val p=c.getString(0)
-                    lastPath=p
-                    lastRow=c.getLong(3)
-                    if(scope.includes(p))items.add(item(p,c.getLong(1),c.getLong(2)))
+        // One read-only transaction (WAL: it never blocks the scan's writes) keeps every page on the same
+        // committed state, so a row the running scan rewrites (REPLACE gives it a new rowid) isn't read twice.
+        val skipped:Long
+        db.beginTransactionReadOnly()
+        try {
+            while(true) {
+                val args=when {
+                    byPath->arrayOf(lastPath,scope.folder+"0")
+                    !scope.recursive->arrayOf(scope.folder,lastRow.toString())
+                    else->arrayOf(lastRow.toString())
                 }
+                var rows=0
+                db.rawQuery(sql,args).use{c->
+                    while(c.moveToNext()){
+                        if(visited++%256L==0L&&Thread.currentThread().isInterrupted)throw InterruptedException()
+                        rows++
+                        val p=c.getString(0)
+                        lastPath=p
+                        lastRow=c.getLong(3)
+                        if(scope.includes(p))items.add(item(p,c.getLong(1),c.getLong(2)))
+                    }
+                }
+                if(rows<SNAPSHOT_PAGE)break
+                afterSnapshotPageForTest?.invoke()
             }
-            if(rows<SNAPSHOT_PAGE)break
-        }
-        // Only the skipped-folder count is needed; summary() would also total every file row.
-        val skipped=scalar(db,"SELECT coalesce(sum(skipped),0) FROM dirs")
+            // Only the skipped-folder count is needed; summary() would also total every file row.
+            skipped=scalar(db,"SELECT coalesce(sum(skipped),0) FROM dirs")
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
         return Recovery.Snapshot(base,items,skipped,(System.nanoTime()-start)/1_000_000)
     }
     companion object {
         /** Rows per snapshot page: well inside one 2 MB cursor window even for long paths. */
         internal const val SNAPSHOT_PAGE=4000
+        @Volatile internal var afterSnapshotPageForTest:(()->Unit)?=null
         @Volatile private var instance:FileCatalog?=null
         fun get(context:Context):FileCatalog=instance ?: synchronized(this){instance ?: FileCatalog(context).also{instance=it}}
         internal fun resetForTest() { synchronized(this) { instance?.close(); instance = null } }
