@@ -284,9 +284,18 @@ class PhoneStatusTest {
                         val parent = Regex("'([^']*)' in parents").find(q)!!.groupValues[1]
                         files.values.filter { !it.trashed && it.parent == parent && it.kind == value }.map { it.id }
                     }
+                    val all = params["fields"].orEmpty().contains("name")
                     json(200, JSONObject().put("files", JSONArray().apply {
-                        ids.take(1).forEach { put(JSONObject().put("id", it).put("shared", files[it]?.shared ?: folders[it]?.shared ?: false)) }
+                        (if (all) ids else ids.take(1)).forEach {
+                            put(JSONObject().put("id", it).put("name", files[it]?.name ?: folders[it]?.name)
+                                .put("shared", files[it]?.shared ?: folders[it]?.shared ?: false))
+                        }
                     }))
+                }
+                method == "POST" && path.startsWith("/drive/v3/files/") && headers["X-HTTP-Method-Override"] == "PATCH" -> {
+                    val f = files[path.substringAfterLast('/')] ?: return json(404, JSONObject().put("error", JSONObject().put("code", 404)))
+                    if (JSONObject(text).optBoolean("trashed")) f.trashed = true
+                    json(200, JSONObject().put("id", f.id))
                 }
                 method == "GET" && path.startsWith("/drive/v3/files/") -> {
                     val f = folders[path.substringAfterLast('/')] ?: return json(404, JSONObject().put("error", JSONObject().put("code", 404)))
