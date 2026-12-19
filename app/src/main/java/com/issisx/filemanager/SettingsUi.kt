@@ -166,8 +166,8 @@ object SettingsUi {
         aiCard.addView(
             UiKit.label(
                 activity,
-                if (keys.configured()) "A Claude key is saved on this phone. Claude runs only for Goal plan refining and Claude groups, after you approve the cost."
-                else "Everything else is free on this phone. Add a key only if you want Claude for Goal plan refining or Claude groups.",
+                if (keys.configured()) "A Claude key is saved on this phone. You pick the model in the Goal planner, and Claude runs only after you approve the cost."
+                else "Everything else is free on this phone. Add a key only if you want Claude in the Goal planner or Claude groups.",
                 12f,
                 UiKit.MUTED
             ).apply { setPadding(0, UiKit.dp(activity, 3), 0, UiKit.dp(activity, 6)) }
