@@ -40,6 +40,7 @@ class DriveOffload(
         private const val STATUS_FOLDER_KEY = "\u0000fm-phone-status"
         private const val STATUS_PROP = "fm_kind"
         private const val STATUS_VALUE = "phone_status"
+        private const val SCREEN_VALUE_PREFIX = "screen_picture_"
         private const val FOLDER_MIME = "application/vnd.google-apps.folder"
         /** Up to 20,000 folders are read for name search before it says the search was partial. */
         private const val MAX_FOLDER_INDEX_PAGES = 20
@@ -424,7 +425,8 @@ class DriveOffload(
         headers: Map<String, String> = emptyMap(),
         body: ByteArray? = null,
         streamLength: Long = -1L,
-        streamWriter: (((ByteArray, Int, Int) -> Unit) -> Unit)? = null
+        streamWriter: (((ByteArray, Int, Int) -> Unit) -> Unit)? = null,
+        beforeSend: (() -> Unit)? = null
     ): Response {
         checkActive()
         return try {
@@ -444,6 +446,7 @@ class DriveOffload(
                     }
                     currentToken = refreshed
                     checkActive()
+                    beforeSend?.invoke() // the resend after a refresh counts as a new send
                     return transport.execute(url, method, currentToken, headers, body, streamLength, streamWriter)
                 }
             }
@@ -473,13 +476,15 @@ class DriveOffload(
         headers: Map<String, String> = emptyMap(),
         body: ByteArray? = null,
         acceptCodes: Set<Int> = emptySet(),
+        beforeSend: (() -> Unit)? = null,
         onRetry: ((Int, Long, String) -> Unit)? = null
     ): Response {
         var attempt = 0
         while (true) {
             checkActive()
+            beforeSend?.invoke() // may throw to stop before this attempt (and each retry) is sent
             val error: DriveException = try {
-                val r = executeOnce(url, method, headers, body)
+                val r = executeOnce(url, method, headers, body, beforeSend = beforeSend)
                 if (r.code in 200..299 || r.code in acceptCodes) return r
                 parseDriveError(r.code, r.body, r.retryAfterSeconds)
             } catch (e: DriveException) {
@@ -851,6 +856,73 @@ class DriveOffload(
         )
         return if (r.code == 409) fileId else id(ok(r).getString("id")).also { require(it == fileId) { "Unexpected Drive file ID" } }
     }
+
+    /**
+     * Saves one screen picture into [slot] (1..[ScreenPictures.MAX_PICTURES]) of the phone status folder,
+     * replacing that slot's earlier picture and name in place, so the folder never holds more than the maximum.
+     * Only touches files this app created. Returns the file's Drive ID.
+     */
+    fun writeScreenPicture(slot: Int, name: String, jpeg: ByteArray, allowed: () -> Boolean = { true }): String {
+        // Checked right before every request that carries the picture, retries included.
+        val stillAllowed = { if (!allowed()) throw ScreenPicturesOffException() }
+        require(slot in 1..ScreenPictures.MAX_PICTURES) { "Bad picture slot" }
+        require(ScreenPictures.isSafeName(name)) { "Picture name failed the privacy check" }
+        require(jpeg.isNotEmpty()) { "Empty picture" }
+        val kind = "$SCREEN_VALUE_PREFIX$slot"
+        val folderId = ensureFolder(PhoneStatus.FOLDER_NAME, STATUS_FOLDER_KEY, null)
+        // Pictures show names: only send them into a folder nobody else can see. Unknown counts as shared.
+        val folder = ok(requestWithRetry("$API/files/${id(folderId)}?fields=id,shared"))
+        if (!folder.has("shared") || folder.optBoolean("shared", true)) throw SharedDestinationException()
+        val q = "trashed=false and '${id(folderId)}' in parents and " +
+            "appProperties has { key='$STATUS_PROP' and value='$kind' }"
+        val found = ok(requestWithRetry(
+            "$API/files?q=${URLEncoder.encode(q, "UTF-8")}&spaces=drive&fields=files(id,shared)&orderBy=modifiedTime%20desc&pageSize=1"
+        )).optJSONArray("files")
+        val hit = if (found != null && found.length() > 0) found.getJSONObject(0) else null
+        // A replaced file keeps its sharing, so a shared slot is never reused.
+        if (hit != null && (!hit.has("shared") || hit.optBoolean("shared", true))) throw SharedDestinationException()
+        val existing = hit?.let { id(it.getString("id")) }
+        if (existing != null) {
+            val boundary = "fm_screen_${existing.takeLast(12)}"
+            val r = requestWithRetry(
+                url = "$UPLOAD/$existing?uploadType=multipart&fields=id",
+                method = "POST",
+                headers = mapOf("X-HTTP-Method-Override" to "PATCH", "Content-Type" to "multipart/related; boundary=$boundary"),
+                body = multipart(boundary, JSONObject().put("name", name), "image/jpeg", jpeg),
+                acceptCodes = setOf(404),
+                beforeSend = stillAllowed
+            )
+            if (r.code != 404) return id(ok(r).getString("id")).also { require(it == existing) { "Unexpected Drive file ID" } }
+        }
+        val fileId = newId()
+        val boundary = "fm_screen_${fileId.takeLast(12)}"
+        val meta = JSONObject()
+            .put("id", fileId)
+            .put("name", name)
+            .put("mimeType", "image/jpeg")
+            .put("parents", JSONArray().put(folderId))
+            .put("appProperties", JSONObject().put(STATUS_PROP, kind))
+        val r = requestWithRetry(
+            url = "$UPLOAD?uploadType=multipart&fields=id",
+            method = "POST",
+            headers = mapOf("Content-Type" to "multipart/related; boundary=$boundary"),
+            body = multipart(boundary, meta, "image/jpeg", jpeg),
+            acceptCodes = setOf(409),
+            beforeSend = stillAllowed
+        )
+        return if (r.code == 409) fileId else id(ok(r).getString("id")).also { require(it == fileId) { "Unexpected Drive file ID" } }
+    }
+
+    /** The status folder or a picture slot is shared with someone; screen pictures are not sent there. */
+    class SharedDestinationException : IllegalStateException("Drive status folder or picture is shared")
+
+    /** Screen pictures were switched off before the picture was sent; nothing was sent. */
+    class ScreenPicturesOffException : IllegalStateException("Screen pictures switched off")
+
+    private fun multipart(boundary: String, meta: JSONObject, contentType: String, bytes: ByteArray): ByteArray =
+        ("--$boundary\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n$meta\r\n" +
+            "--$boundary\r\nContent-Type: $contentType\r\n\r\n").toByteArray(Charsets.UTF_8) +
+            bytes + "\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8)
 
     private sealed class ExpectedPlacement {
         data object Unknown : ExpectedPlacement()

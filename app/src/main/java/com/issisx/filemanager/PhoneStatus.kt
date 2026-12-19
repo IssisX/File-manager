@@ -68,7 +68,8 @@ object PhoneStatus {
         val lastCrashAtMillis: Long?,
         val lastCrashFrames: List<String> = emptyList(),
         val lastCrashBuild: Long? = null,
-        val lastCrashDuring: String? = null
+        val lastCrashDuring: String? = null,
+        val screenPicturesOn: Boolean = false
     )
 
     private val SAFE_WORD = Regex("[^A-Za-z0-9 ._-]")
@@ -173,6 +174,7 @@ object PhoneStatus {
         }
         lines += "Index problems: ${f.indexProblems ?: 0}"
         lines += "Drive transfer running: ${yesNo(f.driveTransferRunning)}"
+        lines += "Screen pictures: " + if (f.screenPicturesOn) "on" else "off"
         lines += "Goal plans: ${f.goalPlans}, Claude batches done ${f.claudeBatchesDone}, Claude key saved ${yesNo(f.claudeKeySaved)}"
         lines += "Last crash: " + if (f.lastCrashTypes.isEmpty()) "none saved" else {
             f.lastCrashTypes.joinToString(" caused by ") + (f.lastCrashAtMillis?.let { " at ${day(it)}" } ?: "")
