@@ -733,6 +733,14 @@ def robot(device, out, profile="both"):
         for size, info in report["profiles"].items():
             if not info.get("alive_at_end"):
                 findings.append(("broken", size, "app was not running at the end"))
+            if not info.get("video"):
+                findings.append(("incomplete", size, "no video was recorded"))
+        for size in sizes:
+            if size not in report["profiles"]:
+                findings.append(("incomplete", size, "this size was never walked"))
+        count = report.get("device_file_count")
+        if not isinstance(count, int) or count < report["files_seeded"] * 0.95:
+            findings.append(("incomplete", "fixture", f"{count} files on the emulator, expected about {report['files_seeded']}"))
         if crash:
             findings.append(("broken", "logcat", f"{len(crash)} crash/ANR lines"))
         report["findings"] = [{"kind": k, "where": w, "what": t} for k, w, t in findings]
@@ -751,9 +759,10 @@ def robot(device, out, profile="both"):
                 [] if findings else ["- none"])
             with open(summary, "a") as f:
                 f.write("\n".join(rows) + "\n")
-    broken = [f for f in report["findings"] if f["kind"] == "broken"]
+    # A run without its evidence (fixture, video for each size) is incomplete, not a pass.
+    broken = [f for f in report["findings"] if f["kind"] in ("broken", "incomplete")]
     if broken:
-        raise RuntimeError("Robot run found broken screens or a crash: " + json.dumps(broken))
+        raise RuntimeError("Robot run found broken screens, a crash or missing evidence: " + json.dumps(broken))
     print("ROBOT_RUN_PASS", flush=True)
 
 
