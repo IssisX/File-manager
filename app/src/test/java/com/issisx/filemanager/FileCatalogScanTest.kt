@@ -146,6 +146,24 @@ class FileCatalogScanTest {
     }
 
     @Test
+    fun folderWithEntriesThatCouldNotBeReadIsListedAgain() {
+        org.junit.Assume.assumeFalse("root reads every entry", System.getProperty("user.name") == "root")
+        tree()
+        val dir = File(root, "Top1/Mid1")
+        // Names can be read but not the entries' details: every entry is uncertain.
+        dir.setExecutable(false)
+        try {
+            walk()
+        } finally {
+            dir.setExecutable(true)
+            settle()
+        }
+        assertTrue("Top1/Mid1" in catalog.checkForChanges(relist = 0).let { pendingFolders() })
+        walk()
+        assertEquals(disk(), saved())
+    }
+
+    @Test
     fun fullRescanStillListsEveryFolder() {
         tree()
         walk()

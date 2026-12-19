@@ -208,7 +208,9 @@ class FileCatalog(context:Context,private val databaseName:String="file_catalog.
         }
         children.forEach{removeSubtree(db,it)}
         db.execSQL("INSERT OR IGNORE INTO dirs(path,parent,pending) VALUES(?,?,0)",arrayOf<Any>(path,parent(path)))
-        db.execSQL("UPDATE dirs SET pending=0,priority=0,skipped=?,modified=?,listed=? WHERE path=?",arrayOf<Any>(listing.skipped,o.modified,System.currentTimeMillis(),path))
+        // Some entries couldn't be read: keep the time unknown so the next check lists this folder again.
+        val modified=if(listing.uncertain.isEmpty())o.modified else 0L
+        db.execSQL("UPDATE dirs SET pending=0,priority=0,skipped=?,modified=?,listed=? WHERE path=?",arrayOf<Any>(listing.skipped,modified,System.currentTimeMillis(),path))
         return changes.isNotEmpty()||missing.isNotEmpty()||children.isNotEmpty()||skippedBefore!=listing.skipped
     }
     /** A folder's own time; it moves when anything directly inside it is added, removed or renamed. -1 if unreadable. */
