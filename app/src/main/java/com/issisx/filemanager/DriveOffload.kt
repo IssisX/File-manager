@@ -474,11 +474,13 @@ class DriveOffload(
         headers: Map<String, String> = emptyMap(),
         body: ByteArray? = null,
         acceptCodes: Set<Int> = emptySet(),
+        beforeSend: (() -> Unit)? = null,
         onRetry: ((Int, Long, String) -> Unit)? = null
     ): Response {
         var attempt = 0
         while (true) {
             checkActive()
+            beforeSend?.invoke() // may throw to stop before this attempt (and each retry) is sent
             val error: DriveException = try {
                 val r = executeOnce(url, method, headers, body)
                 if (r.code in 200..299 || r.code in acceptCodes) return r
@@ -858,7 +860,9 @@ class DriveOffload(
      * replacing that slot's earlier picture and name in place, so the folder never holds more than the maximum.
      * Only touches files this app created. Returns the file's Drive ID.
      */
-    fun writeScreenPicture(slot: Int, name: String, jpeg: ByteArray): String {
+    fun writeScreenPicture(slot: Int, name: String, jpeg: ByteArray, allowed: () -> Boolean = { true }): String {
+        // Checked right before every request that carries the picture, retries included.
+        val stillAllowed = { if (!allowed()) throw ScreenPicturesOffException() }
         require(slot in 1..ScreenPictures.MAX_PICTURES) { "Bad picture slot" }
         require(ScreenPictures.isSafeName(name)) { "Picture name failed the privacy check" }
         require(jpeg.isNotEmpty()) { "Empty picture" }
@@ -883,7 +887,8 @@ class DriveOffload(
                 method = "POST",
                 headers = mapOf("X-HTTP-Method-Override" to "PATCH", "Content-Type" to "multipart/related; boundary=$boundary"),
                 body = multipart(boundary, JSONObject().put("name", name), "image/jpeg", jpeg),
-                acceptCodes = setOf(404)
+                acceptCodes = setOf(404),
+                beforeSend = stillAllowed
             )
             if (r.code != 404) return id(ok(r).getString("id")).also { require(it == existing) { "Unexpected Drive file ID" } }
         }
@@ -900,13 +905,17 @@ class DriveOffload(
             method = "POST",
             headers = mapOf("Content-Type" to "multipart/related; boundary=$boundary"),
             body = multipart(boundary, meta, "image/jpeg", jpeg),
-            acceptCodes = setOf(409)
+            acceptCodes = setOf(409),
+            beforeSend = stillAllowed
         )
         return if (r.code == 409) fileId else id(ok(r).getString("id")).also { require(it == fileId) { "Unexpected Drive file ID" } }
     }
 
     /** The status folder or a picture slot is shared with someone; screen pictures are not sent there. */
     class SharedDestinationException : IllegalStateException("Drive status folder or picture is shared")
+
+    /** Screen pictures were switched off before the picture was sent; nothing was sent. */
+    class ScreenPicturesOffException : IllegalStateException("Screen pictures switched off")
 
     private fun multipart(boundary: String, meta: JSONObject, contentType: String, bytes: ByteArray): ByteArray =
         ("--$boundary\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n$meta\r\n" +

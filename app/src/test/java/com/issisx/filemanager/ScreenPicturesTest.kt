@@ -141,6 +141,50 @@ class ScreenPicturesTest {
         assertFalse("No picture bytes were sent", drive.requestBodies.any { it.contains("secret") })
     }
 
+    @Test
+    fun switchedOffDuringDriveCallsSendsNoPictureNotEvenOnRetry() {
+        val drive = PhoneStatusTest.StatusDriveTransport()
+        val name = "2026-12-19 14.00.00 Files cover.jpg"
+        // Off while the folder's sharing is being checked: the JPEG request never happens.
+        val on = java.util.concurrent.atomic.AtomicBoolean(true)
+        val pausing = Flipping(drive) { method, url -> if (method == "GET" && url.contains("fields=id,shared")) on.set(false); null }
+        try {
+            DriveOffload("token", journal, transport = pausing, sleepMillis = {}).writeScreenPicture(1, name, "secret".toByteArray()) { on.get() }
+            fail("Should stop")
+        } catch (_: DriveOffload.ScreenPicturesOffException) {
+        }
+        assertFalse("No JPEG request", drive.requestBodies.any { it.contains("secret") })
+
+        // Off while the first upload attempt fails: the retry is not sent.
+        on.set(true)
+        var uploads = 0
+        val failing = Flipping(drive) { method, url ->
+            if (method == "POST" && url.contains("/upload/") && url.contains("multipart")) {
+                uploads++
+                on.set(false)
+                DriveOffload.Response(503, "{\"error\":{\"code\":503}}", null, null)
+            } else null
+        }
+        try {
+            DriveOffload("token", journal, transport = failing, sleepMillis = {}).writeScreenPicture(2, name, "secret2".toByteArray()) { on.get() }
+            fail("Should stop")
+        } catch (_: DriveOffload.ScreenPicturesOffException) {
+        }
+        assertEquals("One attempt, no retry after switching off", 1, uploads)
+    }
+
+    /** Passes calls to [inner] unless [hook] answers one itself. */
+    private class Flipping(
+        val inner: DriveOffload.DriveTransport,
+        val hook: (String, String) -> DriveOffload.Response?
+    ) : DriveOffload.DriveTransport {
+        override fun abortActive() = inner.abortActive()
+        override fun execute(
+            url: String, method: String, token: String, headers: Map<String, String>, body: ByteArray?,
+            streamLength: Long, streamWriter: (((ByteArray, Int, Int) -> Unit) -> Unit)?
+        ): DriveOffload.Response = hook(method, url) ?: inner.execute(url, method, token, headers, body, streamLength, streamWriter)
+    }
+
     private fun assertRefused(block: () -> Unit) {
         try {
             block()

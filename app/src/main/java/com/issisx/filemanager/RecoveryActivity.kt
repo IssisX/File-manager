@@ -1083,7 +1083,9 @@ class RecoveryActivity : Activity() {
         val dialog = UiKit.topDialog()
         val cover = resources.configuration.screenWidthDp < 500
         val screen = ScreenPictures.screenWord(page, openedGroup != null, dialog != null)
-        val key = "$screen|$cover|${dialog?.let { System.identityHashCode(it) } ?: 0}"
+        // Local only (never uploaded): the folder or group shown, so moving between folders counts as a new screen.
+        val key = "$screen|$cover|${dialog?.let { System.identityHashCode(it) } ?: 0}|${folder.hashCode()}|" +
+            "${openedGroup?.let { System.identityHashCode(it) } ?: 0}"
         val now = android.os.SystemClock.elapsedRealtime()
         if (!ScreenPictures.due(lastScreenPictureKey, lastScreenPictureAt, key, now)) {
             // A new screen too soon after the last picture: try again when the gap is over (if still open).
@@ -1197,9 +1199,11 @@ class RecoveryActivity : Activity() {
                             ?: DriveOffload(token, journal, tokenRefresher = { refreshDriveTokenSync() })
                         // Switched off while this one waited: drop it unsent.
                         if (!ScreenPictures.enabled(ctx)) return@execute
-                        client.writeScreenPicture(ScreenPictures.takeSlot(ctx), name, jpeg)
+                        client.writeScreenPicture(ScreenPictures.takeSlot(ctx), name, jpeg) { ScreenPictures.enabled(ctx) }
                         ScreenPictures.recordResult(ctx, at, saved = true, problem = null)
                     }
+                } catch (_: DriveOffload.ScreenPicturesOffException) {
+                    // Switched off mid-save: nothing was sent, nothing to report.
                 } catch (_: DriveOffload.SharedDestinationException) {
                     ScreenPictures.recordResult(ctx, at, saved = false, problem = "Not sent: the Drive folder or a picture is shared")
                 } catch (e: DriveOffload.DriveException) {
