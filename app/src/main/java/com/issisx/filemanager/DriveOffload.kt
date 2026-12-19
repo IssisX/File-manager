@@ -425,7 +425,8 @@ class DriveOffload(
         headers: Map<String, String> = emptyMap(),
         body: ByteArray? = null,
         streamLength: Long = -1L,
-        streamWriter: (((ByteArray, Int, Int) -> Unit) -> Unit)? = null
+        streamWriter: (((ByteArray, Int, Int) -> Unit) -> Unit)? = null,
+        beforeSend: (() -> Unit)? = null
     ): Response {
         checkActive()
         return try {
@@ -445,6 +446,7 @@ class DriveOffload(
                     }
                     currentToken = refreshed
                     checkActive()
+                    beforeSend?.invoke() // the resend after a refresh counts as a new send
                     return transport.execute(url, method, currentToken, headers, body, streamLength, streamWriter)
                 }
             }
@@ -482,7 +484,7 @@ class DriveOffload(
             checkActive()
             beforeSend?.invoke() // may throw to stop before this attempt (and each retry) is sent
             val error: DriveException = try {
-                val r = executeOnce(url, method, headers, body)
+                val r = executeOnce(url, method, headers, body, beforeSend = beforeSend)
                 if (r.code in 200..299 || r.code in acceptCodes) return r
                 parseDriveError(r.code, r.body, r.retryAfterSeconds)
             } catch (e: DriveException) {

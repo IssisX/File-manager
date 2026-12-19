@@ -173,6 +173,29 @@ class ScreenPicturesTest {
         assertEquals("One attempt, no retry after switching off", 1, uploads)
     }
 
+    @Test
+    fun switchedOffDuringTokenRefreshSendsNoPictureAgain() {
+        val drive = PhoneStatusTest.StatusDriveTransport()
+        val on = java.util.concurrent.atomic.AtomicBoolean(true)
+        var uploads = 0
+        val expired = Flipping(drive) { method, url ->
+            if (method == "POST" && url.contains("/upload/") && url.contains("multipart")) {
+                uploads++
+                DriveOffload.Response(401, "{\"error\":{\"code\":401}}", null, null)
+            } else null
+        }
+        val client = DriveOffload(
+            "token", journal, transport = expired, sleepMillis = {},
+            tokenRefresher = { on.set(false); "fresh-token" } // switched off while the token refreshes
+        )
+        try {
+            client.writeScreenPicture(1, "2026-12-19 14.00.00 Files cover.jpg", "secret".toByteArray()) { on.get() }
+            fail("Should stop")
+        } catch (_: DriveOffload.ScreenPicturesOffException) {
+        }
+        assertEquals("Not resent after the refresh", 1, uploads)
+    }
+
     /** Passes calls to [inner] unless [hook] answers one itself. */
     private class Flipping(
         val inner: DriveOffload.DriveTransport,
