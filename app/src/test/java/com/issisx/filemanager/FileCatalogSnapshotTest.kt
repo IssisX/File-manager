@@ -6,6 +6,7 @@ import androidx.test.core.app.ApplicationProvider
 import java.util.UUID
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -119,5 +120,58 @@ class FileCatalogSnapshotTest {
         assertEquals("Each row once", all.toSet().size, all.size)
         assertEquals(paths.size, all.size)
         assertEquals(paths.size, catalog.snapshot(Recovery.SearchScope("Scan", recursive = false)).items.size)
+    }
+
+    @Test
+    fun nameSearchInSqliteFindsExactlyWhatTheMatcherFinds() {
+        val paths = listOf(
+            "Documents/Finance/Invoice_1000.pdf", "Download/invoice_2000.PDF", "Documents/INVOICES/old.txt",
+            "Documents/Taxes/2026 Tax.pdf", "notes.txt", "Docs/notes.txt", "Docs/deep/notes.txt",
+            "Docs/report-01.pdf", "Docs/report-1.pdf", "Docs/report-ab.pdf",
+            // Characters that equal ASCII letters ignoring case: Kelvin sign, long s, dotted and dotless I.
+            "Odd/\u212Aey card.txt", "Odd/\u017Fummary.txt", "Odd/\u0130nvoice.pdf", "Odd/\u0131nvoice2.pdf",
+            // LIKE's own special characters, and non-ASCII letters in either case.
+            "Odd/100%_done.txt", "Odd/a_b.txt", "Odd/axb.txt", "Odd/back\\slash.txt", "Odd/\u00DCn\u00EFcode.txt",
+            "Odd/\u00FCN\u00CFCODE2.txt", "Music/group_0001/track_00001.mp3", "Archive/backup.zip", "Archive/BACKUP2.ZIP"
+        )
+        seed(paths)
+        val expressions = listOf(
+            "invoice", "INVOICE", "Invoice_10", "tax", "key", "summary", "100%", "a_b", "k\\s", "\u00FCn\u00EF",
+            "\u00DCN\u00CF", "**/notes.txt", "notes.txt", "Docs/*.txt", "report-??.pdf", "*.zip", "*.ZIP", "*",
+            "track_0000?.mp3", "Finance/Inv*", "/Docs/report*", "nothing-here"
+        )
+        val scopes = listOf(Recovery.SearchScope(), Recovery.SearchScope("Docs", true), Recovery.SearchScope("Docs", false))
+        for (expression in expressions) for (scope in scopes) {
+            val pattern = Recovery.NamePattern(expression)
+            val expected = paths.filter { scope.includes(it) && pattern.matches(scope.relative(it)) }.toSet()
+            val result = catalog.search(expression, scope, Recovery.SortOrder.PATH_ASC)
+            assertEquals("'$expression' in '${scope.folder}' (recursive ${scope.recursive})", expected, result.items.map { it.path }.toSet())
+            assertEquals(expected.size.toLong(), result.matched)
+        }
+    }
+
+    @Test
+    fun namePrefilterKeepsOnlySafeLiterals() {
+        // i, k and s have non-ASCII twins ignoring case, so they become one-character wildcards.
+        assertEquals("%_nvo_ce%", FileCatalog.namePrefilter("Invoice"))
+        assertEquals("%100\\%\\_done%", FileCatalog.namePrefilter("100%_done"))
+        assertEquals("Longest literal run", "%report-%", FileCatalog.namePrefilter("report-??.pdf"))
+        assertEquals("No literal to require", null, FileCatalog.namePrefilter("*"))
+        assertEquals("Only wildcard letters", null, FileCatalog.namePrefilter("sik"))
+        assertEquals("Non-ASCII letters only", null, FileCatalog.namePrefilter("\u00FC"))
+        // "**/" may match no folder, so its slash is not required.
+        assertEquals("%note_.txt%", FileCatalog.namePrefilter("**/notes.txt"))
+    }
+
+    @Test
+    fun aHeldSnapshotIsReusedUntilTheCatalogChanges() {
+        seed((0 until 50).map { "Reuse/f_%03d.txt".format(it) })
+        val first = catalog.snapshot()
+        assertSame("Unchanged catalog: the same list is handed out", first, catalog.snapshot())
+        org.junit.Assert.assertNotSame("Another scope reads its own rows", first, catalog.snapshot(Recovery.SearchScope("Reuse", true)))
+        catalog.recordFolderDeleted("Reuse/gone")
+        val after = catalog.snapshot()
+        org.junit.Assert.assertNotSame("A change to the catalog means a fresh read", first, after)
+        assertEquals(50, after.items.size)
     }
 }

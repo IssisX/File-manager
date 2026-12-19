@@ -400,6 +400,9 @@ class FileCatalog(context:Context,private val databaseName:String="file_catalog.
         // The common extension wildcard uses a B-tree, not a filesystem traversal.
         val extension=Regex("""^\*\.([A-Za-z0-9]+)$""").matchEntire(expression)?.groupValues?.get(1)
         if(extension!=null && extension.none{it.lowercaseChar() in "iks"}){conditions.add("ext=?");args.add(extension.lowercase(java.util.Locale.ROOT))}
+        // Let SQLite drop rows that can't match before they cross into Kotlin: one row per match instead
+        // of every file on the phone (seconds on a big phone). It only narrows; the matcher below decides.
+        else namePrefilter(expression)?.let{conditions.add("path LIKE ? ESCAPE '\\'");args.add(it)}
         val where=if(conditions.isEmpty())"" else " WHERE "+conditions.joinToString(" AND ")
         val sort=when(order){
             Recovery.SortOrder.SIZE_DESC->"bytes DESC,name,path COLLATE NOCASE,path";Recovery.SortOrder.SIZE_ASC->"bytes,name,path COLLATE NOCASE,path"
@@ -523,6 +526,12 @@ class FileCatalog(context:Context,private val databaseName:String="file_catalog.
         active()
         val start=System.nanoTime()
         val db=readableDatabase
+        // Every change to the catalog moves its revision. While another task still holds a snapshot of
+        // the same scope and revision (text search keeps one for its whole pass), hand out that one:
+        // reading ~245k rows again would only make the same list.
+        reusable?.let { shared ->
+            if(shared.scope==scope&&shared.revision==flag(db,"revision"))shared.snapshot.get()?.let{return it}
+        }
         val items=ArrayList<Recovery.Item>()
         // A folder and everything under it is a range of the path index, so it pages by path; the whole
         // catalog and a single folder (parent index) page by rowid. Each keeps the order it had before.
@@ -538,8 +547,10 @@ class FileCatalog(context:Context,private val databaseName:String="file_catalog.
         // One read-only transaction (WAL: it never blocks the scan's writes) keeps every page on the same
         // committed state, so a row the running scan rewrites (REPLACE gives it a new rowid) isn't read twice.
         val skipped:Long
+        val revision:Long
         db.beginTransactionReadOnly()
         try {
+            revision=flag(db,"revision")
             while(true) {
                 val args=when {
                     byPath->arrayOf(lastPath,scope.folder+"0")
@@ -564,9 +575,57 @@ class FileCatalog(context:Context,private val databaseName:String="file_catalog.
             skipped=scalar(db,"SELECT coalesce(sum(skipped),0) FROM dirs")
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
-        return Recovery.Snapshot(base,items,skipped,(System.nanoTime()-start)/1_000_000)
+        val snapshot=Recovery.Snapshot(base,items,skipped,(System.nanoTime()-start)/1_000_000)
+        reusable=SharedSnapshot(scope,revision,java.lang.ref.WeakReference(snapshot))
+        return snapshot
     }
+    /** The last snapshot, kept only while a task holds it (weakly), with the revision it was read at. */
+    private class SharedSnapshot(val scope:Recovery.SearchScope,val revision:Long,val snapshot:java.lang.ref.WeakReference<Recovery.Snapshot>)
+    @Volatile private var reusable:SharedSnapshot?=null
     companion object {
+        /**
+         * A LIKE pattern that every path [Recovery.NamePattern] accepts also satisfies, or null when none
+         * narrows anything. It is the search's longest literal run (between * and ?), which must appear
+         * somewhere in the full path. SQLite folds case only for ASCII, while the matcher also equates
+         * K (Kelvin sign), ſ, İ and ı with k, s and i, so those three letters and every non-ASCII
+         * character become a one-character wildcard.
+         */
+        internal fun namePrefilter(expression:String):String? {
+            val term=expression.trim().removePrefix("/")
+            val runs=ArrayList<String>()
+            val run=StringBuilder()
+            fun flush(){if(run.isNotEmpty()){runs.add(run.toString());run.setLength(0)}}
+            var i=0
+            while(i<term.length) {
+                when(val c=term[i]) {
+                    '*'->{
+                        flush()
+                        var j=i
+                        while(j+1<term.length&&term[j+1]=='*')j++
+                        // "**/" also matches no folder at all, so its slash is not a required literal.
+                        if(j>i&&j+1<term.length&&term[j+1]=='/')j++
+                        i=j
+                    }
+                    '?'->flush()
+                    else->run.append(c)
+                }
+                i++
+            }
+            flush()
+            val best=runs.maxByOrNull{it.length}?:return null
+            if(best.any{it.isSurrogate()})return null
+            var literal=0
+            val pattern=buildString(best.length+2) {
+                append('%')
+                for(ch in best) when {
+                    ch.code>=128||ch.lowercaseChar() in "iks"->append('_')
+                    ch=='\\'||ch=='%'||ch=='_'->{append('\\').append(ch);literal++}
+                    else->{append(ch);literal++}
+                }
+                append('%')
+            }
+            return if(literal==0)null else pattern
+        }
         /** Rows per snapshot page: well inside one 2 MB cursor window even for long paths. */
         internal const val SNAPSHOT_PAGE=4000
         /** Folders read and saved together, and how many are read at once. */

@@ -458,6 +458,9 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
             queue.add(localEntry(item).copy(size=len,modified=f.lastModified()))
         }
         val batch=scanSharedEntries(sharedRoot(snapshot),queue,budget,progress,onEmbedding,started)
+        // Hold the file list for the whole pass: while it is alive the catalog hands this same list to a
+        // goal plan started meanwhile (FileCatalog.snapshot) instead of reading every row again.
+        java.lang.ref.Reference.reachabilityFence(snapshot)
         return batch.copy(report=batch.report+"\n"+model)
     }
 
@@ -768,7 +771,7 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
         allTerms: Boolean = false
     ): Pair<List<Retrieval.Hit>, String> {
         sharedPermission()
-        val current = snapshot.items.associateBy { it.path }
+        val current = snapshot.byPath
         val checked = HashMap<String, Boolean>()
         val status = if (includeSemantic) safeModelStatus() else "Keyword search"
         val useSemantic = includeSemantic && encoder != null
