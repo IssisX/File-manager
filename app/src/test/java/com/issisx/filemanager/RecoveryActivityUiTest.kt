@@ -1211,26 +1211,20 @@ class RecoveryActivityUiTest {
         try {
             val activity = controller.get()
             val report = "Deleted 3 of 3 files (12 MB)"
-            RecoveryActivity::class.java.getDeclaredMethod("showResult", String::class.java)
-                .apply { isAccessible = true }.invoke(activity, report)
+            activity.showResult(report)
             fun statusMessage() = RecoveryActivity::class.java.getDeclaredField("statusMessage")
                 .apply { isAccessible = true }.get(activity) as String
             assertEquals(report, statusMessage())
             Shadows.shadowOf(activity.mainLooper).idleFor(java.time.Duration.ofMillis(RecoveryActivity.RESULT_LINGER_MS + 500))
             // Other work (e.g. the automatic search pass) may take the strip meanwhile; the result must be gone.
             assertFalse("Result clears from the strip after a moment", statusMessage() == report)
-            @Suppress("UNCHECKED_CAST")
-            val jobs = RecoveryActivity::class.java.getDeclaredMethod("activityJobs")
-                .apply { isAccessible = true }.invoke(activity) as List<Any>
+            val jobs = activity.activityJobs()
             val details = jobs.map { job -> job.javaClass.getDeclaredField("detail").apply { isAccessible = true }.get(job) as String }
             assertTrue("Activity keeps the last result: $details", details.any { it.startsWith(report) })
             // A long idle message is cut to one line in the strip; Activity shows it whole.
             val longMessage = "Could not open file: no app on this phone can open this kind of file, try sharing it instead"
-            RecoveryActivity::class.java.getDeclaredMethod("setStatus", String::class.java, Boolean::class.javaPrimitiveType)
-                .apply { isAccessible = true }.invoke(activity, longMessage, false)
-            @Suppress("UNCHECKED_CAST")
-            val jobs2 = RecoveryActivity::class.java.getDeclaredMethod("activityJobs")
-                .apply { isAccessible = true }.invoke(activity) as List<Any>
+            activity.setStatus(longMessage, false)
+            val jobs2 = activity.activityJobs()
             val details2 = jobs2.map { job -> job.javaClass.getDeclaredField("detail").apply { isAccessible = true }.get(job) as String }
             assertTrue("Activity shows the full idle message: $details2", details2.contains(longMessage))
         } finally {
