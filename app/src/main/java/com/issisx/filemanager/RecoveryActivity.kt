@@ -4037,11 +4037,14 @@ class RecoveryActivity : Activity() {
         if (page == "Index") render(false)
         censusJob = censusWorker.submit {
             var lastPublish = 0L
+            val scanStarted = System.nanoTime()
+            android.util.Log.i("FmScan", "start refresh=$refresh")
             fun publish(force: Boolean = false): FileCatalog.Summary? {
                 val now = System.nanoTime()
                 if (!force && now - lastPublish < 1_500_000_000L) return null
                 lastPublish = now
                 val summary = files.summary()
+                android.util.Log.i("FmScan", "progress ms=${(now - scanStarted) / 1_000_000} files=${summary.count} pending=${summary.pending}")
                 val visible = page
                 val largest = if (force || visible == "Home" || visible == "Largest") files.largest(160) else null
                 val folders = if (force || visible == "Home") files.folderTotals("") else null
@@ -4079,6 +4082,7 @@ class RecoveryActivity : Activity() {
                     files.populate({}, { publish() })
                 }
                 val final = checkNotNull(publish(true))
+                android.util.Log.i("FmScan", "done ms=${(System.nanoTime() - scanStarted) / 1_000_000} files=${final.count} pending=${final.pending} skipped=${final.skipped}")
                 ui {
                     if (generation == censusGeneration && granted()) {
                         catalogSummary = final
