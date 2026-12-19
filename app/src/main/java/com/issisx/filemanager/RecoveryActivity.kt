@@ -170,6 +170,15 @@ class RecoveryActivity : Activity() {
     private var updateActivitySheet: (() -> Unit)? = null
     private lateinit var cancel: Button
     private lateinit var title: TextView
+    private lateinit var claudePill: ClaudeUi.Pill
+    private var updateClaudeSheet: (() -> Unit)? = null
+    private val claudeMeterListener: () -> Unit = { ui { refreshClaude() } }
+    private val claudeTicker = object : Runnable {
+        override fun run() {
+            updateClaudeSheet?.invoke()
+            if (updateClaudeSheet != null && claudeState().working) resultHandler.postDelayed(this, 1000L)
+        }
+    }
     private lateinit var backButton: Button
     private lateinit var query: EditText
     private lateinit var scroll: ScrollView
@@ -340,6 +349,10 @@ class RecoveryActivity : Activity() {
         else -> anyLaneBusy()
     }
     internal fun currentPageForTest(): String = page
+    internal fun openPageForTest(name: String) = switch(name)
+    /** Holds the file-change lane busy until [release] returns, as a Drive check or a move would. */
+    internal fun holdMutationLaneForTest(release: () -> Unit) = runLaneTask(TaskLane.MUTATION, "Checking Drive account…") { release() }
+    internal fun isMutationBusyForTest(): Boolean = laneBusy(TaskLane.MUTATION)
     @Volatile private var folder = ""
     private var sizeSort = false
     private var folderSortMenuOpen = false
@@ -431,6 +444,7 @@ class RecoveryActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         CrashReport.install(applicationContext)
+        ClaudeMeter.init(applicationContext)
         index = Index(applicationContext)
         searchIndex = Index(applicationContext)
         analysisIndex = Index(applicationContext)
@@ -481,8 +495,14 @@ class RecoveryActivity : Activity() {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             gravity = Gravity.CENTER_VERTICAL
+            // Long titles ("Search inside files") shrink a little on the cover screen instead of being cut.
+            setAutoSizeTextTypeUniformWithConfiguration(14, 17, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
         }
         header.addView(title, LinearLayout.LayoutParams(0, dp(UiKit.CONTROL), 1f))
+        // Always visible: is Claude (paid) working right now? Tap for what it has cost.
+        claudePill = ClaudeUi.Pill(this) { showClaudeSheet() }
+        header.addView(claudePill.view, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(6); marginEnd = dp(4) })
+        ClaudeMeter.addListener(claudeMeterListener)
         searchToggle = ImageView(this).apply {
             setImageResource(R.drawable.ic_search_outline)
             setColorFilter(UiKit.INK)
@@ -1079,6 +1099,7 @@ class RecoveryActivity : Activity() {
                 lastCrashFrames = PhoneStatus.crashFrames(crash),
                 lastCrashBuild = PhoneStatus.crashBuild(crash),
                 lastCrashDuring = PhoneStatus.crashScreen(crash),
+                claudeSpend = runCatching { ClaudeMeter.statusLine(ClaudeMeter.totals(), claudeState().working) }.getOrNull(),
                 screenPicturesOn = ScreenPictures.enabled(this),
                 screenPicturesWords = ScreenSet.statusWords(this)
             )
@@ -1419,7 +1440,14 @@ class RecoveryActivity : Activity() {
                 applyResponsiveMetrics()
                 val pageName = step.page
                 if (pageName != null) drawSetPage(pageName, size, decor, scale)
-                else drawSetDialog(if (step.word == "Settings") preferences(snapshot = true) else showActivitySheet(snapshot = true), size, scale)
+                else drawSetDialog(
+                    when (step.word) {
+                        "Settings" -> preferences(snapshot = true)
+                        ClaudeUi.SHEET_WORD -> showClaudeSheet(snapshot = true)
+                        else -> showActivitySheet(snapshot = true)
+                    },
+                    size, scale
+                )
             }
         } finally {
             applyResponsiveMetrics()
@@ -1906,6 +1934,86 @@ class RecoveryActivity : Activity() {
         statusStrip.visibility = stripVis
         statusDivider.visibility = stripVis
         updateActivitySheet?.invoke()
+        refreshClaude()
+    }
+
+    /** Claude is "on" while a paid task runs (from approval to its end) or a request is still out. */
+    private fun claudeState(): ClaudeUi.State {
+        val liveCalls = ClaudeMeter.liveNow()
+        val aiLane = lanes.entries.firstOrNull { it.value.busy && it.value.ai }
+        val laneMsg = aiLane?.value?.message?.lineSequence()?.firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+        val call = liveCalls.firstOrNull()
+        // "Claude batch 2 of 3…" says more than the request alone; "Waiting for Claude · Haiku…" says less.
+        val laneStep = laneMsg.removeSuffix("…").takeIf { it.isNotBlank() && !it.startsWith("Waiting for Claude") }
+        val what = when {
+            call != null -> listOf(call.feature.label, call.model.shortName, call.label).filter { it.isNotBlank() }.joinToString(" · ")
+            else -> laneStep ?: "Getting ready"
+        }
+        val step = when {
+            call != null -> (laneStep?.let { "$it · " } ?: "") + "Waiting for Claude's answer"
+            else -> "Getting files ready on this phone · nothing sent yet"
+        }
+        return ClaudeUi.State(
+            working = aiLane != null || call != null,
+            what = what,
+            step = step,
+            keySaved = ::keys.isInitialized && keys.configured(),
+            // After Stop the request already sent still runs to its end (Anthropic bills it if it completes).
+            finishingStopped = call != null && (aiLane == null || aiLane.value.cancelled),
+            startedAtMillis = call?.startedAtMillis ?: aiLane?.let { claudeTaskStartedAt }
+        )
+    }
+
+    private var claudeTaskStartedAt: Long? = null
+
+    /** Shown where a cost is approved, so each approval is seen against what Claude already cost. */
+    private fun claudeSpentSoFar(): String {
+        val t = ClaudeMeter.totals()
+        return "Spent on Claude so far: ${ClaudeMeter.money(t.todayUsd)} today · ${ClaudeMeter.money(t.monthUsd)} this month."
+    }
+
+    private fun refreshClaude() {
+        if (!::claudePill.isInitialized) return
+        val st = claudeState()
+        if (st.working && claudeTaskStartedAt == null) claudeTaskStartedAt = System.currentTimeMillis()
+        if (!st.working) claudeTaskStartedAt = null
+        claudePill.bind(st.working)
+        updateClaudeSheet?.let {
+            it()
+            resultHandler.removeCallbacks(claudeTicker)
+            if (st.working) resultHandler.postDelayed(claudeTicker, 1000L)
+        }
+    }
+
+    /**
+     * Stops the Claude task itself, whichever task the strip is showing (a Drive check or a file move can
+     * outrank it there), and leaves every other task running. No further paid batch is sent after this.
+     */
+    private fun stopClaude() {
+        val lane = lanes.entries.firstOrNull { it.value.busy && it.value.ai }?.key ?: return
+        cancelLane(lane)
+        refreshWork()
+    }
+
+    internal fun showClaudeSheet(snapshot: Boolean = false): AlertDialog {
+        var dialog: AlertDialog? = null
+        val (view, update) = ClaudeUi.content(
+            activity = this,
+            state = ::claudeState,
+            onStop = { stopClaude() },
+            onOpenSettings = { dialog?.dismiss(); preferences() }
+        )
+        val built = ClaudeUi.dialog(this, view, snapshot)
+        dialog = built
+        if (!snapshot) {
+            updateClaudeSheet = update
+            built.setOnDismissListener {
+                if (updateClaudeSheet === update) updateClaudeSheet = null
+                resultHandler.removeCallbacks(claudeTicker)
+            }
+            refreshClaude()
+        }
+        return built
     }
 
     private fun pauseFinding() {
@@ -4880,7 +4988,8 @@ class RecoveryActivity : Activity() {
         val est = Haiku.estimateCost(plan.model, plan.payload.length, (items.size * 30 + 250).coerceIn(300, 3500))
         val summary = "${items.size} of $available files (${bytes(items.sumOf { it.bytes })})\n" +
             "${est.summaryLine()}\n\n" +
-            "File paths, sizes, and short text excerpts will be sent to Anthropic to suggest groups. No files will be moved or deleted."
+            "File paths, sizes, and short text excerpts will be sent to Anthropic to suggest groups. No files will be moved or deleted.\n\n" +
+            claudeSpentSoFar()
         UiKit.showPlainDialog(
             context = this,
             title = "Organize with ${plan.model.shortName}",
@@ -4939,7 +5048,7 @@ class RecoveryActivity : Activity() {
                         }
                         throw e
                     } catch (e: Throwable) {
-                        ui { groupsFailed(e, sent) }
+                        ui { groupsFailed(e, sent && e !is ClaudeMeter.NotSentException) }
                         throw e
                     }
                 }
@@ -5221,6 +5330,7 @@ class RecoveryActivity : Activity() {
                 "or deleted until you review and apply the plan.",
             12f, UiKit.MUTED
         ))
+        body.addView(UiKit.label(this, claudeSpentSoFar(), 12f, UiKit.INK).apply { setPadding(0, dp(6), 0, 0) })
         body.addView(
             UiKit.expandableDetails(this, first.request.payload, labelClosed = "First request ▾", labelOpen = "First request ▴", copyLabel = "Claude request"),
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) }
@@ -5270,7 +5380,8 @@ class RecoveryActivity : Activity() {
                 val response = Haiku.executeGoalPlan(
                     request = batch.request,
                     key = key,
-                    transport = haikuTransportForTest ?: Haiku.HttpsTransport
+                    transport = haikuTransportForTest ?: Haiku.HttpsTransport,
+                    label = "batch ${batch.batchIndex} · ${UiKit.plural(batch.request.candidates.size, "file")}"
                 )
                 // Saved at once: a batch that was paid for is never lost, even if Stop comes next.
                 updated = GoalPlanner.applyAiBatch(batch, response, goalStore)
@@ -5425,7 +5536,8 @@ class RecoveryActivity : Activity() {
                 scheduleScreenPicture()
                 startScreenSet(force = true)
             },
-            onScreenPicturesOff = { cancelScreenSet() }
+            onScreenPicturesOff = { cancelScreenSet() },
+            onOpenClaudeCosts = { showClaudeSheet() }
         )
 
     private fun selectListed() {
@@ -7437,6 +7549,9 @@ class RecoveryActivity : Activity() {
     override fun onDestroy() {
         tearingDown = true
         DriveTransferService.removeListener(driveTransferListener)
+        ClaudeMeter.removeListener(claudeMeterListener)
+        if (::claudePill.isInitialized) claudePill.stop()
+        resultHandler.removeCallbacks(claudeTicker)
         phoneStatusHandler.removeCallbacks(phoneStatusTick)
         phoneStatusHandler.removeCallbacks(screenPictureRun)
         cancelScreenSet()

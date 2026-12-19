@@ -405,7 +405,7 @@ class ScreenSetTest {
             assertFalse(hashes.keys.any { it.startsWith("Every screen inner 02 ") })
             val line = ScreenSet.settingsLine(context)
             assertTrue(line, line.startsWith("Every screen saved"))
-            assertTrue(line, line.contains("1 of 24 screens could not be drawn"))
+            assertTrue(line, line.contains("1 of ${ScreenSet.STEPS.size * 2} screens could not be drawn"))
             assertTrue(line, line.contains("1 picture not sent: shared in Drive"))
             val words = ScreenSet.statusWords(context, TimeZone.getTimeZone("UTC"))
             assertTrue(words, words.contains("latest try only partly saved"))
