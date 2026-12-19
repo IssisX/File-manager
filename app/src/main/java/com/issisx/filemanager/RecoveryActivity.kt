@@ -352,6 +352,17 @@ class RecoveryActivity : Activity() {
     private var searchTerm = ""
     private var searchDetail = ""
     @Volatile private var contentMatches = emptyList<Match>()
+    private var searchWake: java.util.concurrent.Semaphore? = null
+    /** The name search's last catalog rows; read and written only on the single search thread. */
+    private var catalogRows: CatalogRows? = null
+    private data class CatalogRows(
+        val request: Long,
+        val term: String,
+        val scope: Recovery.SearchScope,
+        val sort: Recovery.SortOrder,
+        val revision: Long,
+        val result: FileCatalog.Results
+    )
     private var groupParent: ReviewGroup? = null
     private var aiGroups = emptyList<ReviewGroup>()
     private var groupDetail = ""
@@ -384,10 +395,16 @@ class RecoveryActivity : Activity() {
     private var pendingScrollY = 0
     private var uiReady = false
     private var draftQuery = ""
+    private var renderedPage: String? = null
+    /** onCreate drew the page; the onResume that follows it at once need not draw it again. */
+    private var drawnInCreate = false
     private var resumeScan = false
     private var activeGoalPlanId: String? = null
     private var activeGoalPlan: GoalPlanStore.PlanRecord? = null
     private var savedGoalPlans: List<GoalPlanStore.PlanRecord> = emptyList()
+    /** Storage shows only how many plans are saved, so opening the app counts them instead of loading them. */
+    private var savedGoalPlanCount = 0
+    private var homeLive: HomeLive? = null
     private var goalIntelCount: Int = 0
     private var draftGoalText: String = ""
     private var goalScopeFolder: String = ""
@@ -419,7 +436,8 @@ class RecoveryActivity : Activity() {
         offloadJournal = OffloadJournal(applicationContext)
         goalStore = GoalPlanStore(applicationContext)
         goalStore.reconcileInterrupted()
-        reloadGoalPlans()
+        // The Goals page loads plans when it opens; Storage only says how many are saved.
+        savedGoalPlanCount = goalStore.planCount(20)
         permissionPrompted = savedInstanceState?.getBoolean("permissionPrompted") ?: false
         val uiPrefs = getSharedPreferences("file_presentation", MODE_PRIVATE)
         gridMode = uiPrefs.getBoolean("grid", false)
@@ -814,6 +832,7 @@ class RecoveryActivity : Activity() {
         pendingListOffset = keepOffset
         pendingScrollY = keepY
         if (page == "Search" && draftQuery != query.text.toString()) query.setText(draftQuery)
+        drawnInCreate = true
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -1598,6 +1617,8 @@ class RecoveryActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        val justCreated = drawnInCreate
+        drawnInCreate = false
         inForeground = true
         UiKit.onDialogStyled = screenPictureDialogListener
         phoneStatusHandler.removeCallbacks(screenSetStart)
@@ -1616,15 +1637,19 @@ class RecoveryActivity : Activity() {
                 root.post { if (!isFinishing && !granted()) allowed() }
             }
         } else {
-            if (page == "Files") {
-                captureListScroll()
-                invalidateBrowse()
+            // Right after onCreate the page was just drawn and receipts are loading: drawing it again here
+            // doubled the work before the first frame. Coming back to the app still refreshes both.
+            if (!justCreated || statusMessage == "File access required." || statusMessage.startsWith("Allow all-files")) {
+                if (page == "Files") {
+                    captureListScroll()
+                    invalidateBrowse()
+                }
+                if (statusMessage == "File access required." || statusMessage.startsWith("Allow all-files")) {
+                    setStatus("")
+                }
+                loadLocalReceipts(reconcile = false)
+                render(false)
             }
-            if (statusMessage == "File access required." || statusMessage.startsWith("Allow all-files")) {
-                setStatus("")
-            }
-            loadLocalReceipts(reconcile = false)
-            render(false)
             if (!initializedCatalog) {
                 initializedCatalog = true
                 resumeScan = false
@@ -1660,7 +1685,6 @@ class RecoveryActivity : Activity() {
         if (name == "Largest") refreshCatalogView()
         if (name == "Drive") loadLocalReceipts(reconcile = false)
         if (name == "Index") refreshIndexOverview()
-        if (name == "Goals") reloadGoalPlans()
     }
 
     private fun cancelSearch() {
@@ -1755,7 +1779,7 @@ class RecoveryActivity : Activity() {
         if (hadAuto || !hadLane) {
             setStatus(WorkStatus.PAUSED)
         }
-        if (page == "Index" || page == "Home") render(false)
+        if (page == "Home") refreshHome() else if (page == "Index") render(false)
     }
 
     private fun stopWork() {
@@ -1858,7 +1882,7 @@ class RecoveryActivity : Activity() {
         analyzing = false
         findingPaused = true
         setStatus("Paused finding your files")
-        if (page == "Home" || page == "Index") render(false)
+        if (page == "Home") refreshHome() else if (page == "Index") render(false)
     }
 
     private fun resumeFinding() {
@@ -2153,6 +2177,16 @@ class RecoveryActivity : Activity() {
         // List pages that already filter one set of files give that room to the list instead.
         val pageHasSearch = openedGroup == null && page !in setOf("Drive", "Index", "Goals", "Largest", "Copies", "Cleanup")
         if (searchOpenPage != page) { searchOpen = false; searchOpenPage = page }
+        // Typed words belong to the page they were typed on. Leaving it clears the box, so an old search
+        // word doesn't sit on Storage or become what Claude groups organizes.
+        // Drawing other pages for the "every screen" set is not leaving this one.
+        if (!snapshot) {
+            if (renderedPage != null && renderedPage != page && page != "Search" && query.text.isNotEmpty()) {
+                query.text.clear()
+                draftQuery = ""
+            }
+            renderedPage = page
+        }
         val inlineSearch = UiKit.headerFitsSearch(this)
         val showField = pageHasSearch && (inlineSearch || searchOpen || page == "Search" || query.text.isNotEmpty())
         searchBar.visibility = if (showField) View.VISIBLE else View.GONE
@@ -2210,6 +2244,7 @@ class RecoveryActivity : Activity() {
         content = if (showList) listControls else normalContent
         listEntries = emptyList()
         liveDriveCard = null
+        homeLive = null
         content.removeAllViews()
 
         if (!granted() && page != "Home") {
@@ -2289,45 +2324,44 @@ class RecoveryActivity : Activity() {
         content.addView(it, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
     }
 
-    private fun section(name: String, description: String? = null, target: LinearLayout = content) {
+    /** Returns the description line, if there is one, so a page can update it in place. */
+    private fun section(name: String, description: String? = null, target: LinearLayout = content): TextView? {
         target.addView(UiKit.label(this, name, 14.5f, UiKit.INK, bold = true).apply {
             setPadding(dp(2), dp(8), 0, dp(4))
         })
-        if (!description.isNullOrBlank()) {
-            target.addView(UiKit.label(this, description, 12f, UiKit.MUTED).apply {
-                setPadding(dp(2), 0, 0, dp(8))
-            })
+        if (description.isNullOrBlank()) return null
+        val line = UiKit.label(this, description, 12f, UiKit.MUTED).apply {
+            setPadding(dp(2), 0, 0, dp(8))
         }
+        target.addView(line)
+        return line
     }
 
     private fun home() {
         val hero = card()
-        try {
-            val fs = StatFs(storageRoot().absolutePath)
-            val total = fs.totalBytes
-            val free = fs.availableBytes
-            val used = (total - free).coerceAtLeast(0L)
-            val fraction = if (total > 0L) (used.toDouble() / total).coerceIn(0.0, 1.0) else 0.0
-            val meterColor = if (fraction >= 0.90) UiKit.DANGER else UiKit.ACCENT
+        val space = storageSpace()?.let { (free, total) ->
             val usage = UiKit.horizontal(this).apply { gravity = Gravity.CENTER_VERTICAL }
             val main = UiKit.vertical(this)
             main.addView(UiKit.label(this, "Internal storage", 12f, UiKit.MUTED))
-            main.addView(UiKit.label(this, "${bytes(free)} free", 22f, UiKit.INK, bold = true))
+            val freeLabel = UiKit.label(this, "", 22f, UiKit.INK, bold = true)
+            main.addView(freeLabel)
             usage.addView(main, LinearLayout.LayoutParams(0, -2, 1f))
             val totals = UiKit.vertical(this).apply { gravity = Gravity.END }
-            totals.addView(UiKit.label(this, "${(fraction * 100).toInt()}% used", 14f, meterColor, bold = true))
-            totals.addView(UiKit.label(this, "${bytes(used)} / ${bytes(total)}", 11.5f, UiKit.MUTED))
+            val percentLabel = UiKit.label(this, "", 14f, UiKit.ACCENT, bold = true)
+            totals.addView(percentLabel)
+            val usedLabel = UiKit.label(this, "", 11.5f, UiKit.MUTED)
+            totals.addView(usedLabel)
             usage.addView(totals)
             hero.addView(usage)
             val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
                 max = 1000
-                progress = (fraction * 1000).toInt()
-                progressTintList = ColorStateList.valueOf(meterColor)
                 progressBackgroundTintList = ColorStateList.valueOf(UiKit.LINE)
                 contentDescription = "Internal storage usage"
             }
             hero.addView(bar, LinearLayout.LayoutParams(-1, dp(5)).apply { topMargin = dp(5) })
-        } catch (_: Exception) {
+            HomeSpace(freeLabel, percentLabel, usedLabel, bar).also { bindHomeSpace(it, free, total) }
+        }
+        if (space == null) {
             hero.addView(UiKit.label(this, "Internal storage", 12f, UiKit.MUTED))
             hero.addView(UiKit.label(this, "Storage totals unavailable", 14f, UiKit.MUTED))
         }
@@ -2337,7 +2371,6 @@ class RecoveryActivity : Activity() {
             return
         }
 
-        val s = catalogSummary
         val wide = UiKit.isWideScreen(this)
         val leftCol: LinearLayout
         val rightCol: LinearLayout
@@ -2359,13 +2392,14 @@ class RecoveryActivity : Activity() {
             setPadding(dp(6), 0, dp(6), 0)
         }
         leftCol.addView(recovery, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
-        recoveryRow(
+        val largestValue = recoveryRow(
             recovery,
             R.drawable.ic_file_outline,
             "Largest files",
             "Ranked by size",
             // Always the biggest 160, so the number stays put however many rows "Show more" loaded.
-            if (largestItems.isEmpty()) "" else bytes(largestItems.take(LARGEST_HOME_COUNT).sumOf { it.bytes })
+            homeLargestValue(),
+            keepValue = true
         ) { switch("Largest") }
         recoveryRow(
             recovery,
@@ -2397,17 +2431,17 @@ class RecoveryActivity : Activity() {
             R.drawable.ic_folder_outline,
             "Goal planner",
             "Plan moves and cleanup for free",
-            if (savedGoalPlans.isEmpty()) "" else "${savedGoalPlans.size} saved"
+            if (savedGoalPlanCount == 0) "" else "$savedGoalPlanCount saved"
         ) {
-            reloadGoalPlans()
             switch("Goals")
         }
-        recoveryRow(
+        val searchValue = recoveryRow(
             tools,
             R.drawable.ic_file_outline,
             "Search inside files",
             if (automaticIndexPaused) "Resume to read new files" else "Automatic · On device · Free",
-            searchToolValue()
+            searchToolValue(),
+            keepValue = true
         ) { switch("Index") }
         recoveryRow(
             tools,
@@ -2418,54 +2452,148 @@ class RecoveryActivity : Activity() {
             last = true
         ) { switch("Groups") }
 
-        val folderDesc = when {
-            s != null -> "${UiKit.plural(s.count, "file")} · ${bytes(s.bytes)} total"
-            analyzing -> "${WorkStatus.FINDING}…"
-            else -> "Ready to scan"
-        }
-        section("Largest folders", folderDesc, target = rightCol)
+        val folderDesc = section("Largest folders", homeFolderDescription(), target = rightCol)
         val foldersCard = UiKit.vertical(this).apply {
             background = UiKit.round(this@RecoveryActivity, UiKit.SURFACE, 6, UiKit.LINE)
             setPadding(dp(6), 0, dp(6), 0)
         }
         rightCol.addView(foldersCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
-        if (homeFolders.isEmpty()) {
-            if (analyzing) {
-                foldersCard.addView(UiKit.loadingRow(this, "Calculating folder sizes…"))
-            } else {
-                foldersCard.addView(UiKit.label(this, "No folders found yet.", 13f, UiKit.MUTED).apply {
-                    setPadding(dp(4), dp(14), dp(4), dp(14))
-                })
-            }
-        } else {
-            val topFolders = homeFolders.take(5)
-            val largest = topFolders.firstOrNull()?.bytes ?: 0L
-            topFolders.forEachIndexed { idx, total ->
-                val holder = createFolderRowHolder()
-                val ratio = if (largest > 0L) (total.bytes.toDouble() / largest).coerceIn(0.0, 1.0) else null
-                bindFolderRowHolder(holder, total.path, isHome = true, sizeFraction = ratio, showDivider = idx < topFolders.lastIndex)
-                foldersCard.addView(holder.outer, LinearLayout.LayoutParams(-1, -2))
-            }
-        }
 
         // Sizes refresh by themselves; a quiet Rescan stays for after big copies from a computer.
         val rescanRow = UiKit.horizontal(this).apply { gravity = Gravity.END or Gravity.CENTER_VERTICAL }
-        if (s != null && !analyzing) {
-            rescanRow.addView(
-                UiKit.label(this, "${UiKit.plural(s.count, "file")} found", UiKit.TEXT_META, UiKit.MUTED),
-                LinearLayout.LayoutParams(0, -2, 1f)
-            )
-        }
-        rescanRow.addView(
-            UiKit.button(
-                this,
-                if (analyzing) "${WorkStatus.FINDING}…" else RESCAN_LABEL,
-                primary = false,
-                enabled = !analyzing
-            ) { scan() },
-            LinearLayout.LayoutParams(-2, dp(UiKit.CONTROL))
-        )
+        val foundLabel = UiKit.label(this, "", UiKit.TEXT_META, UiKit.MUTED)
+        rescanRow.addView(foundLabel, LinearLayout.LayoutParams(0, -2, 1f))
+        val rescan = UiKit.button(this, RESCAN_LABEL, primary = false) { scan() }
+        rescanRow.addView(rescan, LinearLayout.LayoutParams(-2, dp(UiKit.CONTROL)))
         rightCol.addView(rescanRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        val live = HomeLive(wide, automaticIndexPaused, space, folderDesc, foldersCard, foundLabel, rescan, largestValue, searchValue)
+        syncHome(live)
+        homeLive = live
+    }
+
+    /** What Storage shows that the file scan and text search change, kept so their updates change these views instead of the page. */
+    private class HomeLive(
+        val wide: Boolean,
+        val indexPaused: Boolean,
+        val space: HomeSpace?,
+        val folderDescription: TextView?,
+        val foldersCard: LinearLayout,
+        val foundLabel: TextView,
+        val rescan: Button,
+        val largestValue: TextView?,
+        val searchValue: TextView?
+    ) {
+        val folderRows = ArrayList<FolderRowHolder>()
+        var placeholder: View? = null
+        /** 0: folder rows, 1: "Calculating folder sizes…", 2: "No folders found yet." */
+        var placeholderKind = -1
+    }
+
+    /** The free-space headline, its percent, the used / total line and the meter. */
+    private class HomeSpace(val free: TextView, val percent: TextView, val usedTotal: TextView, val bar: ProgressBar)
+
+    /** Free and total bytes of shared storage, or null when Android won't say. */
+    private fun storageSpace(): Pair<Long, Long>? = try {
+        val fs = StatFs(storageRoot().absolutePath)
+        fs.availableBytes to fs.totalBytes
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun bindHomeSpace(views: HomeSpace, free: Long, total: Long) {
+        val used = (total - free).coerceAtLeast(0L)
+        val fraction = if (total > 0L) (used.toDouble() / total).coerceIn(0.0, 1.0) else 0.0
+        val meterColor = if (fraction >= 0.90) UiKit.DANGER else UiKit.ACCENT
+        setTextIfChanged(views.free, "${bytes(free)} free")
+        setTextIfChanged(views.percent, "${(fraction * 100).toInt()}% used")
+        views.percent.setTextColor(meterColor)
+        setTextIfChanged(views.usedTotal, "${bytes(used)} / ${bytes(total)}")
+        views.bar.progress = (fraction * 1000).toInt()
+        if (views.bar.progressTintList?.defaultColor != meterColor) views.bar.progressTintList = ColorStateList.valueOf(meterColor)
+    }
+
+    /** Scan updates arrive every second or two; unchanged text shouldn't ask for a new layout each time. */
+    private fun setTextIfChanged(label: TextView, text: String) {
+        if (label.text.toString() != text) label.text = text
+    }
+
+    private fun homeLargestValue(): String =
+        if (largestItems.isEmpty()) "" else bytes(largestItems.take(LARGEST_HOME_COUNT).sumOf { it.bytes })
+
+    private fun homeFolderDescription(): String {
+        val s = catalogSummary
+        return when {
+            s != null -> "${UiKit.plural(s.count, "file")} · ${bytes(s.bytes)} total"
+            analyzing -> "${WorkStatus.FINDING}…"
+            else -> "Ready to scan"
+        }
+    }
+
+    private fun bindHomeFolderRows(rows: List<FolderRowHolder>) {
+        val topFolders = homeFolders.take(rows.size)
+        val largest = topFolders.firstOrNull()?.bytes ?: 0L
+        topFolders.forEachIndexed { idx, total ->
+            val ratio = if (largest > 0L) (total.bytes.toDouble() / largest).coerceIn(0.0, 1.0) else null
+            bindFolderRowHolder(rows[idx], total.path, isHome = true, sizeFraction = ratio, showDivider = idx < topFolders.lastIndex)
+        }
+    }
+
+    /**
+     * New scan numbers on Storage. While the scan runs they arrive every second or two, and rebuilding the
+     * whole page each time made it stutter: change the numbers and rows in place, and rebuild only when
+     * the page would be laid out differently (rows added or removed, the scan starting or ending).
+     */
+    private fun refreshHome() {
+        val live = homeLive
+        if (live == null || page != "Home" || openedGroup != null || !granted() ||
+            live.wide != UiKit.isWideScreen(this) || live.indexPaused != automaticIndexPaused) {
+            render(false)
+            return
+        }
+        syncHome(live)
+    }
+
+    /** Brings Storage's scan- and search-driven parts up to date, adding or removing only folder rows. */
+    private fun syncHome(live: HomeLive) {
+        // Copies from a computer or deletes change free space too; Rescan and file actions land here.
+        live.space?.let { views -> storageSpace()?.let { (free, total) -> bindHomeSpace(views, free, total) } }
+        live.folderDescription?.let { setTextIfChanged(it, homeFolderDescription()) }
+        val kind = when {
+            homeFolders.isNotEmpty() -> 0
+            analyzing -> 1
+            else -> 2
+        }
+        if (kind != live.placeholderKind) {
+            live.placeholder?.let { live.foldersCard.removeView(it) }
+            live.placeholder = when (kind) {
+                1 -> UiKit.loadingRow(this, "Calculating folder sizes…")
+                2 -> UiKit.label(this, "No folders found yet.", 13f, UiKit.MUTED).apply {
+                    setPadding(dp(4), dp(14), dp(4), dp(14))
+                }
+                else -> null
+            }?.also { live.foldersCard.addView(it, 0) }
+            live.placeholderKind = kind
+        }
+        val rows = homeFolders.size.coerceAtMost(5)
+        while (live.folderRows.size > rows) live.foldersCard.removeView(live.folderRows.removeAt(live.folderRows.lastIndex).outer)
+        while (live.folderRows.size < rows) {
+            val holder = createFolderRowHolder()
+            live.folderRows.add(holder)
+            live.foldersCard.addView(holder.outer, LinearLayout.LayoutParams(-1, -2))
+        }
+        bindHomeFolderRows(live.folderRows)
+        val s = catalogSummary
+        showValue(live.foundLabel, if (s != null && !analyzing) "${UiKit.plural(s.count, "file")} found" else "")
+        setTextIfChanged(live.rescan, if (analyzing) "${WorkStatus.FINDING}…" else RESCAN_LABEL)
+        UiKit.applyEnabledState(live.rescan, !analyzing)
+        live.largestValue?.let { showValue(it, homeLargestValue()) }
+        live.searchValue?.let { showValue(it, searchToolValue()) }
+    }
+
+    /** A value that hides when empty instead of leaving a gap or stale text. */
+    private fun showValue(label: TextView, value: String) {
+        setTextIfChanged(label, value)
+        label.visibility = if (value.isBlank()) View.GONE else View.VISIBLE
     }
 
     /** Live, plain status for the Search inside files row on Storage. */
@@ -2486,8 +2614,9 @@ class RecoveryActivity : Activity() {
         description: String,
         value: String,
         last: Boolean = false,
+        keepValue: Boolean = false,
         action: () -> Unit
-    ) {
+    ): TextView? {
         val r = UiKit.horizontal(this).apply {
             gravity = Gravity.CENTER_VERTICAL
             minimumHeight = dp(UiKit.CONTROL)
@@ -2499,21 +2628,21 @@ class RecoveryActivity : Activity() {
         details.addView(UiKit.label(this, name, 14.5f, UiKit.INK, bold = true))
         details.addView(UiKit.label(this, description, 12f, UiKit.MUTED).apply { maxLines = 2 })
         r.addView(details, LinearLayout.LayoutParams(0, -2, 1f))
-        if (value.isNotBlank()) {
-            r.addView(
-                UiKit.label(this, value, 11.5f, UiKit.ACCENT, bold = true).apply {
-                    maxLines = 2
-                    gravity = Gravity.END
-                },
-                LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8); marginEnd = dp(6) }
-            )
-        }
+        // keepValue: the value can arrive later, so the label stays (hidden while empty) for refreshHome to fill.
+        val valueLabel = if (value.isNotBlank() || keepValue) {
+            UiKit.label(this, value, 11.5f, UiKit.ACCENT, bold = true).apply {
+                maxLines = 2
+                gravity = Gravity.END
+                if (value.isBlank()) visibility = View.GONE
+            }.also { r.addView(it, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8); marginEnd = dp(6) }) }
+        } else null
         r.addView(UiKit.label(this, "›", 20f, UiKit.MUTED))
         parent.addView(r, LinearLayout.LayoutParams(-1, -2))
         if (!last) {
             parent.addView(UiKit.divider(this), LinearLayout.LayoutParams(-1, dp(1)).apply { marginStart = dp(33) })
         }
         r.setOnClickListener { action() }
+        return valueLabel
     }
 
     private fun publishFileEntries() {
@@ -3881,7 +4010,7 @@ class RecoveryActivity : Activity() {
             LinearLayout.LayoutParams(-2, dp(UiKit.CONTROL))
         )
         actions.addView(
-            UiKit.button(this, "Free Goals plan", primary = !configured, raised = configured) { reloadGoalPlans(); switch("Goals") },
+            UiKit.button(this, "Free Goals plan", primary = !configured, raised = configured) { switch("Goals") },
             LinearLayout.LayoutParams(-2, dp(UiKit.CONTROL)).apply { marginStart = dp(8) }
         )
         content.addView(actions, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
@@ -4013,7 +4142,7 @@ class RecoveryActivity : Activity() {
                             pendingListFirst = revealAt
                             pendingListOffset = 0
                         }
-                        if (page == "Home" || page == "Largest") render(false)
+                        if (page == "Home") refreshHome() else if (page == "Largest") render(false)
                         if (revealAt >= 0) scrollListAfterLayout(revealAt)
                     }
                 }
@@ -4035,6 +4164,7 @@ class RecoveryActivity : Activity() {
         if (statusMessage.startsWith("Paused finding")) statusMessage = ""
         refreshWork()
         if (page == "Index") render(false)
+        else if (page == "Home" && homeLive != null) refreshHome()
         censusJob = censusWorker.submit {
             var lastPublish = 0L
             fun publish(force: Boolean = false): FileCatalog.Summary? {
@@ -4058,7 +4188,7 @@ class RecoveryActivity : Activity() {
                         if (folders != null) homeFolders = folders
                         if (largest != null && limit <= 160) largestItems = largest
                         refreshWork()
-                        if (page == "Home" && (summaryChanged || foldersChanged)) render(false)
+                        if (page == "Home" && (summaryChanged || foldersChanged || largestChanged)) refreshHome()
                         else if (page == "Largest" && (summaryChanged || largestChanged)) render(false)
                         else if (page == "Files" && visibleFolder == folder && listingPath == folder && visibleTotals != null && visibleTotals != browseFolders) {
                             browseFolders = visibleTotals
@@ -4089,7 +4219,8 @@ class RecoveryActivity : Activity() {
                         if (final.pending > 0) scan(false)
                         else {
                             requestAutomaticIndex()
-                            if (page == "Home" || page == "Largest" || (page == "Index" && automaticIndexJob == null)) render(false)
+                            if (page == "Home") refreshHome()
+                            else if (page == "Largest" || (page == "Index" && automaticIndexJob == null)) render(false)
                         }
                     }
                 }
@@ -4163,7 +4294,7 @@ class RecoveryActivity : Activity() {
                         if (batch != null || automaticIndexNeeded) {
                             setStatus(WorkStatus.finished(automaticIndexNeeded, ov.indexedFiles))
                         }
-                        if (page == "Index" || page == "Home") render(false)
+                        if (page == "Home") refreshHome() else if (page == "Index") render(false)
                         scheduleAutomaticIndex()
                     }
                 }
@@ -4176,7 +4307,7 @@ class RecoveryActivity : Activity() {
                         automaticIndexProgress = ""
                         setAutomaticIndexPaused(true)
                         setStatus(WorkStatus.PAUSED)
-                        if (page == "Index" || page == "Home") render(false)
+                        if (page == "Home") refreshHome() else if (page == "Index") render(false)
                     }
                 }
             } catch (e: Throwable) {
@@ -4190,13 +4321,14 @@ class RecoveryActivity : Activity() {
                         // An Error's message is a stack-level detail (e.g. a missing native method); keep it out of the UI.
                         indexPauseReason = WorkStatus.pauseReason(e)
                         setStatus(WorkStatus.PAUSED)
-                        if (page == "Index" || page == "Home") render(false)
+                        if (page == "Home") refreshHome() else if (page == "Index") render(false)
                     }
                 }
             }
         }
         refreshWork()
         if (page == "Index") render(false)
+        else if (page == "Home" && homeLive != null) refreshHome()
     }
 
     private fun refreshIndexOverview() {
@@ -4211,7 +4343,7 @@ class RecoveryActivity : Activity() {
                     indexOverview = ov
                     indexOverviewLoading = false
                     indexOverviewError = null
-                    if (page == "Index" || page == "Home") render(false)
+                    if (page == "Home") refreshHome() else if (page == "Index") render(false)
                 }
             } catch (e: Exception) {
                 ui {
@@ -4421,7 +4553,7 @@ class RecoveryActivity : Activity() {
                             contentMatches = evidence
                             contentSearchNote = if (evidence.isNotEmpty()) " · ${evidence.size} inside-file" else ""
                             contentSearching = false
-                            if (page == "Search") startCatalogSearch(false, false, false) else refreshWork()
+                            if (page == "Search") mergeContentMatches() else refreshWork()
                         }
                     }
                 } catch (_: InterruptedException) {
@@ -4429,7 +4561,7 @@ class RecoveryActivity : Activity() {
                     ui {
                         if (request == queryGeneration) {
                             contentSearching = false
-                            if (page == "Search") startCatalogSearch(false, false, false) else refreshWork()
+                            if (page == "Search") mergeContentMatches() else refreshWork()
                         }
                     }
                 }
@@ -4438,20 +4570,51 @@ class RecoveryActivity : Activity() {
         startCatalogSearch(forceLive, !reorder, true)
     }
 
-    private fun startCatalogSearch(forceLive: Boolean, prioritize: Boolean, resetScroll: Boolean) {
+    /**
+     * Inside-file results arrived. The name search keeps running (or its finished rows are reused):
+     * restarting it here used to throw away seconds of work on a big phone.
+     */
+    private fun mergeContentMatches() {
+        if (searching) {
+            searchWake?.release()
+            refreshWork()
+        } else {
+            startCatalogSearch(false, false, false, reuseRows = true)
+        }
+    }
+
+    private fun startCatalogSearch(forceLive: Boolean, prioritize: Boolean, resetScroll: Boolean, reuseRows: Boolean = false) {
         searchJob?.cancel(true)
         val generation = ++searchGeneration
+        val request = queryGeneration
         val term = searchTerm
         val scope = resultScope
         val sort = searchSort
-        val evidence = contentMatches
-        val note = contentSearchNote
+        val wake = java.util.concurrent.Semaphore(0)
+        searchWake = wake
         searching = true
         if (resetScroll) render() else refreshWork()
         searchJob = searchWorker.submit {
             try {
-                fun publish() {
-                    val result = files.search(term, scope, sort)
+                // Rows of the catalog query this search last ran; reused only for the same search and
+                // catalog revision, when the inside-file results are all that changed.
+                var catalogRevision = -1L
+                var mergedEvidence: List<Match>? = null
+                fun publish(requery: Boolean) {
+                    val queryStart = android.os.SystemClock.elapsedRealtime()
+                    val revision = files.revision()
+                    val cached = catalogRows?.takeIf {
+                        !requery && it.request == request && it.term == term && it.scope == scope && it.sort == sort && it.revision == revision
+                    }
+                    val result = cached?.result ?: files.search(term, scope, sort).also {
+                        catalogRows = CatalogRows(request, term, scope, sort, revision, it)
+                    }
+                    catalogRevision = revision
+                    android.util.Log.i("FmTiming", "name search reused=${cached != null} matches=${result.matched} " +
+                        "ms=${android.os.SystemClock.elapsedRealtime() - queryStart}")
+                    val evidence = contentMatches
+                    val note = contentSearchNote
+                    mergedEvidence = evidence
                     val pending = files.pending(scope)
                     val ranked = linkedMapOf<String, Match>()
                     evidence.forEach { ranked[it.item.path] = it }
@@ -4473,27 +4636,31 @@ class RecoveryActivity : Activity() {
                         }
                     }
                 }
-                publish()
+                publish(requery = !reuseRows)
                 if (forceLive) files.requestRefresh(scope)
                 else if (prioritize && (files.pending(scope) > 0 || scope.folder.isNotEmpty())) files.prioritize(scope)
                 if (files.pending(scope) > 0) ui { if (generation == searchGeneration && !analyzing) scan(false) }
-                var revision = files.revision()
                 while (files.pending(scope) > 0 && !Thread.currentThread().isInterrupted) {
-                    Thread.sleep(1500)
-                    val next = files.revision()
-                    if (next != revision) {
-                        publish()
-                        revision = next
-                    }
+                    // Wakes early when inside-file results arrive, so they show without waiting.
+                    wake.tryAcquire(1500, java.util.concurrent.TimeUnit.MILLISECONDS)
+                    if (files.revision() != catalogRevision) publish(requery = true)
+                    else if (contentMatches !== mergedEvidence) publish(requery = false)
                     if (!analyzing && files.pending(scope) > 0) break
                 }
-                publish()
+                // A last pass only if something changed since the one on screen.
+                if (files.revision() != catalogRevision) publish(requery = true)
+                else if (contentMatches !== mergedEvidence) publish(requery = false)
+                val shown = mergedEvidence
                 ui {
                     if (generation == searchGeneration) {
                         searching = false
                         setStatus("")
                         refreshWork()
                         if (page == "Search" && localHits.isEmpty()) render(false)
+                        // Inside-file results that landed after the last pass above.
+                        if (page == "Search" && request == queryGeneration && contentMatches !== shown) {
+                            startCatalogSearch(false, false, false, reuseRows = true)
+                        }
                     }
                 }
             } catch (e: Exception) {
@@ -4756,6 +4923,7 @@ class RecoveryActivity : Activity() {
 
     private fun reloadGoalPlans() {
         savedGoalPlans = goalStore.listPlans(20)
+        savedGoalPlanCount = savedGoalPlans.size
         goalIntelCount = goalStore.intelCount()
         activeGoalPlan = activeGoalPlanId?.let { goalStore.getPlan(it) }
         if (activeGoalPlanId != null && activeGoalPlan == null) {
@@ -4894,6 +5062,7 @@ class RecoveryActivity : Activity() {
             if (Thread.currentThread().isInterrupted) throw InterruptedException()
             val rootDir = storageRoot()
             val scope = Recovery.SearchScope(scopeFolder, recursive = true)
+            val started = android.os.SystemClock.elapsedRealtime()
             val pendingDirs = files.pending(scope)
             var snap = files.snapshot(scope)
             var effectivePending = pendingDirs
@@ -4901,6 +5070,7 @@ class RecoveryActivity : Activity() {
                 snap = Recovery.scan(rootDir, scopeFolder) { msg -> progress(msg) }
                 effectivePending = 0L
             }
+            val listed = android.os.SystemClock.elapsedRealtime()
             val plan = GoalPlanner.buildLocalPlan(
                 goalText = goalText,
                 scopeFolder = scopeFolder,
@@ -4912,6 +5082,9 @@ class RecoveryActivity : Activity() {
                 pendingCatalogDirs = effectivePending,
                 progress = { msg -> progress(msg) }
             )
+            // Counts and times only (no names): read from logcat by the robot run.
+            android.util.Log.i("FmTiming", "goal plan files=${snap.items.size} listMs=${listed - started} " +
+                "planMs=${android.os.SystemClock.elapsedRealtime() - listed} actions=${plan.actions.size}")
             // An edited goal replaces its old plan, unless that plan already changed files: then it
             // stays in the list as the record of what was done.
             val replaced = replacesPlanId?.let { goalStore.getPlan(it) }?.takeIf { old ->
@@ -4920,7 +5093,6 @@ class RecoveryActivity : Activity() {
             replaced?.let { goalStore.deletePlan(it.id) }
             return@runLaneTaskWithNext {
                 activeGoalPlanId = plan.id
-                reloadGoalPlans()
                 setStatus(
                     if (plan.isFolderPlan) "Local plan ready ($0) · ${UiKit.plural(plan.actions.size, "folder")} found"
                     else "Local plan ready ($0) · ${UiKit.plural(plan.actions.size, "item")} across ${UiKit.plural(plan.distinctDirectories, "folder")}"
@@ -5185,7 +5357,7 @@ class RecoveryActivity : Activity() {
                     "and cost before anything is sent.\n\nFree option: Goals builds an on-device plan at no cost."
             )
             .setPositiveButton("Add API key") { _, _ -> preferences() }
-            .setNeutralButton("Use free Goals") { _, _ -> reloadGoalPlans(); switch("Goals") }
+            .setNeutralButton("Use free Goals") { _, _ -> switch("Goals") }
             .setNegativeButton("Not now", null)
             .create()
         d.show()

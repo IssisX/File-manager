@@ -112,6 +112,15 @@ class ScreenSetTest {
             activity.screenSetSinkForTest = { sets += it }
             activity.screenSetIdleForTest = true
             looper.idleFor(Duration.ofSeconds(8))
+            // Let the startup scan and text-search pass finish first: the status strip changing when they end
+            // (and the page's scroll range with it) is the app's own news, not something the set drew.
+            val settle = System.currentTimeMillis() + 30_000L
+            var quietChecks = 0
+            while (quietChecks < 2 && System.currentTimeMillis() < settle) {
+                looper.idleFor(Duration.ofMillis(500))
+                quietChecks = if (activity.isAnalyzingForTest() || activity.isIndexingActiveForTest()) 0 else quietChecks + 1
+                Thread.sleep(20)
+            }
             val decor = activity.window.decorView
             val scroll = views(decor).filterIsInstance<ScrollView>().first { it.isShown }
             val child = scroll.getChildAt(0)

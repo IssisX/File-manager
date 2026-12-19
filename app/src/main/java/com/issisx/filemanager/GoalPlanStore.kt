@@ -376,11 +376,12 @@ class GoalPlanStore(
         }
     }
 
-    fun getIntelForItems(items: Collection<Recovery.Item>): Map<String, FileIntel> {
+    fun getIntelForItems(items: Collection<Recovery.Item>, byPath: Map<String, Recovery.Item>? = null): Map<String, FileIntel> {
         if (items.isEmpty()) return emptyMap()
         val cachedTotal = intelCount()
         if (cachedTotal <= 0) return emptyMap()
-        val expected = items.associateBy { it.path }
+        // [byPath], when given, holds exactly [items] by path (a snapshot's shared map).
+        val expected = byPath ?: items.associateBy { it.path }
         val result = HashMap<String, FileIntel>(minOf(cachedTotal, expected.size))
         val db = readableDatabase
         if (expected.size > cachedTotal * 2) {
@@ -742,6 +743,12 @@ class GoalPlanStore(
     fun stats(): Pair<Int, Int> =
         readableDatabase.rawQuery("SELECT count(*), coalesce(sum(batches_completed),0) FROM goal_plans", null).use { c ->
             if (c.moveToFirst()) c.getInt(0) to c.getInt(1) else 0 to 0
+        }
+
+    /** How many plans [listPlans] would return, without reading them or their rows. */
+    fun planCount(limit: Int = 20): Int =
+        readableDatabase.rawQuery("SELECT count(*) FROM (SELECT 1 FROM goal_plans LIMIT ?)", arrayOf(limit.toString())).use {
+            if (it.moveToFirst()) it.getInt(0) else 0
         }
 
     fun listPlans(limit: Int = 20): List<PlanRecord> {

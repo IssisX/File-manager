@@ -13,6 +13,8 @@ object Recovery {
     data class Item(val file:File,val path:String,val bytes:Long,val modified:Long)
     data class Snapshot(val root:File,val items:List<Item>,val skipped:Long,val elapsedMs:Long,val directories:List<String> = emptyList()) {
         val bytes get()=items.sumOf{it.bytes}
+        /** Files by path, built at most once per snapshot and shared by every step that looks paths up. */
+        val byPath:Map<String,Item> by lazy { items.associateBy { it.path } }
         fun folderTotals():List<Pair<String,Long>> = items.groupBy { it.path.substringBeforeLast('/', "(root)") }
             .map { (path,files)->path to files.sumOf { it.bytes } }.sortedByDescending { it.second }
     }

@@ -204,6 +204,34 @@ class GoalDrivenManagementTest {
     }
 
     @Test
+    fun keywordGoalStillFindsFilesMatchedOnlyByTheirText() {
+        // The planner skips files whose path holds no keyword before running the matcher, unless they
+        // have text to match: a note that names the keyword only inside must still be found.
+        val byText = writeFile("Documents/Misc/notes_17.txt", "Quarterly invoice from the print shop")
+        val byName = writeFile("Download/Receipt_44.pdf", "%PDF-1.4 synthetic")
+        val neither = writeFile("Documents/Misc/notes_18.txt", "Grocery list and a recipe")
+        val snap = Recovery.scan(rootDir)
+        val plan = GoalPlanner.buildLocalPlan("Organize tax, invoice, and receipt documents across folders",
+            "", rootDir, snap, null, store, Haiku.ClaudeModel.HAIKU)
+        val found = plan.actions.map { it.sourcePath }.toSet()
+        assertTrue("Matched by its text: $found", byText.path in found)
+        assertTrue("Matched by its name: $found", byName.path in found)
+        assertFalse("Matches neither: $found", neither.path in found)
+    }
+
+    @Test
+    fun asciiContainsIgnoringCaseAgreesWithKotlin() {
+        val alphabet = "aAbBiIkKsStTxX01_/ .\u0130\u0131\u017F\u212A\u00E9\u00C9"
+        val words = "abikstx01"
+        val random = java.util.Random(19)
+        repeat(20_000) {
+            val text = String(CharArray(random.nextInt(18)) { alphabet[random.nextInt(alphabet.length)] })
+            val needle = String(CharArray(1 + random.nextInt(3)) { words[random.nextInt(words.length)] })
+            assertEquals("'$text' / '$needle'", text.contains(needle, ignoreCase = true), GoalPlanner.containsAsciiIgnoreCase(text, needle))
+        }
+    }
+
+    @Test
     fun projectScopeAndExclusionsSurviveLocalAiAndSavedPlanExecution() {
         val source = writeFile("Download/Financial-Watchdog/source.kt", "project source")
         val backup = writeFile("Download/Financial-Watchdog/backup.zip", "backup archive")
