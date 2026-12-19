@@ -232,6 +232,55 @@ class ScreenSetTest {
     }
 
     @Test
+    @Config(sdk = [35], qualifiers = "w310dp-h683dp-xhdpi")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun aSetLeftHalfwayCarriesOnAtTheNextOpen() {
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create()
+            .also { it.get().automaticIndexDownloadModelForTest = false }.start().resume().visible()
+        val sets = CopyOnWriteArrayList<List<Pair<String, ByteArray>>>()
+        try {
+            val activity = controller.get()
+            val looper = shadowOf(Looper.getMainLooper())
+            activity.screenSetSinkForTest = { sets += it }
+            activity.screenSetIdleForTest = true
+            looper.idleFor(Duration.ofSeconds(8))
+            ScreenPictures.setEnabled(context, true)
+            activity.startScreenSetForTest()
+            var deadline = System.currentTimeMillis() + 60_000L
+            while (activity.screenSetStepsDoneForTest() < 4 && System.currentTimeMillis() < deadline) {
+                looper.idleFor(Duration.ofMillis(200))
+            }
+            val drawn = activity.screenSetStepsDoneForTest()
+            assertTrue("Some screens drawn before leaving: $drawn", drawn in 4 until 24)
+
+            // Left the app: nothing more is drawn while away, and nothing is lost.
+            controller.pause().stop()
+            looper.idleFor(Duration.ofMinutes(5))
+            activity.submitPhoneStatusBarrierForTest {}.get()
+            assertEquals("Nothing drawn while away", drawn, activity.screenSetStepsDoneForTest())
+            assertEquals(0, sets.size)
+
+            // Back a few minutes later: it carries on from where it stopped and saves one full set.
+            controller.start().resume()
+            deadline = System.currentTimeMillis() + 90_000L
+            while (sets.isEmpty() && System.currentTimeMillis() < deadline) {
+                looper.idleFor(Duration.ofMillis(500))
+                Thread.sleep(5)
+            }
+            assertEquals("One set saved", 1, sets.size)
+            val names = sets.single().map { it.first }
+            ScreenSet.STEPS.forEach { step ->
+                listOf("cover", "inner").forEach { size ->
+                    assertTrue("$size ${step.word} in $names", names.any { it.startsWith("Every screen $size ${"%02d".format(step.index)} ") })
+                }
+            }
+            assertEquals("Each screen once", names.size, names.toSet().size)
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
     fun aTickFromTheSingleScreenVersionDoesNotAllowEveryScreen() {
         // 0.2.44 saved its tick as "enabled", given for the screen in use only.
         val prefs = context.getSharedPreferences("screen_pictures", Context.MODE_PRIVATE)

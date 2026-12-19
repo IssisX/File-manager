@@ -274,12 +274,15 @@ class RecoveryActivity : Activity() {
     internal fun startScreenSetForTest() = startScreenSet(force = true)
     internal fun screenSetStepsDoneForTest(): Int = screenSetRun?.next ?: 0
 
-    private class ScreenSetRun(val build: Long, val sizes: List<ScreenSet.Size>, val startedAt: Long) {
+    private class ScreenSetRun(val build: Long, val sizes: List<ScreenSet.Size>, var startedAt: Long) {
         var next = 0
+        /** When the app was left mid-set (elapsed realtime), or 0 while it is running. */
+        var pausedAt = 0L
+        var pausedAtUptime = 0L
         var longestMs = 0L
         /** Screens that could not be drawn or encoded; their old pictures in Drive are kept. */
         val failedSteps = java.util.concurrent.atomic.AtomicInteger()
-        /** Stopped before every screen was drawn (app left, switched off): nothing of it is sent. */
+        /** Stopped before every screen was drawn (switched off, app closed, left too long): nothing of it is sent. */
         @Volatile var cancelled = false
         /** Every screen drawn; saving to Drive is under way and finishes even if the app is left. */
         var finished = false
@@ -986,7 +989,7 @@ class RecoveryActivity : Activity() {
         phoneStatusHandler.removeCallbacks(screenPictureRun)
         screenPictureScheduled = false
         if (UiKit.onDialogStyled === screenPictureDialogListener) UiKit.onDialogStyled = null
-        cancelScreenSet() // a set only draws while the app is open; the next open starts a new one
+        pauseScreenSet() // a set only draws while the app is open; the next open carries on where it stopped
         writePhoneStatus() // what the app was doing when it was left
         super.onStop()
     }
@@ -1295,6 +1298,35 @@ class RecoveryActivity : Activity() {
         phoneStatusHandler.postDelayed(screenSetStep, ScreenSet.PRIME_MS)
     }
 
+    /** Left the app mid-set: keep what is drawn so far and carry on at the next open (Cory often opens it briefly). */
+    private fun pauseScreenSet() {
+        phoneStatusHandler.removeCallbacks(screenSetStart)
+        phoneStatusHandler.removeCallbacks(screenSetStep)
+        val run = screenSetRun ?: return
+        if (run.finished || run.pausedAt != 0L) return
+        run.pausedAt = android.os.SystemClock.elapsedRealtime()
+        run.pausedAtUptime = android.os.SystemClock.uptimeMillis()
+    }
+
+    /** True when a paused set carries on; false when there is none (or it is too old and is dropped). */
+    private fun resumeScreenSet(): Boolean {
+        val run = screenSetRun ?: return false
+        if (run.finished || run.pausedAt == 0L) return false
+        if (android.os.SystemClock.elapsedRealtime() - run.pausedAt > ScreenSet.RESUME_WITHIN_MS ||
+            run.build != appBuild() || !ScreenPictures.enabled(this)
+        ) {
+            cancelScreenSet()
+            return false
+        }
+        // Time away doesn't count toward the run's limit.
+        run.startedAt += android.os.SystemClock.uptimeMillis() - run.pausedAtUptime
+        run.pausedAt = 0L
+        run.pausedAtUptime = 0L
+        phoneStatusHandler.removeCallbacks(screenSetStep)
+        phoneStatusHandler.postDelayed(screenSetStep, ScreenSet.START_DELAY_MS)
+        return true
+    }
+
     private fun cancelScreenSet() {
         phoneStatusHandler.removeCallbacks(screenSetStart)
         phoneStatusHandler.removeCallbacks(screenSetStep)
@@ -1314,7 +1346,8 @@ class RecoveryActivity : Activity() {
 
     private fun runScreenSetStep() {
         val run = screenSetRun ?: return
-        if (!ScreenPictures.enabled(this) || !inForeground || isFinishing) {
+        if (!inForeground || run.pausedAt != 0L) return // carries on from resumeScreenSet()
+        if (!ScreenPictures.enabled(this) || isFinishing) {
             cancelScreenSet()
             return
         }
@@ -1601,7 +1634,7 @@ class RecoveryActivity : Activity() {
         inForeground = true
         UiKit.onDialogStyled = screenPictureDialogListener
         phoneStatusHandler.removeCallbacks(screenSetStart)
-        phoneStatusHandler.postDelayed(screenSetStart, ScreenSet.START_DELAY_MS)
+        if (!resumeScreenSet()) phoneStatusHandler.postDelayed(screenSetStart, ScreenSet.START_DELAY_MS)
         if (!::content.isInitialized) return
         if (!granted()) {
             if (analyzing) resumeScan = true
