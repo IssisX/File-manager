@@ -4278,10 +4278,12 @@ class RecoveryActivity : Activity() {
             try {
                 beforeCensusWorkForTest?.invoke()
                 val first = publish(true)
+                var byTurn = 0L
                 when (mode) {
                     ScanMode.FULL -> files.requestRefresh()
                     ScanMode.CHECK -> {
                         val check = files.checkForChanges()
+                        byTurn = check.relisted.toLong()
                         android.util.Log.i("FmScan", "check ms=${check.ms} folders=${check.folders} changed=${check.changedFolders} edited=${check.editedFiles} relisted=${check.relisted}")
                     }
                     ScanMode.CONTINUE -> {}
@@ -4289,9 +4291,9 @@ class RecoveryActivity : Activity() {
                 findingModePending = ScanMode.CONTINUE
                 val queued = files.pending(Recovery.SearchScope())
                 // With a saved list, text search needn't wait for a long listing (an update's one-time
-                // re-check, a full rescan). A short one ends in seconds, so it starts after that instead
-                // of making two passes.
-                if (queued >= EARLY_INDEX_FOLDERS && (first?.completedAt ?: 0L) > 0L) {
+                // re-check, a full rescan). A short one (changes plus the folders whose turn came) ends in
+                // seconds, so it starts after that instead of making two passes.
+                if (queued - byTurn >= EARLY_INDEX_FOLDERS && (first?.completedAt ?: 0L) > 0L) {
                     ui { if (generation == censusGeneration) requestAutomaticIndex() }
                 }
                 if (queued > 0) {
