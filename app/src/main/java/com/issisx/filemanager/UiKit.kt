@@ -512,8 +512,8 @@ object UiKit {
         AlertDialog.Builder(context, android.R.style.Theme_Material_Dialog_Alert)
 
     /** Applies consistent dark surface, high-contrast button typography, 48dp touch height, and wide-screen width cap. */
-    fun styleDialog(context: Context, dialog: AlertDialog, dangerPositive: Boolean = false): AlertDialog {
-        trackDialog(dialog)
+    fun styleDialog(context: Context, dialog: AlertDialog, dangerPositive: Boolean = false, track: Boolean = true): AlertDialog {
+        if (track) trackDialog(dialog)
         dialog.window?.let { win ->
             win.setBackgroundDrawable(round(context, SURFACE, 8, LINE))
             if (isWideScreen(context)) {

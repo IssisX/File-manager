@@ -60,10 +60,16 @@ object ScreenPictures {
 
     // --- Settings: off by default; which slot is next; the result of the last attempt. ---
 
-    fun enabled(context: Context): Boolean = prefs(context).getBoolean("enabled", false)
+    // "enabled" was the 0.2.44 tick, given for the screen in use only. The app now also draws every screen
+    // by itself, which shares more, so that old tick is never read: the box shows unticked until ticked again
+    // next to the note that describes every screen.
+    private const val CONSENT_KEY = "enabled_every_screen"
+    private const val OLD_CONSENT_KEY = "enabled"
+
+    fun enabled(context: Context): Boolean = prefs(context).getBoolean(CONSENT_KEY, false)
 
     fun setEnabled(context: Context, on: Boolean) {
-        prefs(context).edit().putBoolean("enabled", on).apply()
+        prefs(context).edit().putBoolean(CONSENT_KEY, on).remove(OLD_CONSENT_KEY).apply()
     }
 
     /** The slot (1..[MAX_PICTURES]) the next picture replaces, moving on each call. */
@@ -92,7 +98,7 @@ object ScreenPictures {
             problem != null && saved > 0 -> "Last saved ${time.format(Date(saved))} · latest try: $problem"
             problem != null -> "Not saved yet · $problem"
             saved > 0 -> "Last saved ${time.format(Date(saved))}"
-            else -> "On · the next screen you open is saved"
+            else -> "saved as you use the app"
         }
     }
 

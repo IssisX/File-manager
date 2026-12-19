@@ -12,8 +12,13 @@ import android.widget.ScrollView
 /** Consolidated, plain-language Settings dialog with technical diagnostics tucked under Details. */
 object SettingsUi {
 
+    /**
+     * Shows Settings. With [snapshot], builds the same dialog without showing it (for the "every screen"
+     * pictures, drawn off-screen) and returns it.
+     */
     fun show(
         activity: Activity,
+        snapshot: Boolean = false,
         keys: ApiKeyStore,
         isBusy: () -> Boolean,
         onStatus: (String) -> Unit,
@@ -23,8 +28,9 @@ object SettingsUi {
         searchSummary: String = "",
         autoReadOn: Boolean = true,
         onAutoReadChanged: (Boolean) -> Unit = {},
-        onScreenPicturesOn: () -> Unit = {}
-    ) {
+        onScreenPicturesOn: () -> Unit = {},
+        onScreenPicturesOff: () -> Unit = {}
+    ): AlertDialog {
         val outer = UiKit.vertical(activity).apply {
             setPadding(UiKit.dp(activity, 14), 0, UiKit.dp(activity, 14), UiKit.dp(activity, 6))
             setBackgroundColor(UiKit.BG)
@@ -99,10 +105,11 @@ object SettingsUi {
         driveCard.addView(statusBox)
         driveCard.addView(statusNoteLabel)
         // Screen pictures: off until the user turns them on, because they show names.
-        fun pictureNote() = "Pictures of this app's screens, so Claude sees what you see. They show your file and " +
-            "folder names. Only the newest ${ScreenPictures.MAX_PICTURES} are kept, in the same private Drive folder, and never " +
-            "if it is shared. Off stops new ones; saved ones stay in Drive until you delete them.\n" +
-            ScreenPictures.settingsLine(activity)
+        fun pictureNote() = "Nothing to tap: when you leave the app alone for a moment, it draws every screen, top " +
+            "to bottom, at cover and inner size. Pictures show your file names and go only to this private Drive " +
+            "folder, never a shared one. Off stops new ones; saved ones stay until you delete them." +
+            (if (!ScreenPictures.enabled(activity)) ""
+            else "\n" + ScreenSet.settingsLine(activity) + "\nScreen you're on: " + ScreenPictures.settingsLine(activity))
         val pictureNoteLabel = UiKit.label(activity, pictureNote(), 12f, UiKit.MUTED).apply {
             setPadding(UiKit.dp(activity, 32), 0, 0, UiKit.dp(activity, 4))
         }
@@ -116,7 +123,7 @@ object SettingsUi {
             setOnCheckedChangeListener { _, checked ->
                 ScreenPictures.setEnabled(activity, checked)
                 pictureNoteLabel.text = pictureNote()
-                if (checked) onScreenPicturesOn()
+                if (checked) onScreenPicturesOn() else onScreenPicturesOff()
             }
         }
         driveCard.addView(pictureBox)
@@ -219,6 +226,10 @@ object SettingsUi {
             .setNegativeButton("Close", null)
             .setPositiveButton("Save", null)
             .create()
+        if (snapshot) {
+            dialog.create()
+            return UiKit.styleDialog(activity, dialog, track = false)
+        }
         dialogRef[0] = dialog
         dialog.show()
         UiKit.styleDialog(activity, dialog)
@@ -243,5 +254,6 @@ object SettingsUi {
                 input.error = e.message ?: "Could not save key"
             }
         }
+        return dialog
     }
 }
