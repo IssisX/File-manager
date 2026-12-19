@@ -58,13 +58,13 @@ class RecoveryActivity : Activity() {
         @Volatile var thread: Thread? = null
     }
 
-    private val indexWorker = Executors.newSingleThreadExecutor()
+    internal val indexWorker = Executors.newSingleThreadExecutor()
     private val analysisWorker = Executors.newSingleThreadExecutor()
     private val mutationWorker = Executors.newSingleThreadExecutor()
     internal val browseWorker = Executors.newSingleThreadExecutor()
     internal val searchWorker = Executors.newSingleThreadExecutor()
     internal val contentSearchWorker = Executors.newSingleThreadExecutor()
-    private val censusWorker = Executors.newSingleThreadExecutor()
+    internal val censusWorker = Executors.newSingleThreadExecutor()
     // Catalog summaries and folder sizes. Kept off browseWorker so a slow query never delays opening a folder.
     internal val catalogWorker = Executors.newSingleThreadExecutor()
 
@@ -76,7 +76,7 @@ class RecoveryActivity : Activity() {
 
     internal fun laneState(lane: TaskLane): LaneState = lanes.getValue(lane)
     internal fun laneBusy(lane: TaskLane): Boolean = laneState(lane).busy
-    private fun anyLaneBusy(): Boolean = lanes.values.any { it.busy }
+    internal fun anyLaneBusy(): Boolean = lanes.values.any { it.busy }
     private fun laneExecutor(lane: TaskLane) = when (lane) {
         TaskLane.INDEX -> indexWorker
         TaskLane.ANALYSIS -> analysisWorker
@@ -86,17 +86,17 @@ class RecoveryActivity : Activity() {
     internal var contentSearchJob: java.util.concurrent.Future<*>? = null
     internal var browseJob: java.util.concurrent.Future<*>? = null
     internal var searchJob: java.util.concurrent.Future<*>? = null
-    private var censusJob: java.util.concurrent.Future<*>? = null
+    internal var censusJob: java.util.concurrent.Future<*>? = null
     internal var automaticIndexJob: java.util.concurrent.Future<*>? = null
-    @Volatile private var automaticIndexGeneration = 0L
-    private var automaticIndexProgress = ""
+    @Volatile internal var automaticIndexGeneration = 0L
+    internal var automaticIndexProgress = ""
     internal var automaticIndexNeeded = false
-    private var automaticIndexRequestSeq = 0L
+    internal var automaticIndexRequestSeq = 0L
     @Volatile internal var automaticIndexPaused = false
     @Volatile private var tearingDown = false
-    private var automaticIndexModelAttempted = false
-    private var indexOverviewLoading = false
-    private var indexOverviewError: String? = null
+    internal var automaticIndexModelAttempted = false
+    internal var indexOverviewLoading = false
+    internal var indexOverviewError: String? = null
     internal var copiesScanning = false
     internal var cleanupAnalyzing = false
     internal var automaticIndexDownloadModelForTest = true
@@ -108,17 +108,17 @@ class RecoveryActivity : Activity() {
     internal var queryGeneration = 0L
     @Volatile internal var browseGeneration = 0L
     internal var searchGeneration = 0L
-    private var censusGeneration = 0L
+    internal var censusGeneration = 0L
 
     internal var contentSearching = false
     internal var searching = false
     @Volatile internal var analyzing = false
     @Volatile internal var findingPaused = false
     /** The scan to run when a paused one resumes: a check or full rescan until it has queued its folders. */
-    @Volatile private var findingModePending = ScanMode.CONTINUE
+    @Volatile internal var findingModePending = ScanMode.CONTINUE
     /** True while launch looks for changed folders, before any are listed. */
-    @Volatile private var checkingChanges = false
-    private val scanPublishWorker = Executors.newSingleThreadExecutor()
+    @Volatile internal var checkingChanges = false
+    internal val scanPublishWorker = Executors.newSingleThreadExecutor()
     internal var beforeCensusWorkForTest: (() -> Unit)? = null
     internal var beforeFolderTotalsForTest: (() -> Unit)? = null
     internal fun isFindingPausedForTest(): Boolean = findingPaused
@@ -131,7 +131,7 @@ class RecoveryActivity : Activity() {
     internal var loadingPath: String? = null
 
     internal lateinit var files: FileCatalog
-    private lateinit var index: Index
+    internal lateinit var index: Index
     internal lateinit var searchIndex: Index
     internal lateinit var analysisIndex: Index
     internal lateinit var keys: ApiKeyStore
@@ -151,16 +151,14 @@ class RecoveryActivity : Activity() {
 
     private var permissionPrompted = false
 
-    internal fun storageRoot() = Environment.getExternalStorageDirectory()
-
     // Top-level chrome & containers
     private lateinit var root: LinearLayout
     private lateinit var header: LinearLayout
     private lateinit var searchBar: LinearLayout
     private lateinit var searchToggle: ImageView
     /** Narrow screens keep search behind the header's magnifier until asked for, to give rows the room. */
-    private var searchOpen = false
-    private var searchOpenPage = ""
+    internal var searchOpen = false
+    internal var searchOpenPage = ""
     private lateinit var statusStrip: LinearLayout
     private lateinit var statusDivider: View
     private lateinit var statusSpinner: ProgressBar
@@ -182,7 +180,7 @@ class RecoveryActivity : Activity() {
     }
     private lateinit var backButton: Button
     internal lateinit var query: EditText
-    private lateinit var scroll: ScrollView
+    internal lateinit var scroll: ScrollView
     private lateinit var normalContent: LinearLayout
     internal lateinit var content: LinearLayout
     internal lateinit var listPanel: LinearLayout
@@ -233,14 +231,14 @@ class RecoveryActivity : Activity() {
     private var notifPermissionAsked = false
     internal var inForeground = false
     // Phone status file in the user's Drive: counts only, never names (see PhoneStatus).
-    private val phoneStatusHandler = android.os.Handler(android.os.Looper.getMainLooper())
-    private val phoneStatusExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+    internal val phoneStatusHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    internal val phoneStatusExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
         Thread(r, "phone-status").apply { isDaemon = true }
     }
-    private val phoneStatusBusy = java.util.concurrent.atomic.AtomicBoolean(false)
-    private val openedAtElapsed = android.os.SystemClock.elapsedRealtime()
-    private var lastPhoneStatusAttempt = 0L
-    private var phoneStatusSample: Pair<Long, Int>? = null
+    internal val phoneStatusBusy = java.util.concurrent.atomic.AtomicBoolean(false)
+    internal val openedAtElapsed = android.os.SystemClock.elapsedRealtime()
+    internal var lastPhoneStatusAttempt = 0L
+    internal var phoneStatusSample: Pair<Long, Int>? = null
     private val phoneStatusTick = object : Runnable {
         override fun run() {
             writePhoneStatus()
@@ -252,11 +250,11 @@ class RecoveryActivity : Activity() {
     internal var phoneStatusTokenForTest: (() -> String?)? = null
     internal var phoneStatusClientForTest: ((String) -> DriveOffload)? = null
     // Screen pictures in the same Drive folder: off by default, they show names (see ScreenPictures).
-    private val screenPictureBusy = java.util.concurrent.atomic.AtomicBoolean(false)
-    private var screenPictureScheduled = false
+    internal val screenPictureBusy = java.util.concurrent.atomic.AtomicBoolean(false)
+    internal var screenPictureScheduled = false
     internal var lastScreenPictureKey: String? = null
     internal var lastScreenPictureAt = 0L
-    private val screenPictureRun = Runnable {
+    internal val screenPictureRun = Runnable {
         screenPictureScheduled = false
         captureScreenPicture()
     }
@@ -265,10 +263,10 @@ class RecoveryActivity : Activity() {
     internal var screenPictureSinkForTest: ((Int, String, ByteArray) -> Unit)? = null
     internal fun submitPhoneStatusBarrierForTest(action: () -> Unit): java.util.concurrent.Future<*> = phoneStatusExecutor.submit(action)
     // "Every screen" set (see ScreenSet): each screen drawn off-screen while the phone is idle, both sizes.
-    private var lastTouchAt = 0L
-    private var screenSetRun: ScreenSetRun? = null
-    private val screenSetStart = Runnable { startScreenSet(force = false) }
-    private val screenSetStep = Runnable { runScreenSetStep() }
+    internal var lastTouchAt = 0L
+    internal var screenSetRun: ScreenSetRun? = null
+    internal val screenSetStart = Runnable { startScreenSet(force = false) }
+    internal val screenSetStep = Runnable { runScreenSetStep() }
     /** Tests: receives the finished set (name, JPEG) instead of Drive. */
     internal var screenSetSinkForTest: ((List<Pair<String, ByteArray>>) -> Unit)? = null
     /** Tests: whether the phone counts as idle (a Robolectric window has no focus or touch history). */
@@ -278,7 +276,7 @@ class RecoveryActivity : Activity() {
     internal fun startScreenSetForTest() = startScreenSet(force = true)
     internal fun screenSetStepsDoneForTest(): Int = screenSetRun?.next ?: 0
 
-    private class ScreenSetRun(val build: Long, val sizes: List<ScreenSet.Size>, var startedAt: Long) {
+    internal class ScreenSetRun(val build: Long, val sizes: List<ScreenSet.Size>, var startedAt: Long) {
         var next = 0
         /** When the app was left mid-set (elapsed realtime), or 0 while it is running. */
         var pausedAt = 0L
@@ -295,7 +293,7 @@ class RecoveryActivity : Activity() {
     }
 
     /** What a drawn screen changes and must put back exactly. */
-    private class SavedScreen(
+    internal class SavedScreen(
         val page: String,
         val openedGroup: ReviewGroup?,
         val groupParent: ReviewGroup?,
@@ -318,11 +316,11 @@ class RecoveryActivity : Activity() {
     internal var indexOverview: StorageToolkit.IndexOverview? = null
     /** Why "Making files searchable" stopped, in plain words; shown in Activity, never raw errors. */
     internal var indexPauseReason: String? = null
-    private var showIndexIssues = false
-    private var safTreeUri: Uri? = null
-    private var safIndexReport = ""
-    private var safHits = emptyList<Retrieval.Hit>()
-    private var safSearchPerformed = false
+    internal var showIndexIssues = false
+    internal var safTreeUri: Uri? = null
+    internal var safIndexReport = ""
+    internal var safHits = emptyList<Retrieval.Hit>()
+    internal var safSearchPerformed = false
     internal var cleanupGroups = emptyList<Cleanup.Group>()
     internal var cleanupCoverage = ""
 
@@ -389,14 +387,14 @@ class RecoveryActivity : Activity() {
     internal class GroupsLive(val title: TextView, val detail: TextView, val bar: ProgressBar)
     internal var openedGroup: ReviewGroup? = null
     internal var duplicates: Recovery.DuplicateScan? = null
-    private var deviceIndexReport = ""
+    internal var deviceIndexReport = ""
     internal val selected = linkedMapOf<String, Recovery.Item>()
     internal val selectedFolders = linkedSetOf<String>()
 
-    private var pendingListFirst = -1
-    private var pendingListOffset = 0
-    private var pendingScrollY = 0
-    private var uiReady = false
+    internal var pendingListFirst = -1
+    internal var pendingListOffset = 0
+    internal var pendingScrollY = 0
+    internal var uiReady = false
     private var draftQuery = ""
     private var renderedPage: String? = null
     /** onCreate drew the page; the onResume that follows it at once need not draw it again. */
@@ -854,7 +852,7 @@ class RecoveryActivity : Activity() {
         }
     }
 
-    private fun applyResponsiveMetrics() {
+    internal fun applyResponsiveMetrics() {
         if (!uiReady) return
         val hPad = UiKit.horizontalContentPadding(this, 12)
         val wide = UiKit.isWideScreen(this)
@@ -1020,594 +1018,7 @@ class RecoveryActivity : Activity() {
         super.onStop()
     }
 
-    /** The phone status text, built from counts and yes/no state only. */
-    internal fun phoneStatusText(): String {
-        val pkg = packageManager.getPackageInfo(packageName, 0)
-        val lane = prioritizedActiveLane()
-        val active = lane?.let(::laneState)
-        val indexing = (laneBusy(TaskLane.INDEX) && laneState(TaskLane.INDEX).deviceSearch) || automaticIndexJob != null
-        val work = buildList {
-            if (analyzing) add(PhoneStatus.Work.FINDING_FILES)
-            if (indexing) add(PhoneStatus.Work.MAKING_SEARCHABLE)
-            if (lane != null && active != null && !(lane == TaskLane.INDEX && active.deviceSearch)) add(
-                when {
-                    active.ai -> PhoneStatus.Work.CLAUDE
-                    lane == TaskLane.MUTATION -> PhoneStatus.Work.CHANGING_FILES
-                    else -> PhoneStatus.Work.OTHER_TASK
-                }
-            )
-            if (DriveTransferService.isRunning()) add(PhoneStatus.Work.DRIVE_TRANSFER)
-            if (searching || contentSearching) add(PhoneStatus.Work.SEARCH)
-        }
-        val ov = indexOverview
-        val searchable = ov?.indexedFiles
-        val now = android.os.SystemClock.elapsedRealtime()
-        val sample = phoneStatusSample
-        val gained = if (searchable != null && sample != null) searchable - sample.second else null
-        val minutes = sample?.let { (now - it.first) / 60_000.0 }
-        if (searchable != null) phoneStatusSample = now to searchable
-        val (plans, batches) = runCatching { goalStore.stats() }.getOrDefault(0 to 0)
-        val summary = catalogSummary
-        val crash = CrashReport.last(this)
-        return PhoneStatus.render(
-            PhoneStatus.Facts(
-                writtenAtMillis = System.currentTimeMillis(),
-                appVersion = pkg.versionName.orEmpty(),
-                appBuild = pkg.longVersionCode,
-                androidSdk = android.os.Build.VERSION.SDK_INT,
-                deviceModel = android.os.Build.MODEL.orEmpty(),
-                foreground = inForeground,
-                appOpenMinutes = (now - openedAtElapsed) / 60_000L,
-                work = work,
-                filesFound = summary?.count,
-                foldersLeft = summary?.pending,
-                filesSkipped = summary?.skipped,
-                filesUnconfirmed = summary?.provisional,
-                scanFinishedAtMillis = summary?.completedAt,
-                scanRunning = analyzing,
-                scanPaused = findingPaused,
-                scanChecking = checkingChanges,
-                checkMs = files.lastCheck?.ms,
-                checkFolders = files.lastCheck?.folders,
-                checkChanged = files.lastCheck?.changedFolders,
-                checkEdited = files.lastCheck?.editedFiles,
-                checkRelisted = files.lastCheck?.relisted,
-                listedFolders = files.lastWalk?.folders,
-                listedMs = files.lastWalk?.ms,
-                searchableFiles = searchable,
-                indexEntries = ov?.totalEntries,
-                textParts = ov?.chunks,
-                smartParts = ov?.embeddedChunks,
-                smartSearchReady = ov?.neuralReady,
-                indexProblems = ov?.issues?.size,
-                indexRunning = indexing,
-                indexPaused = !indexing && (automaticIndexPaused || indexPauseReason != null),
-                indexQueued = automaticIndexNeeded,
-                searchableGained = gained,
-                minutesSinceLastSample = minutes,
-                driveTransferRunning = DriveTransferService.isRunning(),
-                goalPlans = plans,
-                claudeBatchesDone = batches,
-                claudeKeySaved = keys.configured(),
-                lastCrashTypes = PhoneStatus.crashTypes(crash),
-                lastCrashAtMillis = CrashReport.lastAt(this),
-                lastCrashFrames = PhoneStatus.crashFrames(crash),
-                lastCrashBuild = PhoneStatus.crashBuild(crash),
-                lastCrashDuring = PhoneStatus.crashScreen(crash),
-                claudeSpend = runCatching { ClaudeMeter.statusLine(ClaudeMeter.totals(), claudeState().working) }.getOrNull(),
-                screenPicturesOn = ScreenPictures.enabled(this),
-                screenPicturesWords = ScreenSet.statusWords(this)
-            )
-        )
-    }
-
-    /** Saves the phone status file to Drive in the background, at most once a minute, only with an existing Drive sign-in. */
-    internal fun writePhoneStatus() {
-        if (!PhoneStatus.enabled(this)) return
-        val tokenSource = phoneStatusTokenForTest
-        // Unit tests have no Google sign-in; only run there when a test supplies one.
-        if (tokenSource == null && android.os.Build.FINGERPRINT == "robolectric") return
-        val now = android.os.SystemClock.elapsedRealtime()
-        if (lastPhoneStatusAttempt != 0L && now - lastPhoneStatusAttempt < 60_000L) return
-        if (!phoneStatusBusy.compareAndSet(false, true)) return
-        lastPhoneStatusAttempt = now
-        val text = try {
-            phoneStatusText()
-        } catch (_: Exception) {
-            phoneStatusBusy.set(false)
-            return
-        }
-        val ctx = applicationContext
-        val clientFactory = phoneStatusClientForTest
-        val journal = offloadJournal
-        try {
-            phoneStatusExecutor.execute {
-                val at = System.currentTimeMillis()
-                try {
-                    // Silent: never shows a sign-in screen. Without an earlier Drive sign-in nothing is written.
-                    val token = if (tokenSource != null) tokenSource() else refreshDriveTokenSync()
-                    if (token.isNullOrBlank()) {
-                        PhoneStatus.recordResult(ctx, at, saved = false, problem = "Connect Google Drive in Transfers first")
-                    } else {
-                        val client = clientFactory?.invoke(token)
-                            ?: DriveOffload(token, journal, tokenRefresher = { refreshDriveTokenSync() })
-                        client.writeStatusFile(text)
-                        // Which Google account it went to, shown in Settings (never in the file).
-                        val account = runCatching { client.account().email }.getOrNull()
-                        PhoneStatus.recordResult(ctx, at, saved = true, problem = null, account = account)
-                    }
-                } catch (e: DriveOffload.DriveException) {
-                    PhoneStatus.recordResult(ctx, at, saved = false, problem = "Drive error (${e.kind.name.lowercase(Locale.US)})")
-                } catch (t: Throwable) {
-                    PhoneStatus.recordResult(ctx, at, saved = false, problem = "Could not save (${t.javaClass.simpleName})")
-                } finally {
-                    phoneStatusBusy.set(false)
-                }
-            }
-        } catch (_: java.util.concurrent.RejectedExecutionException) {
-            phoneStatusBusy.set(false)
-        }
-    }
-
-    /** Takes a screen picture once the screen settles, if they are switched on. Cheap to call often. */
-    internal fun scheduleScreenPicture() {
-        if (screenPictureScheduled || !inForeground || !ScreenPictures.enabled(this)) return
-        screenPictureScheduled = true
-        phoneStatusHandler.postDelayed(screenPictureRun, ScreenPictures.SETTLE_MS)
-    }
-
-    /**
-     * Copies this window (plus the dialog on top, if any) into a small JPEG and saves it to Drive in the
-     * background, replacing the oldest of the kept pictures. Pictures show names, so they only ever go to
-     * the user's own Drive: never to logs, the status file or anywhere else.
-     */
-    internal fun captureScreenPicture() {
-        if (!inForeground || isFinishing || !ScreenPictures.enabled(this)) return
-        val sink = screenPictureSinkForTest
-        if (sink == null && android.os.Build.FINGERPRINT == "robolectric") return
-        val dialog = UiKit.topDialog()
-        val cover = resources.configuration.screenWidthDp < 500
-        val screen = ScreenPictures.screenWord(page, openedGroup != null, dialog != null)
-        // Local only (never uploaded): the folder or group shown, so moving between folders counts as a new screen.
-        val key = "$screen|$cover|${dialog?.let { System.identityHashCode(it) } ?: 0}|${folder.hashCode()}|" +
-            "${openedGroup?.let { System.identityHashCode(it) } ?: 0}"
-        val now = android.os.SystemClock.elapsedRealtime()
-        if (!ScreenPictures.due(lastScreenPictureKey, lastScreenPictureAt, key, now)) {
-            // A new screen too soon after the last picture: try again when the gap is over (if still open).
-            if (key != lastScreenPictureKey && !screenPictureScheduled) {
-                screenPictureScheduled = true
-                phoneStatusHandler.postDelayed(screenPictureRun, ScreenPictures.NEW_SCREEN_GAP_MS - (now - lastScreenPictureAt))
-            }
-            return
-        }
-        val decor = window?.decorView ?: return
-        if (decor.width <= 0 || decor.height <= 0) return
-        if (!screenPictureBusy.compareAndSet(false, true)) return
-        lastScreenPictureKey = key
-        lastScreenPictureAt = now
-        val scale = ScreenPictures.scaleFor(decor.width)
-        val base = try {
-            android.graphics.Bitmap.createBitmap(
-                maxOf(1, (decor.width * scale).toInt()), maxOf(1, (decor.height * scale).toInt()), android.graphics.Bitmap.Config.ARGB_8888
-            )
-        } catch (_: Throwable) {
-            screenPictureBusy.set(false)
-            return
-        }
-        val at = System.currentTimeMillis()
-        copyWindowInto(window, decor, base, scale) {
-            val dWindow = dialog?.window
-            val dDecor = dWindow?.decorView
-            if (dialog == null || !dialog.isShowing || dDecor == null || dDecor.width <= 0 || dDecor.height <= 0) {
-                saveScreenPicture(base, at, screen, cover, sink)
-                return@copyWindowInto
-            }
-            val over = try {
-                android.graphics.Bitmap.createBitmap(
-                    maxOf(1, (dDecor.width * scale).toInt()), maxOf(1, (dDecor.height * scale).toInt()), android.graphics.Bitmap.Config.ARGB_8888
-                )
-            } catch (_: Throwable) {
-                null
-            }
-            if (over == null) {
-                saveScreenPicture(base, at, screen, cover, sink)
-                return@copyWindowInto
-            }
-            copyWindowInto(dWindow, dDecor, over, scale) {
-                val mine = IntArray(2).also { decor.getLocationOnScreen(it) }
-                val theirs = IntArray(2).also { dDecor.getLocationOnScreen(it) }
-                val canvas = android.graphics.Canvas(base)
-                canvas.drawColor(0x99000000.toInt()) // the dim behind a dialog
-                canvas.drawBitmap(over, (theirs[0] - mine[0]) * scale, (theirs[1] - mine[1]) * scale, null)
-                over.recycle()
-                saveScreenPicture(base, at, screen, cover, sink)
-            }
-        }
-    }
-
-    /** PixelCopy of a window (sees hardware-drawn content); falls back to drawing its views. Calls [done] on the main thread. */
-    private fun copyWindowInto(win: android.view.Window, decor: View, into: android.graphics.Bitmap, scale: Float, done: () -> Unit) {
-        fun drawViews() {
-            try {
-                val c = android.graphics.Canvas(into)
-                c.scale(scale, scale)
-                decor.draw(c)
-            } catch (_: Throwable) {
-            }
-        }
-        if (android.os.Build.FINGERPRINT == "robolectric") {
-            drawViews()
-            done()
-            return
-        }
-        try {
-            android.view.PixelCopy.request(win, into, { result ->
-                if (result != android.view.PixelCopy.SUCCESS) drawViews()
-                done()
-            }, phoneStatusHandler)
-        } catch (_: Throwable) {
-            drawViews()
-            done()
-        }
-    }
-
-    private fun saveScreenPicture(bitmap: android.graphics.Bitmap, at: Long, screen: String, cover: Boolean, sink: ((Int, String, ByteArray) -> Unit)?) {
-        val ctx = applicationContext
-        val journal = offloadJournal
-        val tokenSource = phoneStatusTokenForTest
-        val clientFactory = phoneStatusClientForTest
-        try {
-            // Same single thread as the status file, so the two never race to create the Drive folder.
-            phoneStatusExecutor.execute {
-                try {
-                    // Switched off after the capture: drop it unsent.
-                    if (!ScreenPictures.enabled(ctx)) {
-                        bitmap.recycle()
-                        return@execute
-                    }
-                    val jpeg = java.io.ByteArrayOutputStream().use { out ->
-                        bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, ScreenPictures.JPEG_QUALITY, out)
-                        out.toByteArray()
-                    }
-                    bitmap.recycle()
-                    val name = ScreenPictures.fileName(at, screen, cover)
-                    if (sink != null) {
-                        sink(ScreenPictures.takeSlot(ctx), name, jpeg)
-                        ScreenPictures.recordResult(ctx, at, saved = true, problem = null)
-                        return@execute
-                    }
-                    val token = if (tokenSource != null) tokenSource() else refreshDriveTokenSync()
-                    if (token.isNullOrBlank()) {
-                        ScreenPictures.recordResult(ctx, at, saved = false, problem = "Connect Google Drive in Transfers first")
-                    } else {
-                        val client = clientFactory?.invoke(token)
-                            ?: DriveOffload(token, journal, tokenRefresher = { refreshDriveTokenSync() })
-                        // Switched off while this one waited: drop it unsent.
-                        if (!ScreenPictures.enabled(ctx)) return@execute
-                        client.writeScreenPicture(ScreenPictures.takeSlot(ctx), name, jpeg) { ScreenPictures.enabled(ctx) }
-                        ScreenPictures.recordResult(ctx, at, saved = true, problem = null)
-                    }
-                } catch (_: DriveOffload.ScreenPicturesOffException) {
-                    // Switched off mid-save: nothing was sent, nothing to report.
-                } catch (_: DriveOffload.SharedDestinationException) {
-                    ScreenPictures.recordResult(ctx, at, saved = false, problem = "Not sent: the Drive folder or a picture is shared")
-                } catch (e: DriveOffload.DriveException) {
-                    ScreenPictures.recordResult(ctx, at, saved = false, problem = "Drive error (${e.kind.name.lowercase(Locale.US)})")
-                } catch (t: Throwable) {
-                    ScreenPictures.recordResult(ctx, at, saved = false, problem = "Could not save (${t.javaClass.simpleName})")
-                } finally {
-                    screenPictureBusy.set(false)
-                }
-            }
-        } catch (_: java.util.concurrent.RejectedExecutionException) {
-            bitmap.recycle()
-            screenPictureBusy.set(false)
-        }
-    }
-
     // --- "Every screen" set -------------------------------------------------------------------------
-
-    private fun appBuild(): Long = try {
-        packageManager.getPackageInfo(packageName, 0).longVersionCode
-    } catch (_: Exception) {
-        0L
-    }
-
-    /** Starts a set when one is due (new build, switched on, or [ScreenSet.INTERVAL_MS] since the last). */
-    internal fun startScreenSet(force: Boolean) {
-        if (screenSetRun != null || !inForeground || !uiReady || isFinishing || !granted()) return
-        val build = appBuild()
-        val now = System.currentTimeMillis()
-        if (!ScreenSet.due(this, build, now, force)) return
-        val decor = window?.decorView ?: return
-        if (decor.width <= 0 || decor.height <= 0) return
-        ScreenSet.recordStart(this, build, now)
-        screenSetRun = ScreenSetRun(build, ScreenSet.sizes(this, decor.width, decor.height), android.os.SystemClock.uptimeMillis())
-        // Ask every screen's data to load (as opening it would), then draw once it has had time to arrive.
-        if (largestItems.isEmpty()) refreshCatalogView()
-        loadLocalReceipts(reconcile = false)
-        refreshIndexOverview()
-        reloadGoalPlans()
-        if (listingPath != folder && loadingPath != folder) loadDirectory(folder)
-        phoneStatusHandler.removeCallbacks(screenSetStep)
-        phoneStatusHandler.postDelayed(screenSetStep, ScreenSet.PRIME_MS)
-    }
-
-    /** Left the app mid-set: keep what is drawn so far and carry on at the next open (Cory often opens it briefly). */
-    private fun pauseScreenSet() {
-        phoneStatusHandler.removeCallbacks(screenSetStart)
-        phoneStatusHandler.removeCallbacks(screenSetStep)
-        val run = screenSetRun ?: return
-        if (run.finished || run.pausedAt != 0L) return
-        run.pausedAt = android.os.SystemClock.elapsedRealtime()
-        run.pausedAtUptime = android.os.SystemClock.uptimeMillis()
-    }
-
-    /** True when a paused set carries on; false when there is none (or it is too old and is dropped). */
-    private fun resumeScreenSet(): Boolean {
-        val run = screenSetRun ?: return false
-        if (run.finished || run.pausedAt == 0L) return false
-        if (android.os.SystemClock.elapsedRealtime() - run.pausedAt > ScreenSet.RESUME_WITHIN_MS ||
-            run.build != appBuild() || !ScreenPictures.enabled(this)
-        ) {
-            cancelScreenSet()
-            return false
-        }
-        // Time away doesn't count toward the run's limit.
-        run.startedAt += android.os.SystemClock.uptimeMillis() - run.pausedAtUptime
-        run.pausedAt = 0L
-        run.pausedAtUptime = 0L
-        phoneStatusHandler.removeCallbacks(screenSetStep)
-        phoneStatusHandler.postDelayed(screenSetStep, ScreenSet.START_DELAY_MS)
-        return true
-    }
-
-    internal fun cancelScreenSet() {
-        phoneStatusHandler.removeCallbacks(screenSetStart)
-        phoneStatusHandler.removeCallbacks(screenSetStep)
-        val run = screenSetRun ?: return
-        if (run.finished) return // already drawn; the save checks the switch before every picture it sends
-        run.cancelled = true
-        screenSetRun = null
-    }
-
-    /** Only while nobody is using the phone: no touch for a moment, no dialog, no keyboard, window in front. */
-    private fun screenSetIdle(): Boolean {
-        screenSetIdleForTest?.let { return it }
-        if (!hasWindowFocus() || UiKit.topDialog() != null) return false
-        if (window?.decorView?.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == true) return false
-        return android.os.SystemClock.uptimeMillis() - lastTouchAt >= ScreenSet.IDLE_MS
-    }
-
-    private fun runScreenSetStep() {
-        val run = screenSetRun ?: return
-        if (!inForeground || run.pausedAt != 0L) return // carries on from resumeScreenSet()
-        if (!ScreenPictures.enabled(this) || isFinishing) {
-            cancelScreenSet()
-            return
-        }
-        if (android.os.SystemClock.uptimeMillis() - run.startedAt > ScreenSet.RUN_TIMEOUT_MS) {
-            cancelScreenSet()
-            ScreenSet.recordResult(this, System.currentTimeMillis(), 0, emptyList(), "Not finished: the app was in use", run.longestMs)
-            return
-        }
-        if (!screenSetIdle()) {
-            phoneStatusHandler.postDelayed(screenSetStep, 1_000L)
-            return
-        }
-        val step = ScreenSet.STEPS[run.next % ScreenSet.STEPS.size]
-        val size = run.sizes[run.next / ScreenSet.STEPS.size]
-        val started = android.os.SystemClock.uptimeMillis()
-        val parts = try {
-            check(screenSetFailForTest?.invoke(size.word, step.word) != true) { "Drawing failed (test)" }
-            captureSetStep(step, size)
-        } catch (_: Throwable) {
-            null
-        }
-        run.longestMs = maxOf(run.longestMs, android.os.SystemClock.uptimeMillis() - started)
-        run.next++
-        if (parts.isNullOrEmpty()) run.failedSteps.incrementAndGet() else encodeSetParts(run, size, step, parts)
-        if (run.next < run.total) phoneStatusHandler.postDelayed(screenSetStep, ScreenSet.STEP_GAP_MS)
-        else finishScreenSet(run)
-    }
-
-    /**
-     * Draws one screen at [size], top to bottom, into screen-sized pictures, then puts the real screen
-     * back exactly as it was. All of it happens inside this one main-thread step, so no frame of the
-     * drawn screen ever reaches the display.
-     */
-    private fun captureSetStep(step: ScreenSet.Step, size: ScreenSet.Size): List<android.graphics.Bitmap> {
-        val decor = window.decorView
-        val realW = decor.width
-        val realH = decor.height
-        val list = activeFileView()
-        val showList = listPanel.visibility == View.VISIBLE
-        val saved = SavedScreen(
-            page, openedGroup, groupParent, sortMenuOpen, folderSortMenuOpen, searchOpen, searchOpenPage,
-            pendingScrollY, pendingListFirst, pendingListOffset, scroll.scrollY, showList,
-            list.firstVisiblePosition, list.getChildAt(0)?.top ?: 0
-        )
-        val scale = ScreenSet.scaleFor(size.widthPx)
-        // The search box moves between rows at the other size, which drops focus: give it back after.
-        val focused = currentFocus
-        try {
-            return ScreenSet.withScreenSize(resources, size.widthDp, size.heightDp) {
-                applyResponsiveMetrics()
-                val pageName = step.page
-                if (pageName != null) drawSetPage(pageName, size, decor, scale)
-                else drawSetDialog(
-                    when (step.word) {
-                        "Settings" -> preferences(snapshot = true)
-                        ClaudeUi.SHEET_WORD -> showClaudeSheet(snapshot = true)
-                        else -> showActivitySheet(snapshot = true)
-                    },
-                    size, scale
-                )
-            }
-        } finally {
-            applyResponsiveMetrics()
-            restoreScreen(saved, decor, realW, realH, rerender = step.page != null)
-            if (focused != null && focused.isAttachedToWindow && !focused.isFocused) focused.requestFocus()
-        }
-    }
-
-    private fun drawSetPage(pageName: String, size: ScreenSet.Size, decor: View, scale: Float): List<android.graphics.Bitmap> {
-        page = pageName
-        openedGroup = null
-        groupParent = null
-        sortMenuOpen = false
-        folderSortMenuOpen = false
-        render(resetScroll = false, snapshot = true)
-        val showList = listPanel.visibility == View.VISIBLE
-        if (showList) activeFileView().setSelection(0) else scroll.scrollTo(0, 0)
-        ScreenSet.layoutExactly(decor, size.widthPx, size.heightPx)
-        var total = size.heightPx
-        if (showList) {
-            // A list of thousands has no bottom to reach: its first screens, with the bar below it.
-            val lv = activeFileView()
-            val n = lv.adapter?.count ?: 0
-            if (n > 0 && lv.lastVisiblePosition < n - 1) total = size.heightPx * ScreenSet.LIST_SCREENS
-        } else {
-            val child = scroll.getChildAt(0)
-            if (child != null) total = size.heightPx + maxOf(0, child.measuredHeight - scroll.height)
-        }
-        total = minOf(total, size.heightPx * ScreenSet.MAX_PARTS)
-        if (total != size.heightPx) ScreenSet.layoutExactly(decor, size.widthPx, total)
-        return ScreenSet.drawParts(decor, size.widthPx, total, size.heightPx, scale)
-    }
-
-    /** A dialog built but never shown: drawn full length on the dimmed backdrop a real one has. */
-    private fun drawSetDialog(dialog: AlertDialog, size: ScreenSet.Size, scale: Float): List<android.graphics.Bitmap> {
-        val d = dialog.window?.decorView ?: return emptyList()
-        val margin = dp(16)
-        val width = if (UiKit.isWideScreen(this)) dp(minOf(560, size.widthDp - 48)) else size.widthPx - 2 * margin
-        d.measure(
-            View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
-            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
-        )
-        d.layout(0, 0, d.measuredWidth, d.measuredHeight)
-        // Never shown, so tick boxes are still mid-animation from unticked: finish them so the picture is true.
-        d.jumpDrawablesToCurrentState()
-        val dh = d.measuredHeight
-        val fits = dh + 2 * margin <= size.heightPx
-        val total = if (fits) size.heightPx else dh + 2 * margin
-        val top = if (fits) (size.heightPx - dh) / 2 else margin
-        return ScreenSet.drawParts(d, size.widthPx, total, size.heightPx, scale, SET_BACKDROP, (size.widthPx - width) / 2, top)
-    }
-
-    private fun restoreScreen(saved: SavedScreen, decor: View, width: Int, height: Int, rerender: Boolean) {
-        page = saved.page
-        openedGroup = saved.openedGroup
-        groupParent = saved.groupParent
-        sortMenuOpen = saved.sortMenuOpen
-        folderSortMenuOpen = saved.folderSortMenuOpen
-        searchOpen = saved.searchOpen
-        searchOpenPage = saved.searchOpenPage
-        if (rerender) render(resetScroll = false, snapshot = true)
-        pendingScrollY = saved.pendingScrollY
-        pendingListFirst = saved.pendingListFirst
-        pendingListOffset = saved.pendingListOffset
-        if (width <= 0 || height <= 0) return
-        ScreenSet.layoutExactly(decor, width, height)
-        if (saved.showList) {
-            val lv = activeFileView()
-            if (lv is ListView) lv.setSelectionFromTop(saved.listFirst, saved.listTop) else lv.setSelection(saved.listFirst)
-            ScreenSet.layoutExactly(decor, width, height)
-        } else {
-            scroll.scrollTo(0, saved.scrollY)
-        }
-        decor.requestLayout()
-        decor.invalidate()
-    }
-
-    /** JPEGs are made on the status thread, off the main thread; the bitmaps are freed as they go. */
-    private fun encodeSetParts(run: ScreenSetRun, size: ScreenSet.Size, step: ScreenSet.Step, parts: List<android.graphics.Bitmap>) {
-        try {
-            phoneStatusExecutor.execute {
-                try {
-                    if (run.cancelled || !ScreenPictures.enabled(applicationContext)) return@execute
-                    // All parts of a screen or none: a half-encoded screen counts as not drawn.
-                    val encoded = parts.mapIndexed { i, bmp ->
-                        val jpeg = java.io.ByteArrayOutputStream().use { out ->
-                            bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, ScreenPictures.JPEG_QUALITY, out)
-                            out.toByteArray()
-                        }
-                        check(jpeg.isNotEmpty()) { "JPEG encode failed" }
-                        ScreenSet.fileName(size.word, step, i + 1, parts.size) to jpeg
-                    }
-                    run.pictures.addAll(encoded)
-                } catch (_: Throwable) {
-                    run.failedSteps.incrementAndGet()
-                } finally {
-                    parts.forEach { it.recycle() }
-                }
-            }
-        } catch (_: java.util.concurrent.RejectedExecutionException) {
-            parts.forEach { it.recycle() }
-        }
-    }
-
-    private fun finishScreenSet(run: ScreenSetRun) {
-        run.finished = true
-        val ctx = applicationContext
-        val sink = screenSetSinkForTest
-        val tokenSource = phoneStatusTokenForTest
-        val clientFactory = phoneStatusClientForTest
-        val journal = offloadJournal
-        val sizes = run.sizes.map { it.word }
-        try {
-            // Queued after every picture's JPEG on the same thread, so the set is complete here.
-            phoneStatusExecutor.execute {
-                val at = System.currentTimeMillis()
-                try {
-                    if (!ScreenPictures.enabled(ctx)) return@execute
-                    val pictures = synchronized(run.pictures) { run.pictures.toList() }
-                    if (pictures.isEmpty()) {
-                        ScreenSet.recordResult(ctx, at, 0, sizes, "No screen could be drawn", run.longestMs)
-                        return@execute
-                    }
-                    val hashes = pictures.associate { (name, bytes) -> name to ScreenSet.hash(bytes) }
-                    val failed = run.failedSteps.get()
-                    val before = ScreenSet.savedHashes(ctx)
-                    val result = if (sink != null) {
-                        sink(pictures)
-                        DriveOffload.ScreenSetResult(pictures.size, 0, 0, 0, hashes.keys)
-                    } else {
-                        val token = if (tokenSource != null) tokenSource() else refreshDriveTokenSync()
-                        if (token.isNullOrBlank()) {
-                            ScreenSet.recordResult(ctx, at, 0, sizes, "Connect Google Drive in Transfers first", run.longestMs)
-                            return@execute
-                        }
-                        val client = clientFactory?.invoke(token)
-                            ?: DriveOffload(token, journal, tokenRefresher = { refreshDriveTokenSync() })
-                        val unchanged = hashes.filter { (name, h) -> before[name] == h }.keys
-                        // Only a full set may tidy away screens it has no picture of; a partial one keeps them.
-                        client.writeScreenSet(pictures, sizes.toSet(), unchanged, complete = failed == 0) { ScreenPictures.enabled(ctx) }
-                    }
-                    // Remember only what Drive really holds now: a skipped (shared) picture is not "unchanged" next time.
-                    val notSaved = hashes.keys - result.savedNames
-                    ScreenSet.saveHashes(ctx, before - notSaved + hashes.filterKeys { it in result.savedNames })
-                    val problems = listOfNotNull(
-                        if (failed > 0) "$failed of ${run.total} screens could not be drawn" else null,
-                        if (result.skippedShared > 0) "${result.skippedShared} picture${if (result.skippedShared == 1) "" else "s"} not sent: shared in Drive" else null
-                    )
-                    ScreenSet.recordResult(ctx, at, result.savedNames.size, sizes, problems.joinToString("; ").ifEmpty { null }, run.longestMs)
-                } catch (_: DriveOffload.ScreenPicturesOffException) {
-                    // Switched off mid-save: nothing more was sent.
-                } catch (_: DriveOffload.SharedDestinationException) {
-                    ScreenSet.recordResult(ctx, at, 0, sizes, "Not sent: the Drive folder is shared", run.longestMs)
-                } catch (e: DriveOffload.DriveException) {
-                    ScreenSet.recordResult(ctx, at, 0, sizes, "Drive error (${e.kind.name.lowercase(Locale.US)})", run.longestMs)
-                } catch (t: Throwable) {
-                    ScreenSet.recordResult(ctx, at, 0, sizes, "Could not save (${t.javaClass.simpleName})", run.longestMs)
-                } finally {
-                    ui { if (screenSetRun === run) screenSetRun = null }
-                }
-            }
-        } catch (_: java.util.concurrent.RejectedExecutionException) {
-            screenSetRun = null
-        }
-    }
 
     internal fun dp(value: Int) = UiKit.dp(this, value)
     internal fun bytes(n: Long) = UiKit.formatBytes(this, n)
@@ -1745,7 +1156,7 @@ class RecoveryActivity : Activity() {
         if (name == "Index") refreshIndexOverview()
     }
 
-    private fun prioritizedActiveLane(): TaskLane? {
+    internal fun prioritizedActiveLane(): TaskLane? {
         val order = when (page) {
             "Index" -> listOf(TaskLane.INDEX, TaskLane.MUTATION, TaskLane.ANALYSIS)
             "Goals", "Copies", "Cleanup", "Groups" -> listOf(TaskLane.ANALYSIS, TaskLane.MUTATION, TaskLane.INDEX)
@@ -1801,35 +1212,6 @@ class RecoveryActivity : Activity() {
         searching = false
         analyzing = false
         refreshWork()
-    }
-
-    internal fun isIndexingActive(): Boolean = laneBusy(TaskLane.INDEX) || automaticIndexJob != null
-
-    @JvmName("setAutomaticIndexPaused")
-    internal fun setAutomaticIndexPaused(paused: Boolean) {
-        automaticIndexPaused = paused
-        getSharedPreferences("file_presentation", MODE_PRIVATE)
-            .edit()
-            .putBoolean("automatic_index_paused", paused)
-            .apply()
-    }
-
-    internal fun requestAutomaticIndex() {
-        automaticIndexRequestSeq++
-        automaticIndexNeeded = true
-        scheduleAutomaticIndex()
-    }
-
-    internal fun pauseDeviceIndexing() {
-        setAutomaticIndexPaused(true)
-        val hadAuto = automaticIndexJob != null
-        val hadLane = laneBusy(TaskLane.INDEX) && laneState(TaskLane.INDEX).deviceSearch
-        cancelAutomaticIndex()
-        if (hadLane) cancelLane(TaskLane.INDEX)
-        if (hadAuto || !hadLane) {
-            setStatus(WorkStatus.PAUSED)
-        }
-        if (page == "Home") refreshHome() else if (page == "Index") render(false)
     }
 
     private fun stopWork() {
@@ -1939,7 +1321,7 @@ class RecoveryActivity : Activity() {
         if (page == "Home") refreshHome() else if (page == "Index") render(false)
     }
 
-    private fun resumeFinding() {
+    internal fun resumeFinding() {
         if (!findingPaused || analyzing) return
         if (statusMessage.startsWith("Paused finding")) setStatus("")
         val mode = findingModePending
@@ -2030,7 +1412,7 @@ class RecoveryActivity : Activity() {
         return ActivityJob(title, detail, "Stop") { stopWork() }
     }
 
-    private fun showActivitySheet(snapshot: Boolean = false): AlertDialog {
+    internal fun showActivitySheet(snapshot: Boolean = false): AlertDialog {
         val sheet = UiKit.vertical(this).apply { setPadding(dp(16), dp(4), dp(16), dp(8)) }
         val paidRunning = prioritizedActiveLane()?.let { laneState(it).ai } == true
         sheet.addView(
@@ -2096,16 +1478,6 @@ class RecoveryActivity : Activity() {
             )
         }
         return row
-    }
-
-    internal fun invalidateBrowse() {
-        browseGeneration++
-        browseJob?.cancel(true)
-        listingPath = null
-        listing = null
-        loadingPath = null
-        listingError = null
-        browseFolders = emptyMap()
     }
 
     private fun openSearchField() {
@@ -2373,42 +1745,6 @@ class RecoveryActivity : Activity() {
 
     internal fun counted(n: Int, singular: String): String = counted(n.toLong(), singular)
 
-    internal fun refreshCatalogView() {
-        if (!granted()) {
-            loadingMoreCatalog = false
-            return
-        }
-        val count = maxOf(160, limit + 80)
-        // Only the load "Show more" asked for scrolls to its new rows, not one already on its way.
-        val reveal = revealAfterMore
-        revealAfterMore = null
-        catalogWorker.submit {
-            try {
-                val summary = files.summary()
-                val largest = files.largest(count)
-                val folders = files.folderTotals("")
-                ui {
-                    loadingMoreCatalog = false
-                    if (granted()) {
-                        catalogSummary = summary
-                        largestItems = largest
-                        homeFolders = folders
-                        val revealAt = if (reveal != null) newLargestRowsTop(reveal, largest) else -1
-                        if (revealAt >= 0) {
-                            pendingListFirst = revealAt
-                            pendingListOffset = 0
-                        }
-                        if (page == "Home") refreshHome() else if (page == "Largest") render(false)
-                        if (revealAt >= 0) scrollListAfterLayout(revealAt)
-                    }
-                }
-            } catch (e: Exception) {
-                ui { loadingMoreCatalog = false }
-                update("Could not read file catalog: ${e.message ?: e.javaClass.simpleName}")
-            }
-        }
-    }
-
     /**
      * How a file scan starts. Launch only checks for changes: listing all ~18k folders of a big phone again
      * on every open took many minutes, started over each time the app was reopened, and held text search
@@ -2421,376 +1757,6 @@ class RecoveryActivity : Activity() {
         CHECK,
         /** List every folder again (Rescan storage). */
         FULL
-    }
-
-    /** A complete file list has been saved once, so text search can work from it while a scan runs. */
-    private fun catalogComplete(): Boolean = (catalogSummary?.completedAt ?: 0L) > 0L
-
-    internal fun scan(mode: ScanMode) {
-        if (!allowed()) return
-        if (analyzing) return
-        // Text search keeps going: it reads each file as it is on disk now, and a scan that adds files
-        // queues another pass when this one ends. Stopping it here restarted it from the beginning.
-        findingPaused = false
-        findingModePending = mode
-        checkingChanges = mode == ScanMode.CHECK
-        analyzing = true
-        val generation = ++censusGeneration
-        if (statusMessage.startsWith("Paused finding")) statusMessage = ""
-        refreshWork()
-        if (page == "Index") render(false)
-        else if (page == "Home" && homeLive != null) refreshHome()
-        censusJob = censusWorker.submit {
-            var lastPublish = 0L
-            val scanStarted = System.nanoTime()
-            android.util.Log.i("FmScan", "start mode=$mode")
-            fun publish(force: Boolean = false): FileCatalog.Summary? {
-                val now = System.nanoTime()
-                if (!force && now - lastPublish < 1_500_000_000L) return null
-                lastPublish = now
-                val summary = files.summary()
-                android.util.Log.i("FmScan", "progress ms=${(now - scanStarted) / 1_000_000} files=${summary.count} pending=${summary.pending}")
-                val visible = page
-                val largest = if (force || visible == "Home" || visible == "Largest") files.largest(160) else null
-                val folders = if (force || visible == "Home") files.folderTotals("") else null
-                val visibleFolder = if (page == "Files") folder else null
-                val visibleTotals = visibleFolder?.let { p ->
-                    files.folderTotals(p, includeCompletedZero = true).associateBy { it.path }
-                }
-                ui {
-                    if (generation == censusGeneration && granted()) {
-                        val summaryChanged = catalogSummary != summary
-                        val foldersChanged = folders != null && homeFolders != folders
-                        val largestChanged = largest != null && limit <= 160 && largestItems != largest
-                        catalogSummary = summary
-                        if (folders != null) homeFolders = folders
-                        if (largest != null && limit <= 160) largestItems = largest
-                        refreshWork()
-                        if (page == "Home" && (summaryChanged || foldersChanged || largestChanged)) refreshHome()
-                        else if (page == "Largest" && (summaryChanged || largestChanged)) render(false)
-                        else if (page == "Files" && visibleFolder == folder && listingPath == folder && visibleTotals != null && visibleTotals != browseFolders) {
-                            browseFolders = visibleTotals
-                            render(false)
-                        }
-                    }
-                }
-                return summary
-            }
-            // Counts and folder sizes are read on their own thread: on the census thread these whole-catalog
-            // queries paused the scan every 1.5 s. One at a time; a refresh still running is not doubled.
-            var pendingPublish: java.util.concurrent.Future<*>? = null
-            fun publishSoon() {
-                if (pendingPublish?.isDone == false) return
-                pendingPublish = try { scanPublishWorker.submit { publish() } } catch (_: java.util.concurrent.RejectedExecutionException) { null }
-            }
-            try {
-                beforeCensusWorkForTest?.invoke()
-                val first = publish(true)
-                var byTurn = 0L
-                when (mode) {
-                    ScanMode.FULL -> files.requestRefresh()
-                    ScanMode.CHECK -> {
-                        val check = files.checkForChanges()
-                        byTurn = check.relisted.toLong()
-                        android.util.Log.i("FmScan", "check ms=${check.ms} folders=${check.folders} changed=${check.changedFolders} edited=${check.editedFiles} relisted=${check.relisted} media=${check.mediaReported}")
-                    }
-                    ScanMode.CONTINUE -> {}
-                }
-                findingModePending = ScanMode.CONTINUE
-                val queued = files.pending(Recovery.SearchScope())
-                // With a saved list, text search needn't wait for a long listing (an update's one-time
-                // re-check, a full rescan). A short one (changes plus the folders whose turn came) ends in
-                // seconds, so it starts after that instead of making two passes.
-                if (queued - byTurn >= EARLY_INDEX_FOLDERS && (first?.completedAt ?: 0L) > 0L) {
-                    ui { if (generation == censusGeneration) requestAutomaticIndex() }
-                }
-                if (queued > 0) {
-                    ui { if (generation == censusGeneration) refreshWork() }
-                    files.populate({}, { publishSoon() })
-                    files.lastWalk?.let { w ->
-                        android.util.Log.i("FmScan", "walk ms=${w.ms} folders=${w.folders} readMs=${w.readMs} saveMs=${w.saveMs}")
-                    }
-                }
-                checkingChanges = false
-                // The last counts must land after any still on their way.
-                try { pendingPublish?.get() } catch (_: java.util.concurrent.ExecutionException) {} catch (_: java.util.concurrent.CancellationException) {}
-                val final = checkNotNull(publish(true))
-                android.util.Log.i("FmScan", "done ms=${(System.nanoTime() - scanStarted) / 1_000_000} files=${final.count} pending=${final.pending} skipped=${final.skipped}")
-                ui {
-                    if (generation == censusGeneration && granted()) {
-                        catalogSummary = final
-                        analyzing = false
-                        refreshWork()
-                        if (page == "Largest" && limit > 160) refreshCatalogView()
-                        if (final.pending > 0) scan(ScanMode.CONTINUE)
-                        else {
-                            requestAutomaticIndex()
-                            if (page == "Home") refreshHome()
-                            else if (page == "Largest" || (page == "Index" && automaticIndexJob == null)) render(false)
-                        }
-                    }
-                }
-            } catch (e: Exception) {
-                ui {
-                    if (generation == censusGeneration) {
-                        analyzing = false
-                        checkingChanges = false
-                        findingPaused = true
-                        setStatus("Paused finding your files: ${e.message ?: e.javaClass.simpleName}")
-                        if (page in setOf("Home", "Largest", "Index")) render(false)
-                    }
-                }
-            }
-        }
-    }
-
-    private fun cancelAutomaticIndex() {
-        automaticIndexGeneration++
-        automaticIndexJob?.cancel(true)
-        automaticIndexJob = null
-        automaticIndexProgress = ""
-        refreshWork()
-    }
-
-    /** Run only while the app is usable and idle; interactive index work preempts the index worker without blocking file actions or goal planning. */
-    internal fun scheduleAutomaticIndex() {
-        if (!automaticIndexNeeded || automaticIndexPaused || automaticIndexJob != null ||
-            ((analyzing || findingPaused) && !catalogComplete()) ||
-            anyLaneBusy() || !inForeground || !granted() || isFinishing || isDestroyed) return
-        indexPauseReason = null
-        val generation = ++automaticIndexGeneration
-        val requestSeqAtStart = automaticIndexRequestSeq
-        val prepareModel = !automaticIndexModelAttempted && automaticIndexDownloadModelForTest
-        automaticIndexProgress = ""
-        automaticIndexJob = indexWorker.submit {
-            if (generation != automaticIndexGeneration) return@submit
-            val updates = WorkStatus.ProgressGate()
-            try {
-                if (automaticIndexPaused || Thread.currentThread().isInterrupted) throw InterruptedException()
-                val startRevision = files.revision()
-                val snapshot = files.snapshot()
-                val batch = if (snapshot.items.isEmpty()) null else
-                    // A single incremental pass avoids repeatedly walking the whole catalog.
-                    // Each file is committed independently; interactive work cancels this Future.
-                    index.scanSharedBatch(snapshot, Int.MAX_VALUE, prepareModel, automaticModel = true) { message ->
-                        if (updates.accept(message)) {
-                            ui {
-                                if (generation == automaticIndexGeneration) {
-                                    automaticIndexProgress = message
-                                    refreshWork()
-                                }
-                            }
-                        }
-                    }
-                val ov = StorageToolkit.readSharedIndexOverview(index, storageRoot())
-                val catalogAdvanced = files.revision() != startRevision
-                ui {
-                    if (generation == automaticIndexGeneration) {
-                        automaticIndexJob = null
-                        automaticIndexModelAttempted = true
-                        automaticIndexNeeded = (batch?.hasMore == true) ||
-                            automaticIndexRequestSeq != requestSeqAtStart ||
-                            catalogAdvanced
-                        automaticIndexProgress = ""
-                        indexOverview = ov
-                        indexOverviewError = null
-                        val autoRep = batch?.report.orEmpty()
-                        if (autoRep.isNotBlank() && !autoRep.startsWith("Processed 0 · reused 0 · removed 0")) {
-                            deviceIndexReport = autoRep
-                        }
-                        // An empty file list means nothing was checked yet, so claim nothing.
-                        if (batch != null || automaticIndexNeeded) {
-                            setStatus(WorkStatus.finished(automaticIndexNeeded, ov.indexedFiles))
-                        }
-                        if (page == "Home") refreshHome() else if (page == "Index") render(false)
-                        scheduleAutomaticIndex()
-                    }
-                }
-            } catch (_: InterruptedException) {
-                // Explicit cancellation invalidates the generation. Unexpected interruption
-                // must also clear the running indicator, without discarding committed entries.
-                ui {
-                    if (generation == automaticIndexGeneration) {
-                        automaticIndexJob = null
-                        automaticIndexProgress = ""
-                        setAutomaticIndexPaused(true)
-                        setStatus(WorkStatus.PAUSED)
-                        if (page == "Home") refreshHome() else if (page == "Index") render(false)
-                    }
-                }
-            } catch (e: Throwable) {
-                // Errors too (a native library that fails to load, out of memory): anything that
-                // escapes here would otherwise leave "Making files searchable" showing forever.
-                ui {
-                    if (generation == automaticIndexGeneration) {
-                        automaticIndexJob = null
-                        automaticIndexNeeded = false
-                        automaticIndexProgress = ""
-                        // An Error's message is a stack-level detail (e.g. a missing native method); keep it out of the UI.
-                        indexPauseReason = WorkStatus.pauseReason(e)
-                        setStatus(WorkStatus.PAUSED)
-                        if (page == "Home") refreshHome() else if (page == "Index") render(false)
-                    }
-                }
-            }
-        }
-        refreshWork()
-        if (page == "Index") render(false)
-        else if (page == "Home" && homeLive != null) refreshHome()
-    }
-
-    private fun refreshIndexOverview() {
-        if (!granted() || indexOverviewLoading) return
-        indexOverviewLoading = true
-        indexOverviewError = null
-        // Read through the search worker's independent Index instance, not the active writer.
-        contentSearchWorker.submit {
-            try {
-                val ov = StorageToolkit.readSharedIndexOverview(searchIndex, storageRoot())
-                ui {
-                    indexOverview = ov
-                    indexOverviewLoading = false
-                    indexOverviewError = null
-                    if (page == "Home") refreshHome() else if (page == "Index") render(false)
-                }
-            } catch (e: Exception) {
-                ui {
-                    indexOverviewLoading = false
-                    indexOverviewError = e.message?.takeIf { it.isNotBlank() } ?: "Could not load search index"
-                    if (page == "Index") render(false)
-                }
-            }
-        }
-    }
-
-    /** Single unified on-device indexer: resumes incremental indexing across device storage without spawning duplicate follow-up jobs. */
-    private fun indexBatch(scopeFolder: String? = null) {
-        if (laneBusy(TaskLane.INDEX) || !allowed()) return
-        setAutomaticIndexPaused(false)
-        indexPauseReason = null
-        cancelAutomaticIndex()
-        val requestSeqAtStart = automaticIndexRequestSeq
-        val suffix = if (scopeFolder.isNullOrEmpty()) "" else " (/$scopeFolder)"
-        runLaneTaskWithNext(TaskLane.INDEX, "${WorkStatus.SEARCHABLE}$suffix…", deviceSearch = true) { progress ->
-            val startRevision = files.revision()
-            val full = files.snapshot()
-            duringIndexBatchHookForTest?.let { hook ->
-                duringIndexBatchHookForTest = null
-                hook()
-            }
-            require(full.items.isNotEmpty()) { "Wait for folder scan to finish first" }
-            val targetSnapshot = if (scopeFolder.isNullOrEmpty()) full else {
-                val scope = Recovery.SearchScope(scopeFolder, true)
-                val subset = full.items.filter { scope.includes(it.path) }
-                require(subset.isNotEmpty()) { "No scanned files in /$scopeFolder yet" }
-                full.copy(items = subset)
-            }
-            // Same time-limited, interruptible model setup as the automatic pass: a slow download
-            // must never hold the pass (or its Pause button) hostage.
-            val updates = WorkStatus.ProgressGate()
-            val batch = index.scanSharedBatch(targetSnapshot, Int.MAX_VALUE, prepareModel = true, automaticModel = true) { message ->
-                if (updates.accept(message)) progress(message)
-            }
-            val ov = StorageToolkit.readSharedIndexOverview(index, storageRoot())
-            val catalogAdvanced = files.revision() != startRevision
-            return@runLaneTaskWithNext {
-                automaticIndexModelAttempted = true
-                if (scopeFolder.isNullOrEmpty()) {
-                    automaticIndexNeeded = batch.hasMore ||
-                        automaticIndexRequestSeq != requestSeqAtStart ||
-                        catalogAdvanced
-                }
-                indexOverview = ov
-                indexOverviewError = null
-                deviceIndexReport = batch.report
-                setStatus(WorkStatus.finished(automaticIndexNeeded, ov.indexedFiles))
-            }
-        }
-    }
-
-    private fun indexPage() {
-        val indexBusy = isIndexingActive()
-        val externalBusy = laneBusy(TaskLane.INDEX) && !laneState(TaskLane.INDEX).deviceSearch
-        val activeMsg = laneState(TaskLane.INDEX).message.takeIf { laneBusy(TaskLane.INDEX) && it.isNotBlank() }
-            ?: automaticIndexProgress
-        IndexUi.renderIndexPage(
-            activity = this,
-            parent = content,
-            overview = indexOverview,
-            overviewLoading = indexOverviewLoading,
-            overviewError = indexOverviewError,
-            busy = indexBusy,
-            latestReport = deviceIndexReport,
-            externalReport = safIndexReport,
-            showIssues = showIndexIssues,
-            safTreeUri = safTreeUri,
-            safHits = safHits,
-            safSearchPerformed = safSearchPerformed,
-            onRefreshOverview = { refreshIndexOverview() },
-            onIndexDeviceFiles = { indexBatch() },
-            onToggleIssues = { showIndexIssues = !showIndexIssues; render(false) },
-            onChooseExternalFolder = {
-                startActivityForResult(
-                    Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
-                    ),
-                    975
-                )
-            },
-            onIndexExternalFolder = { tree, fullRescan ->
-                if (!isIndexingActive()) {
-                    runLaneTaskWithNext(TaskLane.INDEX, if (fullRescan) "Rescanning external folder…" else "Indexing external folder…") { progress ->
-                        val rep = index.scan(tree, fullRescan) { progress(it) }
-                        return@runLaneTaskWithNext {
-                            safIndexReport = rep
-                            setStatus("External folder indexed")
-                        }
-                    }
-                }
-            },
-            onSearchExternalFolder = { tree ->
-                if (!laneBusy(TaskLane.INDEX)) {
-                    IndexUi.showExternalSearchDialog(this, query.text.toString().trim()) { term, semantic ->
-                        cancelAutomaticIndex()
-                        runLaneTaskWithNext(TaskLane.INDEX, "Searching attached folder…") { _ ->
-                            val hits = index.search(tree, term, semantic)
-                            return@runLaneTaskWithNext {
-                                if (safTreeUri == tree) {
-                                    safHits = hits
-                                    safSearchPerformed = true
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-            onCompareExternalModes = { tree ->
-                if (!laneBusy(TaskLane.INDEX)) {
-                    IndexUi.showCompareModesDialog(this, query.text.toString().trim()) { qText, pText ->
-                        cancelAutomaticIndex()
-                        runLaneTaskWithNext(TaskLane.INDEX, "Comparing search modes…") { _ ->
-                            val trials = index.compare(tree, qText, pText)
-                            val summary = trials.joinToString("\n") { t ->
-                                "${t.mode}: ${t.millis} ms · " + (t.rank?.let { "rank #$it" } ?: "not in top 20")
-                            }
-                            return@runLaneTaskWithNext {
-                                safIndexReport = "Comparison for '$qText' → $pText\n$summary"
-                            }
-                        }
-                    }
-                }
-            },
-            onOpenExternalHit = { tree, hit ->
-                IndexUi.openExternalDocument(this, tree, hit) { err -> setStatus(err) }
-            },
-            paused = automaticIndexPaused || indexPauseReason != null,
-            activeProgress = activeMsg,
-            externalBusy = externalBusy,
-            discovering = analyzing,
-            discoveryPaused = findingPaused,
-            onResumeDiscovery = { resumeFinding() },
-            onPauseIndexing = { pauseDeviceIndexing() }
-        )
     }
 
     // -------------------------------------------------------------------------
@@ -3059,13 +2025,13 @@ class RecoveryActivity : Activity() {
 
     companion object {
         /** Behind a drawn dialog, like the dim behind a real one. */
-        private const val SET_BACKDROP = 0xFF07080A.toInt()
+        internal const val SET_BACKDROP = 0xFF07080A.toInt()
 
         /** The home tile totals this many of the biggest files, whatever the Largest page has loaded. */
         internal const val LARGEST_HOME_COUNT = 160
         const val RESCAN_LABEL = "Rescan storage"
         /** Folders left to list after the launch check above which text search starts without waiting. */
-        private const val EARLY_INDEX_FOLDERS = 200L
+        internal const val EARLY_INDEX_FOLDERS = 200L
         const val RESULT_LINGER_MS = 6_000L
         internal fun duplicateOffloadTargets(members: List<Recovery.Item>, selectedPaths: Set<String>): List<Recovery.Item> {
             val picked = members.filter { it.path in selectedPaths }
