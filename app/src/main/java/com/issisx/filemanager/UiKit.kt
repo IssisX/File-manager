@@ -488,12 +488,32 @@ object UiKit {
         }
     }
 
+    // App dialogs, newest last, so screen pictures can include the one on top. Weak: a closed dialog is dropped.
+    private val dialogs = ArrayList<java.lang.ref.WeakReference<android.app.Dialog>>()
+    /** Called on the main thread when a dialog is styled (usually just shown); screen pictures listen. */
+    @Volatile var onDialogStyled: (() -> Unit)? = null
+
+    fun trackDialog(dialog: android.app.Dialog) {
+        synchronized(dialogs) {
+            dialogs.removeAll { it.get() == null || it.get() === dialog }
+            dialogs += java.lang.ref.WeakReference(dialog)
+        }
+        onDialogStyled?.invoke()
+    }
+
+    /** The newest dialog still showing, if any. */
+    fun topDialog(): android.app.Dialog? = synchronized(dialogs) {
+        dialogs.removeAll { it.get() == null }
+        dialogs.lastOrNull { it.get()?.isShowing == true }?.get()
+    }
+
     /** Cohesive dark Material AlertDialog builder matching the app's dark + warm-amber surface system. */
     fun dialogBuilder(context: Context): AlertDialog.Builder =
         AlertDialog.Builder(context, android.R.style.Theme_Material_Dialog_Alert)
 
     /** Applies consistent dark surface, high-contrast button typography, 48dp touch height, and wide-screen width cap. */
     fun styleDialog(context: Context, dialog: AlertDialog, dangerPositive: Boolean = false): AlertDialog {
+        trackDialog(dialog)
         dialog.window?.let { win ->
             win.setBackgroundDrawable(round(context, SURFACE, 8, LINE))
             if (isWideScreen(context)) {

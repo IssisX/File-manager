@@ -22,7 +22,8 @@ object SettingsUi {
         onKeyChanged: () -> Unit,
         searchSummary: String = "",
         autoReadOn: Boolean = true,
-        onAutoReadChanged: (Boolean) -> Unit = {}
+        onAutoReadChanged: (Boolean) -> Unit = {},
+        onScreenPicturesOn: () -> Unit = {}
     ) {
         val outer = UiKit.vertical(activity).apply {
             setPadding(UiKit.dp(activity, 14), 0, UiKit.dp(activity, 14), UiKit.dp(activity, 6))
@@ -97,6 +98,28 @@ object SettingsUi {
         }
         driveCard.addView(statusBox)
         driveCard.addView(statusNoteLabel)
+        // Screen pictures: off until the user turns them on, because they show names.
+        fun pictureNote() = "Pictures of this app's screens, so Claude sees what you see. They show your file and " +
+            "folder names. Only the newest ${ScreenPictures.MAX_PICTURES} are kept, in the same private Drive folder.\n" +
+            ScreenPictures.settingsLine(activity)
+        val pictureNoteLabel = UiKit.label(activity, pictureNote(), 12f, UiKit.MUTED).apply {
+            setPadding(UiKit.dp(activity, 32), 0, 0, UiKit.dp(activity, 4))
+        }
+        val pictureBox = CheckBox(activity).apply {
+            text = "Save screen pictures for Claude"
+            isChecked = ScreenPictures.enabled(activity)
+            setTextColor(UiKit.INK)
+            textSize = 13f
+            minHeight = UiKit.dp(activity, UiKit.CONTROL)
+            buttonTintList = ColorStateList.valueOf(UiKit.ACCENT)
+            setOnCheckedChangeListener { _, checked ->
+                ScreenPictures.setEnabled(activity, checked)
+                pictureNoteLabel.text = pictureNote()
+                if (checked) onScreenPicturesOn()
+            }
+        }
+        driveCard.addView(pictureBox)
+        driveCard.addView(pictureNoteLabel)
 
         // 2. Search inside files — single unified destination (no competing secondary indexing buttons)
         val dialogRef = arrayOfNulls<AlertDialog>(1)

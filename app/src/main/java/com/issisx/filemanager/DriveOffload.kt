@@ -40,6 +40,7 @@ class DriveOffload(
         private const val STATUS_FOLDER_KEY = "\u0000fm-phone-status"
         private const val STATUS_PROP = "fm_kind"
         private const val STATUS_VALUE = "phone_status"
+        private const val SCREEN_VALUE_PREFIX = "screen_picture_"
         private const val FOLDER_MIME = "application/vnd.google-apps.folder"
         /** Up to 20,000 folders are read for name search before it says the search was partial. */
         private const val MAX_FOLDER_INDEX_PAGES = 20
@@ -851,6 +852,57 @@ class DriveOffload(
         )
         return if (r.code == 409) fileId else id(ok(r).getString("id")).also { require(it == fileId) { "Unexpected Drive file ID" } }
     }
+
+    /**
+     * Saves one screen picture into [slot] (1..[ScreenPictures.MAX_PICTURES]) of the phone status folder,
+     * replacing that slot's earlier picture and name in place, so the folder never holds more than the maximum.
+     * Only touches files this app created. Returns the file's Drive ID.
+     */
+    fun writeScreenPicture(slot: Int, name: String, jpeg: ByteArray): String {
+        require(slot in 1..ScreenPictures.MAX_PICTURES) { "Bad picture slot" }
+        require(ScreenPictures.isSafeName(name)) { "Picture name failed the privacy check" }
+        require(jpeg.isNotEmpty()) { "Empty picture" }
+        val kind = "$SCREEN_VALUE_PREFIX$slot"
+        val folderId = ensureFolder(PhoneStatus.FOLDER_NAME, STATUS_FOLDER_KEY, null)
+        val q = "trashed=false and '${id(folderId)}' in parents and " +
+            "appProperties has { key='$STATUS_PROP' and value='$kind' }"
+        val found = ok(requestWithRetry(
+            "$API/files?q=${URLEncoder.encode(q, "UTF-8")}&spaces=drive&fields=files(id)&orderBy=modifiedTime%20desc&pageSize=1"
+        )).optJSONArray("files")
+        val existing = if (found != null && found.length() > 0) id(found.getJSONObject(0).getString("id")) else null
+        if (existing != null) {
+            val boundary = "fm_screen_${existing.takeLast(12)}"
+            val r = requestWithRetry(
+                url = "$UPLOAD/$existing?uploadType=multipart&fields=id",
+                method = "POST",
+                headers = mapOf("X-HTTP-Method-Override" to "PATCH", "Content-Type" to "multipart/related; boundary=$boundary"),
+                body = multipart(boundary, JSONObject().put("name", name), "image/jpeg", jpeg),
+                acceptCodes = setOf(404)
+            )
+            if (r.code != 404) return id(ok(r).getString("id")).also { require(it == existing) { "Unexpected Drive file ID" } }
+        }
+        val fileId = newId()
+        val boundary = "fm_screen_${fileId.takeLast(12)}"
+        val meta = JSONObject()
+            .put("id", fileId)
+            .put("name", name)
+            .put("mimeType", "image/jpeg")
+            .put("parents", JSONArray().put(folderId))
+            .put("appProperties", JSONObject().put(STATUS_PROP, kind))
+        val r = requestWithRetry(
+            url = "$UPLOAD?uploadType=multipart&fields=id",
+            method = "POST",
+            headers = mapOf("Content-Type" to "multipart/related; boundary=$boundary"),
+            body = multipart(boundary, meta, "image/jpeg", jpeg),
+            acceptCodes = setOf(409)
+        )
+        return if (r.code == 409) fileId else id(ok(r).getString("id")).also { require(it == fileId) { "Unexpected Drive file ID" } }
+    }
+
+    private fun multipart(boundary: String, meta: JSONObject, contentType: String, bytes: ByteArray): ByteArray =
+        ("--$boundary\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n$meta\r\n" +
+            "--$boundary\r\nContent-Type: $contentType\r\n\r\n").toByteArray(Charsets.UTF_8) +
+            bytes + "\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8)
 
     private sealed class ExpectedPlacement {
         data object Unknown : ExpectedPlacement()

@@ -241,7 +241,7 @@ class PhoneStatusTest {
     /** A small in-memory Drive for the status file calls only. */
     internal class StatusDriveTransport : DriveOffload.DriveTransport {
         data class Folder(val id: String, val name: String, val fmPath: String, val parent: String?)
-        data class StoredFile(val id: String, val name: String, val parent: String?, val kind: String?, var content: String, var trashed: Boolean = false)
+        data class StoredFile(val id: String, var name: String, val parent: String?, val kind: String?, var content: String, var trashed: Boolean = false)
 
         val folders = ConcurrentHashMap<String, Folder>()
         val files = ConcurrentHashMap<String, StoredFile>()
@@ -300,6 +300,17 @@ class PhoneStatusTest {
                     val f = StoredFile(meta.getString("id"), meta.getString("name"), meta.getJSONArray("parents").getString(0),
                         meta.getJSONObject("appProperties").optString("fm_kind"), content)
                     files[f.id] = f
+                    json(200, JSONObject().put("id", f.id))
+                }
+                method == "POST" && path.startsWith("/upload/drive/v3/files/") && params["uploadType"] == "multipart" -> {
+                    // In-place update of name and content (screen pictures).
+                    assertEquals("PATCH", headers["X-HTTP-Method-Override"])
+                    val f = files[path.substringAfterLast('/')] ?: return json(404, JSONObject().put("error", JSONObject().put("code", 404)))
+                    val boundary = headers.getValue("Content-Type").substringAfter("boundary=")
+                    val parts = text.split("--$boundary").map { it.trim('\r', '\n') }.filter { it.isNotEmpty() && it != "--" }
+                    f.name = JSONObject(parts[0].substringAfter("\r\n\r\n")).getString("name")
+                    f.content = parts[1].substringAfter("\r\n\r\n") + "\n"
+                    mediaUpdates.incrementAndGet()
                     json(200, JSONObject().put("id", f.id))
                 }
                 method == "POST" && path.startsWith("/upload/drive/v3/files/") && params["uploadType"] == "media" -> {
