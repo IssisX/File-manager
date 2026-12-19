@@ -924,7 +924,7 @@ class DriveOffload(
      * are moved to the trash. Only a [complete] set (every screen drawn) also trashes pictures of screens
      * it has none of; a partial set keeps those, so a screen that failed to draw keeps its last pictures.
      * Never sends into a shared folder; a shared file is left alone.
-     * [allowed] is checked right before every request that carries a picture, retries included.
+     * [allowed] is checked right before every request that sends a picture or trashes one, retries included.
      */
     fun writeScreenSet(
         pictures: List<Pair<String, ByteArray>>,
@@ -1026,12 +1026,14 @@ class DriveOffload(
         for (old in existing) {
             if (old.name in keep || old.shared || ScreenSet.sizeOf(old.name) !in sizes) continue
             if (!complete && ScreenSet.screenKey(old.name) !in drawn) continue
+            // Switched off mid-save: saved pictures stay, as Settings promises; nothing more is trashed.
             val r = requestWithRetry(
                 url = "$API/files/${old.id}?fields=id",
                 method = "POST",
                 headers = mapOf("X-HTTP-Method-Override" to "PATCH", "Content-Type" to "application/json; charset=UTF-8"),
                 body = JSONObject().put("trashed", true).toString().toByteArray(Charsets.UTF_8),
-                acceptCodes = setOf(404)
+                acceptCodes = setOf(404),
+                beforeSend = stillAllowed
             )
             if (r.code != 404) {
                 ok(r)

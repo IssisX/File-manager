@@ -281,6 +281,18 @@ class ScreenSetTest {
         assertEquals("Files keeps its last picture", setOf("Every screen cover 01 Storage.jpg", "Every screen cover 02 Files.jpg"), live(drive))
         assertEquals(setOf("Every screen cover 01 Storage.jpg"), r.savedNames)
 
+        // Switched off right after the last picture went: nothing is trashed after that.
+        val trashedBefore = drive.files.values.count { it.trashed }
+        try {
+            client().writeScreenSet(
+                listOf("Every screen cover 01 Storage.jpg" to "last-picture".toByteArray()), setOf("cover"), complete = true
+            ) { drive.requestBodies.none { it.contains("last-picture") } }
+            fail("Switching off must stop the save")
+        } catch (_: DriveOffload.ScreenPicturesOffException) {
+        }
+        assertEquals("No trash request after switching off", trashedBefore, drive.files.values.count { it.trashed })
+        assertTrue(live(drive).contains("Every screen cover 02 Files.jpg"))
+
         // A full set tidies whatever it no longer has.
         val r2 = client().writeScreenSet(listOf("Every screen cover 01 Storage.jpg" to "a4".toByteArray()), setOf("cover"), complete = true)
         assertEquals(1, r2.trashed)
