@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shlex
@@ -303,9 +304,464 @@ def index_rate(device, out):
         print("INDEX_RATE_REPORT_BEGIN\n" + json.dumps(report, indent=1) + "\nINDEX_RATE_REPORT_END", flush=True)
 
 
+ROBOT_FILES = 200_000
+# Loading rows a page shows while its own content is still coming. A step is "settled" once none is visible.
+BUSY_MARKERS = ("Opening folder", "Calculating folder sizes", "Finding largest files", "Searching files",
+                "Comparing files", "Reviewing storage", "Building plan", "Checking files")
+
+
+def build_robot_fixture(folder):
+    """About 200k made-up files shaped like a busy phone. Generic names only: the repo is public."""
+    folder = Path(folder)
+    media = folder / "media"
+    media.mkdir()
+    pushes = []  # (local file, device paths it is copied to)
+    for i in range(6):
+        p = media / f"photo{i}.jpg"
+        subprocess.check_call(["convert", "-size", "800x600", "plasma:fractal", "-seed", str(i),
+                               "-resize", "2400x1800!", "-quality", "85", str(p)])
+        pushes.append((p, [f"DCIM/Camera/IMG_2025{i * 50 + k:04d}.jpg" for k in range(50)]))
+    for i in range(3):
+        p = media / f"clip{i}.mp4"
+        subprocess.check_call(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i",
+                               "testsrc=duration=4:size=1280x720:rate=30", "-pix_fmt", "yuv420p", str(p)])
+        pushes.append((p, [f"DCIM/Camera/VID_2025111{i}_1200.mp4"]))
+    for i, pages in enumerate((2, 8, 30)):
+        p = media / f"doc{i}.pdf"
+        p.write_bytes(multipage_pdf(pages, i))
+        pushes.append((p, [f"Documents/Finance/Invoice_{1000 + i * 10 + k}.pdf" for k in range(10)]
+                       + [f"Download/Invoice_{2000 + i * 3 + k}.pdf" for k in range(3)]))
+    p = media / "notes.txt"
+    p.write_text("Meeting notes: budget review, tax filing, launch plan, travel.\n" * 40)
+    pushes.append((p, [f"Documents/Notes/notes_{k:03d}.txt" for k in range(60)]))
+    import zipfile
+    p = media / "backup.zip"
+    with zipfile.ZipFile(p, "w") as z:
+        z.write(media / "photo0.jpg", "photo0.jpg")
+    pushes.append((p, ["Download/Photos_backup.zip"]))
+
+    script = ["set -e"]
+    # Large files are sparse so the emulator disk stays small; their sizes are real to the app.
+    for dev, size in [("Download/Game-Assets-Pack.zip", 1_640_000_000),
+                      ("Download/Game-Assets-Pack/Videos.zip", 1_640_000_000),
+                      ("DCIM/Screen recordings/Screen_Recording_20240612_113500.mp4", 1_340_000_000),
+                      ("Movies/Trip_2024.mp4", 1_070_000_000),
+                      ("Download/Android_Studio_Backup.tar", 820_000_000),
+                      ("Movies/Concert_4K.mp4", 640_000_000)]:
+        script.append("mkdir -p " + shlex.quote("/sdcard/" + str(Path(dev).parent)))
+        script.append(f"truncate -s {size} " + shlex.quote("/sdcard/" + dev))
+    # One flat folder with thousands of entries, like a chat app's image folder, and a busy Download.
+    flat = [("Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Images", "IMG-2025-WA{:05d}.jpg", 6000),
+            ("Download", "download_{:05d}.bin", 1500)]
+    # The bulk: deep project trees, caches, screenshots, music.
+    trees = [("Download/Game-Assets-Pack/Assets", "asset_{:06d}.meta", 0.38),
+             ("Documents/Code/app/node_modules", "module_{:06d}.js", 0.25),
+             ("Pictures/Screenshots", "Screenshot_2025_{:06d}.png", 0.08),
+             ("Music/Library", "track_{:06d}.mp3", 0.06),
+             ("Documents/Archive", "record_{:06d}.txt", 0.13),
+             ("Android/data/com.example.cache/files", "cache_{:06d}.dat", 0.10)]
+    made = 0
+    for base, pattern, count in flat:
+        for start in range(0, count, 500):
+            names = [pattern.format(k) for k in range(start, min(count, start + 500))]
+            script.append(f"mkdir -p {shlex.quote('/sdcard/' + base)} && cd {shlex.quote('/sdcard/' + base)} && touch "
+                          + " ".join(shlex.quote(n) for n in names))
+            made += len(names)
+    bulk = ROBOT_FILES - made - sum(len(d) for _, d in pushes) - 6
+    for base, pattern, share in trees:
+        count = int(bulk * share)
+        per_dir = 400
+        for d in range((count + per_dir - 1) // per_dir):
+            sub = f"/sdcard/{base}/part_{d // 40:03d}/group_{d:04d}"
+            names = [pattern.format(d * per_dir + k) for k in range(min(per_dir, count - d * per_dir))]
+            script.append(f"mkdir -p {shlex.quote(sub)} && cd {shlex.quote(sub)} && touch "
+                          + " ".join(shlex.quote(n) for n in names))
+            made += len(names)
+    (folder / "seed.sh").write_text("\n".join(script) + "\n")
+    return pushes, made + sum(len(d) for _, d in pushes) + 6
+
+
+class RobotWalk:
+    """Taps through every screen like a person would and times what it sees.
+    Times come from repeated UI dumps, so they are accurate to about one dump (1-2 s)."""
+
+    def __init__(self, device, out, size, report):
+        self.d, self.out, self.size, self.report = device, out, size, report
+        self.steps = []
+        self.n = 0
+        self.rec_start = None
+        self.pid = None
+
+    def nodes(self):
+        try:
+            return list(ET.fromstring(self.d.dump()).iter("node"))
+        except (ET.ParseError, subprocess.SubprocessError):
+            return None
+
+    @staticmethod
+    def labels(nodes):
+        return [x for n in nodes for x in (n.get("text"), n.get("content-desc")) if x]
+
+    def gfx(self, reset=False):
+        try:
+            txt = self.d.shell("dumpsys", "gfxinfo", PKG, *(["reset"] if reset else []), timeout=30).decode(errors="replace")
+        except subprocess.SubprocessError:
+            return {}
+        if reset:
+            return {}
+
+        def num(pattern):
+            m = re.search(pattern, txt)
+            return float(m.group(1)) if m else None
+        return {"frames": num(r"Total frames rendered: (\d+)"),
+                "janky_pct": num(r"Janky frames: \d+ \(([\d.]+)%\)"),
+                "p90_ms": num(r"90th percentile: (\d+)ms"),
+                "p99_ms": num(r"99th percentile: (\d+)ms"),
+                "frozen": num(r"Number Frozen Frames: (\d+)")}
+
+    def strip(self, labels):
+        keys = ("Finding your files", "Making files searchable", "Search pass", "Text search", "Starting", "found")
+        return [x for x in labels if any(k in x for k in keys)][:3]
+
+    def fling(self, times=4):
+        nodes = self.nodes() or []
+        boxes = [Device.bounds(n) for n in nodes if n.get("scrollable") == "true" and n.get("package") == PKG]
+        boxes = [b for b in boxes if b]
+        if not boxes:
+            return False
+        x1, y1, x2, y2 = max(boxes, key=lambda b: (b[2] - b[0]) * (b[3] - b[1]))
+        x, h = (x1 + x2) // 2, y2 - y1
+        for _ in range(times):
+            self.d.shell("input", "swipe", x, y1 + h * 17 // 20, x, y1 + h * 3 // 20, 120)
+            time.sleep(0.6)
+        return True
+
+    def step(self, name, action, ready, timeout=60, required=True, fling=False, settle_busy=True):
+        self.n += 1
+        record = {"profile": self.size, "step": name, "required": required,
+                  "video_at_s": round(time.monotonic() - self.rec_start, 1) if self.rec_start else None}
+        self.gfx(reset=True)
+        record["epoch_start"] = time.time()
+        t0 = time.monotonic()
+        try:
+            if action:
+                action()
+        except Exception as e:  # A missing control is a finding, not a reason to stop the walk.
+            record["action_error"] = str(e)[:200]
+        first = settled = None
+        busy_seen = []
+        last = []
+        while time.monotonic() - t0 < timeout:
+            nodes = self.nodes()
+            if nodes is None:
+                time.sleep(0.3)
+                continue
+            last = self.labels(nodes)
+            now = round(time.monotonic() - t0, 1)
+            shown = ready(last) if callable(ready) else any(ready in x for x in last)
+            busy = [x for x in last if any(x.startswith(m) for m in BUSY_MARKERS)] if settle_busy else []
+            if busy:
+                busy_seen = sorted(set(busy_seen) | set(busy))
+            if shown and first is None:
+                first = now
+            if shown and not busy:
+                settled = now
+                break
+            time.sleep(0.3)
+        record.update({"shown_s": first, "settled_s": settled, "busy_seen": busy_seen[:4],
+                       "status_strip": self.strip(last)})
+        if fling and first is not None:
+            self.gfx(reset=True)
+            record["fling"] = self.fling()
+            record["scroll_gfx"] = self.gfx()
+        record["gfx"] = self.gfx() if not fling else record.get("scroll_gfx", {})
+        record["epoch_end"] = time.time()
+        shot = self.out / f"{self.size}-{self.n:02d}-{name}"
+        try:
+            self.d.capture(shot)
+            record["still"] = shot.name + ".png"
+        except Exception as e:
+            record["still_error"] = str(e)[:200]
+        if first is None:
+            record["visible_text"] = last[:30]
+        self.steps.append(record)
+        print("ROBOT_STEP", json.dumps(record), flush=True)
+        if first is None:
+            self.recover()
+        return first is not None
+
+    def recover(self):
+        for _ in range(2):
+            self.d.shell("input", "keyevent", "KEYCODE_BACK")
+            time.sleep(0.8)
+        if not self.alive():
+            self.d.launch()
+            time.sleep(3)
+        try:
+            self.d.tap("Storage")
+        except Exception:
+            pass
+
+    def alive(self):
+        try:
+            return bool(self.d.shell("pidof", PKG).strip())
+        except subprocess.SubprocessError:
+            return False
+
+    def tap_any(self, *labels, seconds=20):
+        last = None
+        for label in labels:
+            try:
+                x1, y1, x2, y2 = self.d.wait(label, seconds=seconds)
+                self.d.shell("input", "tap", (x1 + x2) // 2, (y1 + y2) // 2)
+                return label
+            except RuntimeError as e:
+                last = e
+                seconds = 3
+        raise last
+
+    def quiet_tap(self, label, seconds=5):
+        try:
+            return self.tap_any(label, seconds=seconds)
+        except RuntimeError:
+            return None
+
+    def title_is(self, title):
+        # The page title is plain text; the same word on a bottom tab is a clickable button.
+        def check(_labels):
+            nodes = self.nodes() or []
+            return any(n.get("text") == title and n.get("clickable") != "true" for n in nodes)
+        return check
+
+    def walk(self):
+        d = self.d
+        self.step("storage-home", None, "Largest folders", timeout=120)
+        self.step("activity", lambda: self.tap_any("Activity", seconds=5), "Close", timeout=20,
+                  required=False, settle_busy=False)
+        self.quiet_tap("Close")
+        self.step("files-root", lambda: d.tap("Files"), "DCIM", timeout=120)
+        self.step("files-download", lambda: d.tap("Download", scroll=True), "Photos_backup.zip",
+                  timeout=120, fling=True)
+        self.step("files-camera-grid", lambda: (d.tap("Files"), d.shell("input", "keyevent", "KEYCODE_BACK"),
+                                                d.tap("DCIM", scroll=True), d.tap("Camera", scroll=True),
+                                                d.tap("View, currently list. Switch to grid")),
+                  "View, currently grid. Switch to list", timeout=90, fling=True)
+        self.quiet_tap("View, currently grid. Switch to list")
+
+        def search():
+            # From Storage the box searches everything; inside a folder it would search only that folder.
+            d.tap("Storage")
+            self.quiet_tap("Search files")  # cover screen: the box opens from the header icon
+            self.quiet_tap("Search all files")  # focus the box itself
+            d.shell("input", "text", "Invoice")
+            d.tap("Find")
+        self.step("search", search, "Invoice_10", timeout=90)
+        self.step("largest-files", lambda: (d.tap("Storage"), d.tap("Largest files", scroll=True)),
+                  "Trip_2024.mp4", timeout=120, fling=True)
+        self.step("goal-planner", lambda: (d.tap("Storage"), d.tap("Goal planner", scroll=True)),
+                  "File management goal", timeout=60)
+        self.step("goal-local-plan", lambda: (d.tap("Organize docs"), d.tap("Build local plan ($0)", scroll=True)),
+                  "‹ All plans", timeout=240)
+        self.step("search-inside-files", lambda: (d.tap("Storage"), d.tap("Search inside files", scroll=True)),
+                  self.title_is("Search inside files"), timeout=60)
+        self.step("transfers", lambda: d.tap("Transfers"), self.title_is("Transfers"), timeout=60)
+        self.step("claude-groups", lambda: (d.tap("Storage"), d.tap("Claude groups", scroll=True)),
+                  "Organize with Claude", timeout=60)
+        self.step("claude-optional", lambda: d.tap("Organize with Claude"), "Claude is optional",
+                  timeout=30, required=False)
+        self.quiet_tap("Not now")
+        self.step("settings", lambda: d.tap("Settings"), "Open search index", timeout=30)
+        d.shell("input", "keyevent", "KEYCODE_BACK")
+        self.step("storage-again", lambda: d.tap("Storage"), "Largest folders", timeout=60)
+
+
+def device_epoch(device):
+    try:
+        return float(device.shell("date", "+%s").strip())
+    except (ValueError, subprocess.SubprocessError):
+        return None
+
+
+def start_recording(device, tag):
+    script = ("i=0\nwhile [ -e /data/local/tmp/rec-on ]; do\n"
+              f"  screenrecord --bit-rate 3000000 --time-limit 170 /data/local/tmp/rec-{tag}-$i.mp4\n"
+              "  i=$((i+1))\ndone\n")
+    with tempfile.NamedTemporaryFile("w", suffix=".sh", delete=False) as f:
+        f.write(script)
+    device.adb("push", f.name, "/data/local/tmp/rec.sh")
+    try:
+        device.adb("shell", "touch /data/local/tmp/rec-on; nohup sh /data/local/tmp/rec.sh "
+                   ">/dev/null 2>&1 </dev/null &", timeout=15)
+    except subprocess.SubprocessError:
+        pass
+
+
+def stop_recording(device, tag, out):
+    try:
+        device.adb("shell", "rm -f /data/local/tmp/rec-on; pkill -INT screenrecord", timeout=15)
+        time.sleep(3)
+        parts = device.shell("ls", "/data/local/tmp/").decode().split()
+        parts = sorted((p for p in parts if p.startswith(f"rec-{tag}-") and p.endswith(".mp4")),
+                       key=lambda p: int(p[len(f"rec-{tag}-"):-4]))
+        video = out / "video"
+        video.mkdir(exist_ok=True)
+        local = []
+        for p in parts:
+            device.adb("pull", "/data/local/tmp/" + p, str(video / p), timeout=300)
+            local.append(video / p)
+        if not local:
+            return None
+        listing = video / f"{tag}.txt"
+        listing.write_text("".join(f"file '{p.name}'\n" for p in local))
+        final = out / f"robot-{tag}.mp4"
+        subprocess.check_call(["ffmpeg", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(listing),
+                               "-vf", "scale=-2:960", "-c:v", "libx264", "-preset", "veryfast", "-crf", "30",
+                               "-pix_fmt", "yuv420p", "-an", str(final)], timeout=900)
+        for p in local:
+            p.unlink()
+        listing.unlink()
+        return final.name
+    except Exception as e:
+        print("Recording unavailable:", e, flush=True)
+        return None
+
+
+def robot(device, out, profile="both"):
+    """Robot run: about 200k made-up files, then every screen at cover and inner sizes.
+    Cover is the first launch (empty catalog, scan running); inner is a relaunch (saved catalog)."""
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    report = {"commit": run("git", "rev-parse", "HEAD").decode().strip(),
+              "props": {k: device.shell("getprop", k).decode().strip() for k in
+                        ("ro.build.version.sdk", "dalvik.vm.heapgrowthlimit", "dalvik.vm.heapsize")},
+              "note": "Emulator on a shared CI machine with software graphics: slower than a Fold. "
+                      "Compare runs with each other, not with the phone."}
+    t0 = time.monotonic()
+    with tempfile.TemporaryDirectory() as folder:
+        pushes, total = build_robot_fixture(folder)
+        for local, targets in pushes:
+            staged = "/data/local/tmp/fm-" + local.name
+            device.adb("push", str(local), staged, timeout=300)
+            for dev in targets:
+                device.shell("mkdir", "-p", "/sdcard/" + str(Path(dev).parent))
+            device.adb("shell", "; ".join(f"cp {staged} " + shlex.quote("/sdcard/" + dev) for dev in targets), timeout=600)
+            device.shell("rm", staged)
+        device.adb("push", str(Path(folder) / "seed.sh"), "/data/local/tmp/fm-seed.sh")
+        device.shell("sh", "/data/local/tmp/fm-seed.sh", timeout=2400)
+    report["seed_seconds"] = round(time.monotonic() - t0)
+    report["files_seeded"] = total
+    try:
+        report["device_file_count"] = int(device.adb("shell", "find /sdcard/ -type f | wc -l", timeout=900).strip())
+    except (ValueError, subprocess.SubprocessError) as e:
+        report["device_file_count"] = repr(e)
+    print("ROBOT_SEEDED", json.dumps({k: report[k] for k in ("seed_seconds", "files_seeded", "device_file_count")}), flush=True)
+    device.adb("install", "-r", str(APK), timeout=120)
+    device.shell("svc", "power", "stayon", "true")
+    device.shell("settings", "put", "system", "screen_off_timeout", "1800000")
+    offset = (device_epoch(device) or time.time()) - time.time()
+    device.adb("logcat", "-c")
+    sizes = list(PROFILES) if profile == "both" else [profile]
+    report["profiles"] = {}
+    walks = []
+    try:
+        for n, size in enumerate(sizes):
+            device.shell("am", "force-stop", PKG)
+            device.profile(size)
+            time.sleep(1)
+            walk = RobotWalk(device, out, size, report)
+            walks.append(walk)
+            start_recording(device, size)
+            walk.rec_start = time.monotonic()
+            device.shell("appops", "set", "--uid", PKG, "MANAGE_EXTERNAL_STORAGE", "allow")
+            launch = device.shell("am", "start", "-W", "-n", ACTIVITY, timeout=120).decode(errors="replace")
+            m = re.search(r"TotalTime: (\d+)", launch)
+            info = report["profiles"][size] = {"launch": "first launch" if n == 0 else "relaunch, saved catalog",
+                                               "start_ms": int(m.group(1)) if m else None}
+            walk.pid = device.shell("pidof", PKG).decode().strip()
+            try:
+                walk.walk()
+            finally:
+                info["alive_at_end"] = walk.alive()
+                try:
+                    mem = device.shell("dumpsys", "meminfo", PKG, timeout=60).decode(errors="replace")
+                    m = re.search(r"TOTAL PSS:\s+(\d+)", mem) or re.search(r"TOTAL\s+(\d+)", mem)
+                    info["pss_mb"] = round(int(m.group(1)) / 1024) if m else None
+                except subprocess.SubprocessError:
+                    pass
+                info["video"] = stop_recording(device, size, out)
+    finally:
+        log = device.adb("logcat", "-d", "-v", "epoch", timeout=180).decode(errors="replace")
+        (out / "logcat.txt").write_text(log[-600_000:])
+        steps = [s for w in walks for s in w.steps]
+        # Main-thread stalls from the app's own process, assigned to the step they happened in.
+        stalls = []
+        for line in log.splitlines():
+            m = re.match(r"\s*(\d+\.\d+)\s+(\d+)\s+\d+\s+\w\s+(Choreographer|OpenGLRenderer)\s*:\s*(.*)", line)
+            if not m:
+                continue
+            msg = m.group(4)
+            s = re.search(r"Skipped (\d+) frames", msg)
+            dv = re.search(r"Davey! duration=(\d+)ms", msg)
+            if not (s or dv):
+                continue
+            t = float(m.group(1)) - offset
+            stalls.append((t, m.group(2), int(s.group(1)) if s else 0, int(dv.group(1)) if dv else 0))
+        pids = {w.size: w.pid for w in walks}
+        for s in steps:
+            mine = [(x[0], x[2], x[3]) for x in stalls if x[1] == pids.get(s["profile"])
+                    and s["epoch_start"] - 0.5 <= x[0] <= s["epoch_end"] + 0.5]
+            s["skipped_frames"] = sum(x[1] for x in mine)
+            s["longest_frame_ms"] = max((x[2] for x in mine), default=0)
+        crash = [l for l in log.splitlines() if "FATAL EXCEPTION" in l or "ANR in " + PKG in l
+                 or ("AndroidRuntime" in l and PKG in l) or "OutOfMemoryError" in l]
+        report["crash_lines"] = crash[:40]
+        report["steps"] = steps
+        findings = []
+        for s in steps:
+            where = f"{s['profile']} {s['step']}"
+            if s["shown_s"] is None:
+                findings.append(("broken" if s["required"] else "warn", where, "screen never showed what it should"))
+                continue
+            if s["shown_s"] > 5:
+                findings.append(("slow", where, f"took {s['shown_s']} s to appear"))
+            if s["settled_s"] is None:
+                findings.append(("slow", where, f"still loading ({', '.join(s['busy_seen'])}) after the wait"))
+            elif s["settled_s"] - s["shown_s"] > 5:
+                findings.append(("slow", where, f"showed a loading row for {round(s['settled_s'] - s['shown_s'], 1)} s"))
+            if s.get("longest_frame_ms", 0) >= 700 or s.get("skipped_frames", 0) >= 30:
+                findings.append(("jank", where, f"froze: {s['skipped_frames']} frames skipped, longest frame {s['longest_frame_ms']} ms"))
+        for size, info in report["profiles"].items():
+            if not info.get("alive_at_end"):
+                findings.append(("broken", size, "app was not running at the end"))
+        if crash:
+            findings.append(("broken", "logcat", f"{len(crash)} crash/ANR lines"))
+        report["findings"] = [{"kind": k, "where": w, "what": t} for k, w, t in findings]
+        (out / "robot-report.json").write_text(json.dumps(report, indent=2))
+        print("ROBOT_REPORT_BEGIN\n" + json.dumps(report, indent=1) + "\nROBOT_REPORT_END", flush=True)
+        summary = os.environ.get("GITHUB_STEP_SUMMARY")
+        if summary:
+            rows = ["## Robot run", "",
+                    f"{report.get('device_file_count')} files on the emulator. {report['note']}", "",
+                    "| Size | Step | Shown (s) | Settled (s) | Skipped frames | Longest frame (ms) | Janky % |",
+                    "|---|---|---|---|---|---|---|"]
+            for s in steps:
+                rows.append(f"| {s['profile']} | {s['step']} | {s['shown_s']} | {s['settled_s']} | "
+                            f"{s.get('skipped_frames')} | {s.get('longest_frame_ms')} | {(s.get('gfx') or {}).get('janky_pct')} |")
+            rows += ["", "### Findings", ""] + [f"- **{k}** {w}: {t}" for k, w, t in findings] + (
+                [] if findings else ["- none"])
+            with open(summary, "a") as f:
+                f.write("\n".join(rows) + "\n")
+    broken = [f for f in report["findings"] if f["kind"] == "broken"]
+    if broken:
+        raise RuntimeError("Robot run found broken screens or a crash: " + json.dumps(broken))
+    print("ROBOT_RUN_PASS", flush=True)
+
+
 def suite(device, out, profile, screen="all"):
     if screen == "indexrate":
         return index_rate(device, out)
+    if screen == "robot":
+        return robot(device, out, profile)
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     device.adb("install", "-r", str(APK), timeout=120)
@@ -467,7 +923,7 @@ def main():
     screens = commands.add_parser("suite", help="capture standard screens on fixture data")
     screens.add_argument("--output", type=Path, default=Path("ui-evidence"))
     screens.add_argument("--profile", choices=["both", *PROFILES], default="both")
-    screens.add_argument("--screen", choices=["all", "indexrate", *SCREENS], default="all")
+    screens.add_argument("--screen", choices=["all", "indexrate", "robot", *SCREENS], default="all")
     args = parser.parse_args()
     device = Device(args.serial)
     if args.command == "prepare":

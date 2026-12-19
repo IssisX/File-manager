@@ -10,21 +10,28 @@ on:
       screen:
         description: Screen to capture
         type: choice
-        options: [all, indexrate, storage, files, files-grid, largest, goals, groups, settings, index]
+        options: [all, robot, indexrate, storage, files, files-grid, largest, goals, groups, settings, index]
         default: all
   push:
     branches-ignore: [main]
+  # Robot run of every screen on ~200k files before a signed build: PRs titled "[release-apk] ...".
+  pull_request:
+    types: [opened, reopened, synchronize, edited]
 permissions:
   contents: read
 jobs:
   capture:
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, '[ui-preview:')
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[ui-preview:')) ||
+      (github.event_name == 'pull_request' && startsWith(github.event.pull_request.title, '[release-apk]') &&
+       (github.event.action != 'edited' || github.event.changes.title))
     concurrency:
       group: agent-ui-${{ github.ref }}
       cancel-in-progress: true
     runs-on: ubuntu-24.04
-    # The index timing run seeds about 43k files and watches indexing for 15 minutes.
-    timeout-minutes: 50
+    # The robot run seeds about 200k files (~10 min) and walks every screen at two sizes.
+    timeout-minutes: 80
     steps:
       - uses: actions/checkout@v4
         with:
@@ -37,6 +44,8 @@ jobs:
         run: |
           if [[ "$EVENT" == workflow_dispatch ]]; then
             screen="$MANUAL_SCREEN"
+          elif [[ "$EVENT" == pull_request ]]; then
+            screen=robot
           else
             title="$(git log -1 --format=%s)"
             pattern='^\[ui-preview:([a-z-]+)\]([[:space:]]|$)'
@@ -48,7 +57,7 @@ jobs:
             fi
           fi
           case "$screen" in
-            all|indexrate|storage|files|files-grid|largest|goals|groups|settings|index)
+            all|robot|indexrate|storage|files|files-grid|largest|goals|groups|settings|index)
               printf 'screen=%s\n' "$screen" >> "$GITHUB_OUTPUT" ;;
             *) echo 'Unknown preview screen; see README.' >&2; exit 1 ;;
           esac
@@ -64,8 +73,9 @@ jobs:
       - name: Install image tools for fixtures
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq imagemagick fonts-dejavu-core >/dev/null
+          sudo apt-get install -y -qq imagemagick ffmpeg fonts-dejavu-core >/dev/null
           convert -version | head -1
+          ffmpeg -version | head -1
       - name: Enable emulator acceleration
         run: |
           test -e /dev/kvm
@@ -79,7 +89,9 @@ jobs:
           target: google_apis
           arch: x86_64
           disable-animations: true
-          disk-size: 6G
+          ram-size: 4096M
+          # Room for ~200k file entries (inodes) as well as the app.
+          disk-size: 8G
           script: python3 tools/agent_ui.py suite --profile "$CAPTURE_PROFILE" --screen "$CAPTURE_SCREEN"
       - name: Print previews to the log
         if: always()
@@ -96,7 +108,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: agent-ui-evidence
+          name: ${{ steps.target.outputs.screen == 'robot' && 'robot-run' || 'agent-ui-evidence' }}
           path: ui-evidence/
           if-no-files-found: warn
-          retention-days: 7
+          retention-days: ${{ steps.target.outputs.screen == 'robot' && 14 || 7 }}
