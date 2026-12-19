@@ -2538,6 +2538,52 @@ class RecoveryActivityUiTest {
     }
 
     @Test
+    fun storageFillsInDuringTheScanWithoutRebuildingThePage() {
+        val gate = java.util.concurrent.CountDownLatch(1)
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also {
+            it.get().automaticIndexDownloadModelForTest = false
+            it.get().beforeCensusWorkForTest = { gate.await(8, TimeUnit.SECONDS) }
+        }.start().resume()
+        try {
+            val activity = controller.get()
+            val decor = activity.window.decorView
+            Shadows.shadowOf(activity.mainLooper).idle()
+            measureAndLayout(decor, 720, 1600)
+            // Opened, scan started, nothing counted yet: the folders card says it is working, not "none found".
+            val waiting = visibleTexts(decor)
+            assertTrue("Folders card waits for the scan: $waiting", waiting.contains("Calculating folder sizes…"))
+            assertFalse("No 'none found' while the scan runs: $waiting", waiting.contains("No folders found yet."))
+            val rescan = collectViews(decor).filterIsInstance<Button>().first { it.text.startsWith("Finding your files") }
+            assertFalse("Rescan waits for the running scan", rescan.isEnabled)
+            val heading = collectViews(decor).filterIsInstance<TextView>().first { it.text == "Largest folders" }
+
+            activity.beforeCensusWorkForTest = null
+            gate.countDown()
+            val deadline = System.currentTimeMillis() + 8_000L
+            while (activity.isAnalyzingForTest() && System.currentTimeMillis() < deadline) {
+                Shadows.shadowOf(activity.mainLooper).idle()
+                Thread.sleep(25)
+            }
+            assertFalse("Scan should finish", activity.isAnalyzingForTest())
+            val done = waitForText(activity, decor, 720, 1600) { it.contains("3 files found") }
+            assertTrue("Scan counts the files: $done", done.contains("3 files found"))
+            assertTrue("Folder rows fill in: $done", done.contains("Documents") && done.contains("DCIM"))
+            assertFalse("Spinner row goes away: $done", done.contains("Calculating folder sizes…"))
+            val largestRow = collectViews(decor).filterIsInstance<TextView>().first { it.text == "Largest files" }.parent.parent as ViewGroup
+            val largestTexts = visibleTexts(largestRow) - setOf("Largest files", "Ranked by size", "›")
+            assertEquals("Largest files shows its total once known: $largestTexts", 1, largestTexts.size)
+            assertTrue("Storage updated in place, not rebuilt", collectViews(decor).any { it === heading })
+            assertTrue("Same Rescan button", collectViews(decor).any { it === rescan })
+            assertTrue("Rescan usable again", rescan.isEnabled)
+            assertEquals("Rescan storage", rescan.text.toString())
+        } finally {
+            gate.countDown()
+            controller.get().beforeCensusWorkForTest = null
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
     fun refreshWritesOnlyChangedAndUnverifiedFiles() {
         val catalog = FileCatalog.get(ApplicationProvider.getApplicationContext<Context>())
         catalog.populate({}, {})
