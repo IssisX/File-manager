@@ -442,12 +442,15 @@ class RobotWalk:
                   "video_at_s": round(time.monotonic() - self.rec_start, 1) if self.rec_start else None}
         self.gfx(reset=True)
         record["epoch_start"] = time.time()
-        t0 = time.monotonic()
+        started = time.monotonic()
         try:
             if action:
                 action()
         except Exception as e:  # A missing control is a finding, not a reason to stop the walk.
             record["action_error"] = str(e)[:200]
+        # Screen times count from the last tap, not from the robot finding the buttons to tap.
+        t0 = time.monotonic()
+        record["taps_s"] = round(t0 - started, 1)
         first = settled = None
         busy_seen = []
         last = []
@@ -694,7 +697,7 @@ def robot(device, out, profile="both"):
                 info["video"] = stop_recording(device, size, out)
     finally:
         log = device.adb("logcat", "-d", "-v", "epoch", timeout=180).decode(errors="replace")
-        (out / "logcat.txt").write_text(log[-600_000:])
+        (out / "logcat.txt").write_text(log[-3_000_000:])
         steps = [s for w in walks for s in w.steps]
         # Main-thread stalls from the app's own process, assigned to the step they happened in.
         stalls = []
