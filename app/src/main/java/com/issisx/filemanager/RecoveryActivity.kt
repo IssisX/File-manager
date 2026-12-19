@@ -44,7 +44,7 @@ import java.util.Locale
 import java.util.concurrent.Executors
 
 class RecoveryActivity : Activity() {
-    private enum class TaskLane { INDEX, ANALYSIS, MUTATION }
+    internal enum class TaskLane { INDEX, ANALYSIS, MUTATION }
 
     private class LaneState {
         var busy: Boolean = false
@@ -75,7 +75,7 @@ class RecoveryActivity : Activity() {
     )
 
     private fun laneState(lane: TaskLane): LaneState = lanes.getValue(lane)
-    private fun laneBusy(lane: TaskLane): Boolean = laneState(lane).busy
+    internal fun laneBusy(lane: TaskLane): Boolean = laneState(lane).busy
     private fun anyLaneBusy(): Boolean = lanes.values.any { it.busy }
     private fun laneExecutor(lane: TaskLane) = when (lane) {
         TaskLane.INDEX -> indexWorker
@@ -97,7 +97,7 @@ class RecoveryActivity : Activity() {
     private var automaticIndexModelAttempted = false
     private var indexOverviewLoading = false
     private var indexOverviewError: String? = null
-    private var copiesScanning = false
+    internal var copiesScanning = false
     private var cleanupAnalyzing = false
     internal var automaticIndexDownloadModelForTest = true
     internal var beforeGoalLocalPlanHookForTest: (() -> Unit)? = null
@@ -130,7 +130,7 @@ class RecoveryActivity : Activity() {
     private var listingError: String? = null
     private var loadingPath: String? = null
 
-    private lateinit var files: FileCatalog
+    internal lateinit var files: FileCatalog
     private lateinit var index: Index
     private lateinit var searchIndex: Index
     private lateinit var analysisIndex: Index
@@ -186,7 +186,7 @@ class RecoveryActivity : Activity() {
     private lateinit var query: EditText
     private lateinit var scroll: ScrollView
     private lateinit var normalContent: LinearLayout
-    private lateinit var content: LinearLayout
+    internal lateinit var content: LinearLayout
     private lateinit var listPanel: LinearLayout
     private lateinit var listControls: LinearLayout
     private lateinit var listFooterBar: LinearLayout
@@ -341,7 +341,7 @@ class RecoveryActivity : Activity() {
     private var receipts = emptyList<OffloadJournal.Entry>()
     private val tabs = linkedMapOf<String, Button>()
     private val taskGatedPages = setOf("Goals", "Copies", "Cleanup", "Index", "Home")
-    @Volatile private var page = "Home"
+    @Volatile internal var page = "Home"
     internal fun isBusyForTest(): Boolean = anyLaneBusy()
     internal fun isIndexingActiveForTest(): Boolean = isIndexingActive()
     internal fun isAutomaticIndexPausedForTest(): Boolean = automaticIndexPaused
@@ -362,7 +362,7 @@ class RecoveryActivity : Activity() {
     private var folderSort = Recovery.SortOrder.NAME_ASC
     private var largestSortMenuOpen = false
     private var largestSort = Recovery.SortOrder.SIZE_DESC
-    private var limit = 80
+    internal var limit = 80
     private var localHits = emptyList<Match>()
     private var searchScope = Recovery.SearchScope()
     private var resultScope = Recovery.SearchScope()
@@ -398,7 +398,7 @@ class RecoveryActivity : Activity() {
     private data class GroupsOutcome(val failed: Boolean, val text: String, val sent: Boolean = false)
     private class GroupsLive(val title: TextView, val detail: TextView, val bar: ProgressBar)
     private var openedGroup: ReviewGroup? = null
-    private var duplicates: Recovery.DuplicateScan? = null
+    internal var duplicates: Recovery.DuplicateScan? = null
     private var deviceIndexReport = ""
     private val selected = linkedMapOf<String, Recovery.Item>()
     private val selectedFolders = linkedSetOf<String>()
@@ -435,7 +435,7 @@ class RecoveryActivity : Activity() {
         val semantic: Boolean = false
     )
 
-    private data class ReviewGroup(
+    internal data class ReviewGroup(
         val name: String,
         val reason: String,
         val members: List<Recovery.Item>,
@@ -1625,11 +1625,12 @@ class RecoveryActivity : Activity() {
         }
     }
 
-    private fun dp(value: Int) = UiKit.dp(this, value)
-    private fun bytes(n: Long) = UiKit.formatBytes(this, n)
-    private fun granted() = Environment.isExternalStorageManager()
+    internal fun dp(value: Int) = UiKit.dp(this, value)
+    internal fun bytes(n: Long) = UiKit.formatBytes(this, n)
+    internal fun granted() = Environment.isExternalStorageManager()
 
-    private fun setStatus(msg: String, ai: Boolean = false) {
+    @JvmName("setStatus")
+    internal fun setStatus(msg: String, ai: Boolean = false) {
         statusMessage = msg
         statusUsesAi = ai
         refreshWork()
@@ -1643,7 +1644,7 @@ class RecoveryActivity : Activity() {
         resultHandler.postDelayed(clearResult, RESULT_LINGER_MS)
     }
 
-    private fun allowed(): Boolean {
+    internal fun allowed(): Boolean {
         if (granted()) return true
         setStatus("Allow all-files access in Android Settings to browse your device.")
         try {
@@ -2313,7 +2314,7 @@ class RecoveryActivity : Activity() {
      * [snapshot]: drawing a screen for the "every screen" set (see [captureSetStep]). It leaves scroll
      * positions, the crash-report screen and screen-picture timing alone; everything else is as usual.
      */
-    private fun render(resetScroll: Boolean = true, snapshot: Boolean = false) {
+    internal fun render(resetScroll: Boolean = true, snapshot: Boolean = false) {
         if (!snapshot) {
             scheduleScreenPicture()
             CrashReport.operation = page + if (page == "Search") " / ${searchSort.name}" else ""
@@ -2464,7 +2465,7 @@ class RecoveryActivity : Activity() {
         }
     }
 
-    private fun row(vararg actions: Pair<String, () -> Unit>, primary: Boolean = false) {
+    internal fun row(vararg actions: Pair<String, () -> Unit>, primary: Boolean = false) {
         val bar = UiKit.horizontal(this)
         actions.forEachIndexed { i, (name, action) ->
             val b = UiKit.button(this, name, primary = primary && i == 0, action = action)
@@ -2476,12 +2477,12 @@ class RecoveryActivity : Activity() {
         content.addView(bar, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
     }
 
-    private fun card(): LinearLayout = UiKit.card(this).also {
+    internal fun card(): LinearLayout = UiKit.card(this).also {
         content.addView(it, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
     }
 
     /** Returns the description line, if there is one, so a page can update it in place. */
-    private fun section(name: String, description: String? = null, target: LinearLayout = content): TextView? {
+    internal fun section(name: String, description: String? = null, target: LinearLayout = content): TextView? {
         target.addView(UiKit.label(this, name, 14.5f, UiKit.INK, bold = true).apply {
             setPadding(dp(2), dp(8), 0, dp(4))
         })
@@ -4199,7 +4200,7 @@ class RecoveryActivity : Activity() {
         aiGroups.forEach { groupCard(it) }
     }
 
-    private fun groupCard(g: ReviewGroup) {
+    internal fun groupCard(g: ReviewGroup) {
         val c = UiKit.clickableCard(this).apply {
             setOnClickListener {
                 if (openedGroup?.cleanup == true) groupParent = openedGroup
@@ -4217,60 +4218,6 @@ class RecoveryActivity : Activity() {
         })
         c.addView(UiKit.label(this, g.reason, 12.5f, UiKit.MUTED))
         content.addView(c, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
-    }
-
-    private fun copiesPage() {
-        val scanBtn = UiKit.button(
-            this,
-            if (copiesScanning) "Scanning duplicates…" else "Scan for duplicates",
-            primary = duplicates == null && !copiesScanning,
-            enabled = !copiesScanning && !laneBusy(TaskLane.ANALYSIS)
-        ) { scanCopies() }
-        content.addView(scanBtn, LinearLayout.LayoutParams(-1, dp(UiKit.CONTROL)).apply { bottomMargin = dp(8) })
-        val result = duplicates
-        if (copiesScanning && result == null) {
-            val loadingCard = card()
-            loadingCard.addView(UiKit.loadingRow(this, "Comparing files 1 MB or larger…"))
-            return
-        }
-        if (result == null) {
-            content.addView(
-                UiKit.emptyCard(
-                    this,
-                    R.drawable.ic_copies_outline,
-                    "Find exact duplicates",
-                    "Compares files 1 MB or larger with identical content. Nothing is deleted automatically."
-                )
-            )
-            return
-        }
-        val potential = result.groups.sumOf { it.potentialBytes }
-        section(
-            "Up to ${bytes(potential)} in duplicate copies",
-            "${UiKit.plural(result.groups.size, "duplicate group")} found. Review each copy before deleting."
-        )
-        if (result.groups.isEmpty()) {
-            content.addView(
-                UiKit.emptyCard(
-                    this,
-                    R.drawable.ic_copies_outline,
-                    "No exact duplicates found",
-                    "No large files with matching content were found."
-                )
-            )
-            return
-        }
-        result.groups.take(limit).forEach { g ->
-            groupCard(
-                ReviewGroup(
-                    name = "${bytes(g.potentialBytes)} duplicate space",
-                    reason = "Identical file contents. Keep at least one copy you need.",
-                    members = g.members,
-                    duplicate = true
-                )
-            )
-        }
-        if (result.groups.size > limit) row("Show more" to { limit += 80; render(false) })
     }
 
     private fun refreshCatalogView() {
@@ -4691,29 +4638,6 @@ class RecoveryActivity : Activity() {
             onResumeDiscovery = { resumeFinding() },
             onPauseIndexing = { pauseDeviceIndexing() }
         )
-    }
-
-    private fun scanCopies() {
-        if (laneBusy(TaskLane.ANALYSIS) || !allowed()) return
-        page = "Copies"
-        limit = 80
-        duplicates = null
-        copiesScanning = true
-        render()
-        runLaneTaskWithNext(
-            TaskLane.ANALYSIS,
-            "Scanning for duplicate files…",
-            onFinish = { copiesScanning = false }
-        ) { progress ->
-            val s = files.snapshot()
-            require(s.items.isNotEmpty()) { "Wait for folder scan to finish first" }
-            val result = Recovery.duplicates(s) { progress(it) }
-            check(granted())
-            return@runLaneTaskWithNext {
-                duplicates = result
-                setStatus("Found ${UiKit.plural(result.groups.size, "duplicate group")}")
-            }
-        }
     }
 
     private fun find(forceLive: Boolean = false, reorder: Boolean = false) {
@@ -7470,7 +7394,7 @@ class RecoveryActivity : Activity() {
         }
     }
 
-    private fun runLaneTaskWithNext(
+    internal fun runLaneTaskWithNext(
         lane: TaskLane,
         initialMessage: String = "Working…",
         ai: Boolean = false,
