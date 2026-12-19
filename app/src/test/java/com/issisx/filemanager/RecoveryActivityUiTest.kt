@@ -307,7 +307,8 @@ class RecoveryActivityUiTest {
             measureAndLayout(runningRoot, 700, 1200)
             val runningTexts = visibleTexts(runningRoot)
             assertTrue("The automatic scan must be identified on launch", started.contains("Automatic · On device · No Claude"))
-            assertTrue("Text search must wait for discovery: $runningTexts",
+            // A saved file list exists, so text search needn't wait for the rescan to end.
+            assertFalse("Text search must not wait for a rescan of a saved list: $runningTexts",
                 runningTexts.contains("Starts automatically after the file scan"))
             val findingAt = runningTexts.indexOf("Finding your files")
             assertTrue("Finding row is running: $runningTexts", findingAt >= 0 && runningTexts[findingAt + 1] != "Up to date")

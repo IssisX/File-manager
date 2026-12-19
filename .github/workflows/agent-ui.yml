@@ -10,7 +10,7 @@ on:
       screen:
         description: Screen to capture
         type: choice
-        options: [all, robot, indexrate, storage, files, files-grid, largest, goals, groups, settings, index]
+        options: [all, robot, scanrate, indexrate, storage, files, files-grid, largest, goals, groups, settings, index]
         default: all
   push:
     branches-ignore: [main]
@@ -31,7 +31,7 @@ jobs:
       cancel-in-progress: true
     runs-on: ubuntu-24.04
     # The robot run seeds about 200k files (~10 min) and walks every screen at two sizes.
-    timeout-minutes: 80
+    timeout-minutes: 95
     steps:
       - uses: actions/checkout@v4
         with:
@@ -57,7 +57,7 @@ jobs:
             fi
           fi
           case "$screen" in
-            all|robot|indexrate|storage|files|files-grid|largest|goals|groups|settings|index)
+            all|robot|scanrate|indexrate|storage|files|files-grid|largest|goals|groups|settings|index)
               printf 'screen=%s\n' "$screen" >> "$GITHUB_OUTPUT" ;;
             *) echo 'Unknown preview screen; see README.' >&2; exit 1 ;;
           esac

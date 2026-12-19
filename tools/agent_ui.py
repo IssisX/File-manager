@@ -304,6 +304,149 @@ def index_rate(device, out):
         print("INDEX_RATE_REPORT_BEGIN\n" + json.dumps(report, indent=1) + "\nINDEX_RATE_REPORT_END", flush=True)
 
 
+# Scan-rate fixture: about 246k empty files in about 19k folders, the shape of a big phone (~14 files a
+# folder). The robot fixture has 400 files a folder, which hides the per-folder cost of the file scan.
+SCAN_TOP, SCAN_MID, SCAN_LEAF, SCAN_PER_LEAF, SCAN_FLAT = 40, 30, 15, 13, 12_000
+SCAN_ROOT = "/sdcard/ScanRate"
+
+
+def build_scan_fixture(folder):
+    """Generic names only: the repo is public."""
+    lines = ["set -e"]
+    files = 0
+    for t in range(SCAN_TOP):
+        for m in range(SCAN_MID):
+            base = f"{SCAN_ROOT}/top_{t:02d}/mid_{m:02d}"
+            leaves = [f"{base}/leaf_{x:02d}" for x in range(SCAN_LEAF)]
+            names = " ".join(f"f_{k:02d}.dat" for k in range(SCAN_PER_LEAF))
+            lines.append("mkdir -p " + " ".join(leaves) + " && " + " && ".join(f"cd {d} && touch {names}" for d in leaves))
+            files += SCAN_LEAF * SCAN_PER_LEAF
+    flat = f"{SCAN_ROOT}/flat"
+    for start in range(0, SCAN_FLAT, 500):
+        lines.append(f"mkdir -p {flat} && cd {flat} && touch "
+                     + " ".join(f"img_{k:05d}.jpg" for k in range(start, min(SCAN_FLAT, start + 500))))
+    files += SCAN_FLAT
+    folders = 2 + SCAN_TOP + SCAN_TOP * SCAN_MID * (1 + SCAN_LEAF)
+    (Path(folder) / "scan-seed.sh").write_text("\n".join(lines) + "\n")
+    return files, folders
+
+
+def scan_rate(device, out):
+    """Times the app's file scan at phone scale: first launch, reopen, and reopen after a few changes
+    (new, deleted, renamed and edited files, a new and a deleted folder), then checks the saved catalog
+    picked up every change. Emulator numbers, not a phone."""
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    report = {"commit": run("git", "rev-parse", "HEAD").decode().strip(),
+              "note": "Emulator on a shared CI machine: compare runs with each other, not with a phone."}
+    t0 = time.monotonic()
+    with tempfile.TemporaryDirectory() as folder:
+        files, folders = build_scan_fixture(folder)
+        device.adb("push", str(Path(folder) / "scan-seed.sh"), "/data/local/tmp/fm-scan-seed.sh")
+        device.shell("sh", "/data/local/tmp/fm-scan-seed.sh", timeout=3000)
+    report.update(seed_seconds=round(time.monotonic() - t0), files_seeded=files, folders_seeded=folders)
+    try:
+        report["device_file_count"] = int(device.adb("shell", "find /sdcard/ -type f | wc -l", timeout=900).strip())
+    except (ValueError, subprocess.SubprocessError) as e:
+        report["device_file_count"] = repr(e)
+    print("SCAN_RATE_SEEDED", json.dumps(report), flush=True)
+    device.adb("install", "-r", str(APK), timeout=120)
+    device.shell("svc", "power", "stayon", "true")
+    device.profile("cover")
+
+    def fields(line):
+        return {k: v for k, v in re.findall(r"(\w+)=(\S+)", line)}
+
+    def timed(label, cap_s):
+        device.shell("am", "force-stop", PKG)
+        device.adb("logcat", "-c")
+        start = time.monotonic()
+        device.launch()
+        result = {"run": label, "done": False}
+        lines = []
+        while time.monotonic() - start < cap_s:
+            time.sleep(3)
+            log = device.adb("logcat", "-d", "-s", "FmScan:I", timeout=60).decode(errors="replace")
+            lines = [l.split("FmScan", 1)[1].lstrip(" :") for l in log.splitlines() if "FmScan" in l]
+            done = [fields(l) for l in lines if l.startswith("done ") and fields(l).get("pending") == "0"]
+            if done:
+                result.update(done=True, wall_s=round(time.monotonic() - start, 1), last=done[-1])
+                break
+        progress = [fields(l) for l in lines if l.startswith("progress ")]
+        if progress and not result["done"]:
+            first, last = progress[0], progress[-1]
+            ms = int(last["ms"]) - int(first["ms"])
+            gone = int(first["pending"]) - int(last["pending"])
+            result.update(after_s=round(time.monotonic() - start), last=last,
+                          folders_per_s=round(gone * 1000 / ms, 1) if ms > 0 else None)
+        result["log"] = lines[:4] + (["..."] if len(lines) > 12 else []) + lines[-8:]
+        print("SCAN_RATE_RUN", json.dumps(result), flush=True)
+        report.setdefault("runs", []).append(result)
+        return result
+
+    def catalog_rows(where, args=()):
+        db = out / "file_catalog.db"
+        for suffix in ("", "-wal"):
+            try:
+                data = device.adb("exec-out", "run-as", PKG, "cat", "databases/file_catalog.db" + suffix, timeout=120)
+            except subprocess.SubprocessError:
+                data = b""
+            Path(str(db) + suffix).write_bytes(data)
+        Path(str(db) + "-shm").unlink(missing_ok=True)
+        import sqlite3
+        con = sqlite3.connect(str(db))
+        try:
+            return con.execute("SELECT path, bytes FROM files WHERE " + where, args).fetchall()
+        finally:
+            con.close()
+
+    try:
+        timed("first launch", 20 * 60)
+        timed("reopen", 20 * 60)
+        r = "ScanRate"
+        changes = [
+            f"mkdir -p {SCAN_ROOT}/top_03/mid_04/leaf_new && cd {SCAN_ROOT}/top_03/mid_04/leaf_new && touch "
+            + " ".join(f"n_{k:02d}.dat" for k in range(30)),
+            f"cd {SCAN_ROOT}/top_05/mid_06/leaf_07 && touch extra_0.dat extra_1.dat extra_2.dat extra_3.dat extra_4.dat",
+            f"rm {SCAN_ROOT}/top_07/mid_08/leaf_09/f_00.dat {SCAN_ROOT}/top_07/mid_08/leaf_09/f_01.dat {SCAN_ROOT}/top_07/mid_08/leaf_09/f_02.dat",
+            f"rm -r {SCAN_ROOT}/top_09/mid_10/leaf_11",
+            f"echo edited-in-place >> {SCAN_ROOT}/top_11/mid_12/leaf_13/f_05.dat",
+            f"mv {SCAN_ROOT}/top_13/mid_14/leaf_02/f_00.dat {SCAN_ROOT}/top_13/mid_14/leaf_02/renamed.dat",
+        ]
+        device.shell("am", "force-stop", PKG)
+        for c in changes:
+            device.adb("shell", c, timeout=120)
+        time.sleep(5)
+        result = timed("reopen after changes", 12 * 60)
+        checks = {
+            "new folder: 30 files": len(catalog_rows("path LIKE ?", (f"{r}/top_03/mid_04/leaf_new/%",))) == 30,
+            "5 new files in an old folder": len(catalog_rows("path LIKE ?", (f"{r}/top_05/mid_06/leaf_07/extra_%",))) == 5,
+            "3 deleted files gone": not catalog_rows("path IN (?,?,?)", tuple(f"{r}/top_07/mid_08/leaf_09/f_0{k}.dat" for k in range(3))),
+            "deleted folder gone": not catalog_rows("path LIKE ?", (f"{r}/top_09/mid_10/leaf_11/%",)),
+            "edited file has its new size": catalog_rows("path=?", (f"{r}/top_11/mid_12/leaf_13/f_05.dat",)) == [(f"{r}/top_11/mid_12/leaf_13/f_05.dat", 16)],
+            "renamed file under its new name only": len(catalog_rows("path=?", (f"{r}/top_13/mid_14/leaf_02/renamed.dat",))) == 1
+                and not catalog_rows("path=?", (f"{r}/top_13/mid_14/leaf_02/f_00.dat",)),
+            "untouched files still listed": len(catalog_rows("path LIKE ?", (f"{r}/top_39/mid_29/%",))) == SCAN_LEAF * SCAN_PER_LEAF,
+        }
+        result["checks"] = checks
+        print("SCAN_RATE_CHECKS", json.dumps(checks), flush=True)
+        # A file edited in place that Android's media index didn't report is caught when its folder's turn
+        # comes (each open lists the folders listed longest ago). Count the opens that takes.
+        edited = f"{r}/top_11/mid_12/leaf_13/f_05.dat"
+        opens = 0
+        while catalog_rows("path=? AND bytes=16", (edited,)) == [] and opens < 30:
+            opens += 1
+            timed(f"reopen {opens + 1} after changes", 3 * 60)
+        report["edited_file_caught_after_opens"] = opens + 1 if catalog_rows("path=? AND bytes=16", (edited,)) else None
+        print("SCAN_RATE_EDIT_CAUGHT", report["edited_file_caught_after_opens"], flush=True)
+    finally:
+        log = device.adb("logcat", "-d", timeout=180).decode(errors="replace")
+        (out / "logcat.txt").write_text(log[-2_000_000:])
+        report["crash_lines"] = [l for l in log.splitlines() if "FATAL EXCEPTION" in l or "ANR in " + PKG in l][:20]
+        (out / "scanrate-report.json").write_text(json.dumps(report, indent=2))
+        print("SCAN_RATE_REPORT_BEGIN\n" + json.dumps(report, indent=1) + "\nSCAN_RATE_REPORT_END", flush=True)
+
+
 ROBOT_FILES = 200_000
 # Loading rows a page shows while its own content is still coming. A step is "settled" once none is visible.
 BUSY_MARKERS = ("Opening folder", "Calculating folder sizes", "Finding largest files", "Searching files",
@@ -788,6 +931,8 @@ def suite(device, out, profile, screen="all"):
         return index_rate(device, out)
     if screen == "robot":
         return robot(device, out, profile)
+    if screen == "scanrate":
+        return scan_rate(device, out)
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     device.adb("install", "-r", str(APK), timeout=120)
@@ -949,7 +1094,7 @@ def main():
     screens = commands.add_parser("suite", help="capture standard screens on fixture data")
     screens.add_argument("--output", type=Path, default=Path("ui-evidence"))
     screens.add_argument("--profile", choices=["both", *PROFILES], default="both")
-    screens.add_argument("--screen", choices=["all", "indexrate", "robot", *SCREENS], default="all")
+    screens.add_argument("--screen", choices=["all", "indexrate", "robot", "scanrate", *SCREENS], default="all")
     args = parser.parse_args()
     device = Device(args.serial)
     if args.command == "prepare":
