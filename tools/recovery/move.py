@@ -64,6 +64,13 @@ def guard(field):
     return "is" + field[0].upper() + field[1:] + "InitializedForUi"
 
 
+def public_comment(d, text):
+    # The original KDoc includes a personal aside. Never copy it to a new public file.
+    if d.name == "pauseScreenSet":
+        return re.sub(r"(?m)^(\/\*\* [^\n]*?next open) \([^()\n]*\)(\. \*\/)$", r"\1\2", text)
+    return text
+
+
 def extract(d):
     # Only the declaration's outer indentation changes, including its attached comments.
     text = dedent("    " + d.text)
@@ -72,7 +79,7 @@ def extract(d):
     assert count == 1, d.name
     text = re.sub(r'^@JvmName\("' + d.name + r'"\)\n', '', text, flags=re.M)
     text = text.replace('this@RecoveryActivity', 'this@' + d.name)
-    return INIT.sub(lambda m: guard(m[1]) + "()", text)
+    return INIT.sub(lambda m: guard(m[1]) + "()", public_comment(d, text))
 
 
 def canonical(d):
@@ -81,6 +88,7 @@ def canonical(d):
     text = re.sub(r'^@JvmName\("' + d.name + r'"\)\n', '', text, flags=re.M)
     text = re.sub(r'^(?:private|internal) fun (?:RecoveryActivity\.)?', 'fun ', text, count=1, flags=re.M)
     text = re.sub(r'this@' + d.name + r'\b', 'this@RecoveryActivity', text)
+    text = public_comment(d, text) if d.owner == "class" else text
     return re.sub(GUARD.pattern + r'\(\)', lambda m: '::' + m[1][0].lower() + m[1][1:] + '.isInitialized', text)
 
 
@@ -222,6 +230,8 @@ def move(step, held):
             print('this@RecoveryActivity → this@' + d.name, d.text.count('this@RecoveryActivity'))
         for x in INIT.findall(d.text):
             print(d.name, '::' + x + '.isInitialized → ' + guard(x) + '()')
+    if "pauseScreenSet" in moved:
+        print("pauseScreenSet KDoc: omitted one personal aside for privacy. Body unchanged.")
     direct_calls(moved)
     for stem, text in out.items():
         if files.get(stem) != text:

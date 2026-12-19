@@ -8,7 +8,7 @@ every step. Skip their active edits with `--hold`, then revisit the deferred nam
 - [x] 2. Files, row holders, sorting, Largest, search, selection and file details.
 - [x] 3. Storage, groups, goals, cleanup, settings and Claude.
 - [x] 4. Drive, local file operations, review and sharing.
-- [ ] 5. Catalog, indexing, status reporting and screen capture.
+- [x] 5. Catalog, indexing, status reporting and screen capture.
 - [ ] 6. Shared activity status, helpers, lanes and page switching. Run the final screen robot.
 
 ## Active overlap
