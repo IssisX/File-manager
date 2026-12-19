@@ -347,6 +347,9 @@ class RecoveryActivity : Activity() {
     }
     internal fun currentPageForTest(): String = page
     internal fun openPageForTest(name: String) = switch(name)
+    /** Holds the file-change lane busy until [release] returns, as a Drive check or a move would. */
+    internal fun holdMutationLaneForTest(release: () -> Unit) = runLaneTask(TaskLane.MUTATION, "Checking Drive account…") { release() }
+    internal fun isMutationBusyForTest(): Boolean = laneBusy(TaskLane.MUTATION)
     @Volatile private var folder = ""
     private var sizeSort = false
     private var folderSortMenuOpen = false
@@ -1949,12 +1952,22 @@ class RecoveryActivity : Activity() {
         }
     }
 
+    /**
+     * Stops the Claude task itself, whichever task the strip is showing (a Drive check or a file move can
+     * outrank it there), and leaves every other task running. No further paid batch is sent after this.
+     */
+    private fun stopClaude() {
+        val lane = lanes.entries.firstOrNull { it.value.busy && it.value.ai }?.key ?: return
+        cancelLane(lane)
+        refreshWork()
+    }
+
     internal fun showClaudeSheet(snapshot: Boolean = false): AlertDialog {
         var dialog: AlertDialog? = null
         val (view, update) = ClaudeUi.content(
             activity = this,
             state = ::claudeState,
-            onStop = { if (prioritizedActiveLane()?.let { laneState(it).ai } == true) stopWork() },
+            onStop = { stopClaude() },
             onOpenSettings = { dialog?.dismiss(); preferences() }
         )
         val built = ClaudeUi.dialog(this, view, snapshot)

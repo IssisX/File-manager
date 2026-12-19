@@ -117,6 +117,7 @@ object ClaudeUi {
         ClaudeMeter.Outcome.CHARGED -> ClaudeMeter.money(r.usd ?: 0.0)
         ClaudeMeter.Outcome.NOT_CHARGED -> "$0"
         ClaudeMeter.Outcome.UNKNOWN -> "?"
+        ClaudeMeter.Outcome.PENDING -> "…"
     }
 
     fun runDetail(r: ClaudeMeter.Run, now: Long, activity: Activity): String = buildString {

@@ -31,7 +31,10 @@ object ClaudeMeter {
         }
     }
 
-    enum class Outcome { CHARGED, NOT_CHARGED, UNKNOWN }
+    /** PENDING: sent (or about to be), no answer yet. Saved before sending, so a killed app can't lose it. */
+    enum class Outcome { CHARGED, NOT_CHARGED, UNKNOWN, PENDING }
+
+    const val CLOSED_BEFORE_REPLY = "App closed before the reply · Anthropic may have charged it"
 
     data class Live(
         val id: Long,
@@ -103,9 +106,7 @@ object ClaudeMeter {
         now: () -> Long = System::currentTimeMillis,
         send: () -> Pair<Int, String>
     ): Pair<Pair<Int, String>, Long> {
-        val entry = Live(nextLiveId.getAndIncrement(), feature, model, label.take(80), now())
-        live.add(entry)
-        changed()
+        val (entry, id) = begin(feature, model, label, now())
         var result: Pair<Int, String>? = null
         var error: Throwable? = null
         try {
@@ -114,11 +115,30 @@ object ClaudeMeter {
             error = e
         }
         val run = runFor(entry, now(), result, error)
-        val id = try { save(run) } catch (_: Throwable) { -1L }
+        try { finish(id, run) } catch (_: Throwable) {}
         live.remove(entry)
         changed()
         if (error != null) throw error
         return result!! to id
+    }
+
+    /** Marks Claude as working and saves a pending row before anything is sent. */
+    internal fun begin(feature: Feature, model: Haiku.ClaudeModel, label: String, startedAt: Long): Pair<Live, Long> {
+        val entry = Live(nextLiveId.getAndIncrement(), feature, model, label.take(80), startedAt)
+        val pending = Run(0L, startedAt, startedAt, feature, model, entry.label, 0, 0, null, Outcome.PENDING, "")
+        val id = try { save(pending) } catch (_: Throwable) { -1L }
+        live.add(entry)
+        changed()
+        return entry to id
+    }
+
+    private fun finish(id: Long, run: Run) {
+        val s = store
+        when {
+            id <= 0 -> save(run)
+            s != null -> s.replace(id, run)
+            else -> memoryRuns.replaceAll { if (it.id == id) run.copy(id = id) else it }
+        }
     }
 
     internal fun runFor(entry: Live, endedAt: Long, result: Pair<Int, String>?, error: Throwable?): Run {
@@ -131,6 +151,8 @@ object ClaudeMeter {
             // Never reached Anthropic: nothing was sent, so nothing can be charged.
             val unsent = error is UnknownHostException || error is ConnectException || error is SSLHandshakeException ||
                 error is IllegalArgumentException
+            if (error is InterruptedException || error is java.io.InterruptedIOException && error !is java.net.SocketTimeoutException)
+                return run(0, 0, null, Outcome.UNKNOWN, "Stopped before the reply · Anthropic may have charged it")
             return if (unsent) run(0, 0, 0.0, Outcome.NOT_CHARGED, "No connection · not sent")
             else run(0, 0, null, Outcome.UNKNOWN, "No reply · Anthropic may have charged it")
         }
@@ -173,13 +195,15 @@ object ClaudeMeter {
         return id
     }
 
+    /** Finished requests, newest first. One still out is in [liveNow] instead. */
     fun recent(limit: Int = 50): List<Run> =
-        store?.let { runCatching { it.recent(limit) }.getOrNull() } ?: memoryRuns.sortedByDescending { it.startedAtMillis }.take(limit)
+        store?.let { runCatching { it.recent(limit) }.getOrNull() }
+            ?: memoryRuns.filter { it.outcome != Outcome.PENDING }.sortedByDescending { it.startedAtMillis }.take(limit)
 
     fun totals(now: Long = System.currentTimeMillis()): Totals {
         val s = store
         val runs = if (s != null) runCatching { s.all() }.getOrDefault(emptyList()) else memoryRuns.toList()
-        return totalsOf(runs, now, s?.sinceMillis())
+        return totalsOf(runs.filter { it.outcome != Outcome.PENDING }, now, s?.sinceMillis())
     }
 
     internal fun totalsOf(runs: List<Run>, now: Long, since: Long?): Totals {
@@ -241,6 +265,14 @@ object ClaudeMeter {
 
         init {
             if (!prefs.contains("since")) prefs.edit().putLong("since", System.currentTimeMillis()).apply()
+            // A store opens once per process, so a row still pending is from an app that was closed or killed
+            // after sending: the reply never came back here, and Anthropic may still have charged it.
+            runCatching {
+                writableDatabase.update("runs", ContentValues().apply {
+                    put("outcome", Outcome.UNKNOWN.name)
+                    put("note", CLOSED_BEFORE_REPLY)
+                }, "outcome=?", arrayOf(Outcome.PENDING.name))
+            }
         }
 
         fun sinceMillis(): Long? = prefs.getLong("since", 0L).takeIf { it > 0 }
@@ -279,6 +311,17 @@ object ClaudeMeter {
             put("note", r.note)
         })
 
+        @Synchronized fun replace(id: Long, r: Run) {
+            writableDatabase.update("runs", ContentValues().apply {
+                put("ended_at", r.endedAtMillis)
+                put("input_tokens", r.inputTokens)
+                put("output_tokens", r.outputTokens)
+                if (r.usd != null) put("usd", r.usd) else putNull("usd")
+                put("outcome", r.outcome.name)
+                put("note", r.note)
+            }, "id=?", arrayOf(id.toString()))
+        }
+
         @Synchronized fun annotate(id: Long, note: String) {
             writableDatabase.update("runs", ContentValues().apply { put("note", note) }, "id=?", arrayOf(id.toString()))
         }
@@ -289,7 +332,7 @@ object ClaudeMeter {
             close()
         }
 
-        fun recent(limit: Int): List<Run> = query("ORDER BY started_at DESC, id DESC LIMIT $limit")
+        fun recent(limit: Int): List<Run> = query("WHERE outcome != '${Outcome.PENDING.name}' ORDER BY started_at DESC, id DESC LIMIT $limit")
         fun all(): List<Run> = query("")
 
         @Synchronized private fun query(tail: String): List<Run> =

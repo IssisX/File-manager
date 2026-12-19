@@ -128,6 +128,23 @@ class ClaudeMeterTest {
     }
 
     @Test
+    fun aRequestSentBeforeTheAppWasKilledShowsAsUnknownAfterRestart() {
+        ClaudeMeter.begin(ClaudeMeter.Feature.GOAL_PLAN, Haiku.ClaudeModel.OPUS, "batch 2 · 40 files", System.currentTimeMillis())
+        assertTrue(ClaudeMeter.working())
+        assertTrue("A request still out isn't in the finished list", ClaudeMeter.recent().isEmpty())
+        assertEquals(0, ClaudeMeter.totals().runs)
+        // The process dies here; the next launch opens the store again.
+        ClaudeMeter.javaClass.getDeclaredField("store").apply { isAccessible = true }.set(ClaudeMeter, null)
+        ClaudeMeter.init(ctx)
+        val run = ClaudeMeter.recent().single()
+        assertEquals(ClaudeMeter.Outcome.UNKNOWN, run.outcome)
+        assertEquals(ClaudeMeter.CLOSED_BEFORE_REPLY, run.note)
+        assertNull(run.usd)
+        assertEquals("batch 2 · 40 files", run.label)
+        assertEquals(1, ClaudeMeter.totals().unknownRuns)
+    }
+
+    @Test
     fun aPaidReplyThatCantBeUsedStaysChargedWithANote() {
         val plan = Haiku.prepare("taxes", listOf(Haiku.Candidate("Documents/a.pdf", "", 10L)), Haiku.ClaudeModel.HAIKU)
         val incomplete = object : Haiku.Transport {

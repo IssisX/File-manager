@@ -873,7 +873,12 @@ class RecoveryActivityUiTest {
             activity.haikuTransportForTest = object : Haiku.Transport {
                 override fun post(url: String, apiKey: String, payload: String): Pair<Int, String> {
                     entered.countDown()
-                    release.await(10, TimeUnit.SECONDS)
+                    // Like the real HTTPS read, the wait isn't cut short by Stop's interrupt.
+                    var interrupted = false
+                    while (true) {
+                        try { release.await(10, TimeUnit.SECONDS); break } catch (_: InterruptedException) { interrupted = true }
+                    }
+                    if (interrupted) Thread.currentThread().interrupt()
                     val n = org.json.JSONObject(org.json.JSONObject(payload).getJSONArray("messages").getJSONObject(0).getString("content"))
                         .getJSONArray("files").length()
                     val inner = org.json.JSONObject().put("groups", org.json.JSONArray().put(
@@ -926,6 +931,19 @@ class RecoveryActivityUiTest {
             assertTrue("The request in progress is listed: $liveTexts", liveTexts.any { it.startsWith("3 files\nNow · waiting for the answer") })
             assertFalse("Not 'none yet' while one runs: $liveTexts", liveTexts.any { it.startsWith("None yet") })
             assertTrue("Sheet says what is free: $liveTexts", liveTexts.any { it.startsWith("Finding files, every search") })
+
+            // A Drive check starts and outranks Claude in the strip. The sheet's Stop still stops Claude, and only Claude.
+            val driveRelease = CountDownLatch(1)
+            activity.holdMutationLaneForTest { driveRelease.await(10, TimeUnit.SECONDS) }
+            Shadows.shadowOf(activity.mainLooper).idle()
+            assertTrue("Drive check running", activity.isMutationBusyForTest())
+            collectViews(liveSheet.window!!.decorView).filterIsInstance<Button>().first { it.text == "Stop" }.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            val stopped = visibleTexts(liveSheet.window!!.decorView)
+            assertTrue("Claude itself was stopped: $stopped", stopped.any { it.startsWith("Finishing a request you stopped") })
+            assertFalse("No Stop once stopped: $stopped", stopped.contains("Stop"))
+            assertTrue("The Drive check keeps running", activity.isMutationBusyForTest())
+            driveRelease.countDown()
             liveSheet.dismiss()
 
             release.countDown()
