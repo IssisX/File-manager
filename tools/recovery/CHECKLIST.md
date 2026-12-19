@@ -9,7 +9,7 @@ every step. Skip their active edits with `--hold`, then revisit the deferred nam
 - [x] 3. Storage, groups, goals, cleanup, settings and Claude.
 - [x] 4. Drive, local file operations, review and sharing.
 - [x] 5. Catalog, indexing, status reporting and screen capture.
-- [ ] 6. Shared activity status, helpers, lanes and page switching. Run the final screen robot.
+- [x] 6. Shared activity status, helpers, lanes and page switching. Run the final screen robot.
 
 ## Active overlap
 
@@ -19,3 +19,9 @@ No deferred moves.
 ## Noticed
 
 On unchanged main (37badb6), stoppedFolderDeletionPreservesAccumulatedChangesAndScans failed locally at GoalDrivenManagementTest.kt line 1494. It assumes a particular first child from listFiles(). The Android APK check passed. Left both the operation and test alone.
+
+## Final scope
+
+All six groups extracted. No held functions. 204 functions now live in 34 extension files.
+The activity retains 35 original functions, its companion helper, seven initialization guards,
+all fields, nested types, permission checks, saved state, callbacks and test hooks.

@@ -59,8 +59,8 @@ class RecoveryActivity : Activity() {
     }
 
     internal val indexWorker = Executors.newSingleThreadExecutor()
-    private val analysisWorker = Executors.newSingleThreadExecutor()
-    private val mutationWorker = Executors.newSingleThreadExecutor()
+    internal val analysisWorker = Executors.newSingleThreadExecutor()
+    internal val mutationWorker = Executors.newSingleThreadExecutor()
     internal val browseWorker = Executors.newSingleThreadExecutor()
     internal val searchWorker = Executors.newSingleThreadExecutor()
     internal val contentSearchWorker = Executors.newSingleThreadExecutor()
@@ -74,15 +74,6 @@ class RecoveryActivity : Activity() {
         TaskLane.MUTATION to LaneState()
     )
 
-    internal fun laneState(lane: TaskLane): LaneState = lanes.getValue(lane)
-    internal fun laneBusy(lane: TaskLane): Boolean = laneState(lane).busy
-    internal fun anyLaneBusy(): Boolean = lanes.values.any { it.busy }
-    private fun laneExecutor(lane: TaskLane) = when (lane) {
-        TaskLane.INDEX -> indexWorker
-        TaskLane.ANALYSIS -> analysisWorker
-        TaskLane.MUTATION -> mutationWorker
-    }
-
     internal var contentSearchJob: java.util.concurrent.Future<*>? = null
     internal var browseJob: java.util.concurrent.Future<*>? = null
     internal var searchJob: java.util.concurrent.Future<*>? = null
@@ -93,7 +84,7 @@ class RecoveryActivity : Activity() {
     internal var automaticIndexNeeded = false
     internal var automaticIndexRequestSeq = 0L
     @Volatile internal var automaticIndexPaused = false
-    @Volatile private var tearingDown = false
+    @Volatile internal var tearingDown = false
     internal var automaticIndexModelAttempted = false
     internal var indexOverviewLoading = false
     internal var indexOverviewError: String? = null
@@ -152,23 +143,23 @@ class RecoveryActivity : Activity() {
     private var permissionPrompted = false
 
     // Top-level chrome & containers
-    private lateinit var root: LinearLayout
-    private lateinit var header: LinearLayout
-    private lateinit var searchBar: LinearLayout
-    private lateinit var searchToggle: ImageView
+    internal lateinit var root: LinearLayout
+    internal lateinit var header: LinearLayout
+    internal lateinit var searchBar: LinearLayout
+    internal lateinit var searchToggle: ImageView
     /** Narrow screens keep search behind the header's magnifier until asked for, to give rows the room. */
     internal var searchOpen = false
     internal var searchOpenPage = ""
-    private lateinit var statusStrip: LinearLayout
-    private lateinit var statusDivider: View
-    private lateinit var statusSpinner: ProgressBar
-    private lateinit var statusProgress: ProgressBar
-    private lateinit var statusIcon: ImageView
-    private lateinit var status: TextView
-    private lateinit var statusDetail: TextView
-    private var updateActivitySheet: (() -> Unit)? = null
-    private lateinit var cancel: Button
-    private lateinit var title: TextView
+    internal lateinit var statusStrip: LinearLayout
+    internal lateinit var statusDivider: View
+    internal lateinit var statusSpinner: ProgressBar
+    internal lateinit var statusProgress: ProgressBar
+    internal lateinit var statusIcon: ImageView
+    internal lateinit var status: TextView
+    internal lateinit var statusDetail: TextView
+    internal var updateActivitySheet: (() -> Unit)? = null
+    internal lateinit var cancel: Button
+    internal lateinit var title: TextView
     internal lateinit var claudePill: ClaudeUi.Pill
     internal var updateClaudeSheet: (() -> Unit)? = null
     private val claudeMeterListener: () -> Unit = { ui { refreshClaude() } }
@@ -178,26 +169,26 @@ class RecoveryActivity : Activity() {
             if (updateClaudeSheet != null && claudeState().working) resultHandler.postDelayed(this, 1000L)
         }
     }
-    private lateinit var backButton: Button
+    internal lateinit var backButton: Button
     internal lateinit var query: EditText
     internal lateinit var scroll: ScrollView
-    private lateinit var normalContent: LinearLayout
+    internal lateinit var normalContent: LinearLayout
     internal lateinit var content: LinearLayout
     internal lateinit var listPanel: LinearLayout
-    private lateinit var listControls: LinearLayout
+    internal lateinit var listControls: LinearLayout
     internal lateinit var listFooterBar: LinearLayout
     internal var loadingMoreCatalog = false
     internal var revealAfterMore: Set<String>? = null
     internal lateinit var fileList: ListView
     internal lateinit var fileGrid: GridView
     internal lateinit var fileColumns: GridView
-    private lateinit var overflowButton: Button
+    internal lateinit var overflowButton: Button
     internal lateinit var fileAdapter: BaseAdapter
     internal lateinit var gridAdapter: BaseAdapter
     internal lateinit var selectionDivider: View
     internal lateinit var selectionBar: LinearLayout
     internal lateinit var selectionLabel: TextView
-    private lateinit var navBar: LinearLayout
+    internal lateinit var navBar: LinearLayout
     internal lateinit var liveDriveBanner: DriveFlowUi.LiveBannerHolder
     internal var liveDriveCard: DriveFlowUi.LiveCardHolder? = null
     private var lastWideLayout = false
@@ -215,11 +206,11 @@ class RecoveryActivity : Activity() {
 
     // Active status state
     internal var statusMessage = ""
-    private var statusUsesAi = false
+    internal var statusUsesAi = false
     // A finished result ("Deleted 3 of 3 files…") shows in the strip for a moment, then lives on in Activity.
-    private var lastResult: Pair<String, Long>? = null
+    internal var lastResult: Pair<String, Long>? = null
     internal val resultHandler = android.os.Handler(android.os.Looper.getMainLooper())
-    private val clearResult = Runnable { if (statusMessage.isNotBlank() && statusMessage == lastResult?.first) setStatus("") }
+    internal val clearResult = Runnable { if (statusMessage.isNotBlank() && statusMessage == lastResult?.first) setStatus("") }
 
     // Google Drive state (Google Drive v3 REST API is the sole Drive transfer mechanism)
     internal var driveContinuation: ((String) -> Unit)? = null
@@ -327,8 +318,8 @@ class RecoveryActivity : Activity() {
     internal data class CleanupReview(val reviewed: Set<Triple<String, Long, Long>>, val groups: List<ReviewGroup>)
     internal val cleanupReviews = mutableMapOf<String, CleanupReview>()
     internal var receipts = emptyList<OffloadJournal.Entry>()
-    private val tabs = linkedMapOf<String, Button>()
-    private val taskGatedPages = setOf("Goals", "Copies", "Cleanup", "Index", "Home")
+    internal val tabs = linkedMapOf<String, Button>()
+    internal val taskGatedPages = setOf("Goals", "Copies", "Cleanup", "Index", "Home")
     @Volatile internal var page = "Home"
     internal fun isBusyForTest(): Boolean = anyLaneBusy()
     internal fun isIndexingActiveForTest(): Boolean = isIndexingActive()
@@ -395,8 +386,8 @@ class RecoveryActivity : Activity() {
     internal var pendingListOffset = 0
     internal var pendingScrollY = 0
     internal var uiReady = false
-    private var draftQuery = ""
-    private var renderedPage: String? = null
+    internal var draftQuery = ""
+    internal var renderedPage: String? = null
     /** onCreate drew the page; the onResume that follows it at once need not draw it again. */
     private var drawnInCreate = false
     private var resumeScan = false
@@ -852,43 +843,6 @@ class RecoveryActivity : Activity() {
         }
     }
 
-    internal fun applyResponsiveMetrics() {
-        if (!uiReady) return
-        val hPad = UiKit.horizontalContentPadding(this, 12)
-        val wide = UiKit.isWideScreen(this)
-        header.setPadding(hPad, 0, hPad, 0)
-        // The search field joins the header once there is room for it beside the title (Fold inner
-        // screen at a large display size is ~590dp), instead of costing a row of its own.
-        val inlineSearch = UiKit.headerFitsSearch(this)
-        if (inlineSearch && searchBar.parent !== header) {
-            root.removeView(searchBar)
-            header.addView(searchBar, header.indexOfChild(searchToggle), LinearLayout.LayoutParams(0, dp(UiKit.CONTROL), 1.7f))
-        } else if (!inlineSearch && searchBar.parent === header) {
-            header.removeView(searchBar)
-            root.addView(searchBar, root.indexOfChild(header) + 1, LinearLayout.LayoutParams(-1, -2))
-        }
-        searchBar.setPadding(if (inlineSearch) dp(8) else hPad, 0, if (inlineSearch) dp(4) else hPad, if (inlineSearch) 0 else dp(4))
-        (liveDriveBanner.root.layoutParams as? LinearLayout.LayoutParams)?.apply {
-            setMargins(hPad, dp(4), hPad, dp(2))
-            liveDriveBanner.root.layoutParams = this
-        }
-        statusStrip.setPadding(dp(10), 0, dp(2), 0)
-        (statusStrip.layoutParams as? LinearLayout.LayoutParams)?.apply {
-            setMargins(hPad, dp(4), hPad, dp(2))
-            statusStrip.layoutParams = this
-        }
-        normalContent.setPadding(hPad, dp(6), hPad, dp(12))
-        listControls.setPadding(hPad, dp(2), hPad, 0)
-        fileList.setPadding(hPad, 0, hPad, dp(8))
-        fileColumns.setPadding(hPad, 0, hPad, dp(8))
-        fileGrid.columnWidth = dp(if (wide) 196 else 152)
-        fileGrid.horizontalSpacing = dp(if (wide) 10 else 8)
-        fileGrid.setPadding(hPad, dp(4), hPad, dp(8))
-        listFooterBar.setPadding(hPad, dp(4), hPad, dp(6))
-        selectionBar.setPadding(hPad, 0, hPad, 0)
-        navBar.setPadding(hPad, 0, hPad, 0)
-    }
-
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         val wideNow = UiKit.isWideScreen(this)
@@ -1020,25 +974,7 @@ class RecoveryActivity : Activity() {
 
     // --- "Every screen" set -------------------------------------------------------------------------
 
-    internal fun dp(value: Int) = UiKit.dp(this, value)
-    internal fun bytes(n: Long) = UiKit.formatBytes(this, n)
     internal fun granted() = Environment.isExternalStorageManager()
-
-    @JvmName("setStatus")
-    internal fun setStatus(msg: String, ai: Boolean = false) {
-        statusMessage = msg
-        statusUsesAi = ai
-        refreshWork()
-    }
-
-    /** A finished move, delete or plan: shown briefly in the strip, kept under Activity. */
-    @JvmName("showResult")
-    internal fun showResult(msg: String) {
-        lastResult = msg to System.currentTimeMillis()
-        setStatus(msg)
-        resultHandler.removeCallbacks(clearResult)
-        resultHandler.postDelayed(clearResult, RESULT_LINGER_MS)
-    }
 
     internal fun allowed(): Boolean {
         if (granted()) return true
@@ -1092,7 +1028,7 @@ class RecoveryActivity : Activity() {
         UiKit.onDialogStyled = screenPictureDialogListener
         phoneStatusHandler.removeCallbacks(screenSetStart)
         if (!resumeScreenSet()) phoneStatusHandler.postDelayed(screenSetStart, ScreenSet.START_DELAY_MS)
-        if (!::content.isInitialized) return
+        if (!isContentInitializedForUi()) return
         if (!granted()) {
             if (analyzing) resumeScan = true
             initializedCatalog = false
@@ -1136,543 +1072,14 @@ class RecoveryActivity : Activity() {
         }
     }
 
-    internal fun switch(name: String) {
-        // An idle one-off message belongs to the page it came from. Pause and finish notices stay:
-        // they describe the whole app and the pause one carries Resume.
-        if (name != page && !anyLaneBusy() && !searching && !contentSearching && !analyzing &&
-            !statusMessage.startsWith(WorkStatus.PAUSED) && !statusMessage.startsWith(WorkStatus.FINISHED)) {
-            statusMessage = ""
-            statusUsesAi = false
-        }
-        page = name
-        limit = 80
-        openedGroup = null
-        groupParent = null
-        sortMenuOpen = false
-        folderSortMenuOpen = false
-        render()
-        if (name == "Largest") refreshCatalogView()
-        if (name == "Drive") loadLocalReceipts(reconcile = false)
-        if (name == "Index") refreshIndexOverview()
-    }
-
-    internal fun prioritizedActiveLane(): TaskLane? {
-        val order = when (page) {
-            "Index" -> listOf(TaskLane.INDEX, TaskLane.MUTATION, TaskLane.ANALYSIS)
-            "Goals", "Copies", "Cleanup", "Groups" -> listOf(TaskLane.ANALYSIS, TaskLane.MUTATION, TaskLane.INDEX)
-            else -> listOf(TaskLane.MUTATION, TaskLane.ANALYSIS, TaskLane.INDEX)
-        }
-        return order.firstOrNull { laneBusy(it) }
-    }
-
-    internal fun cancelLane(lane: TaskLane, updateUi: Boolean = true) {
-        val state = laneState(lane)
-        val clearedBeforeStart: Boolean
-        var cleanup: (() -> Unit)? = null
-        synchronized(state) {
-            if (!state.busy) return
-            state.cancelled = true
-            val f = state.future
-            val t = state.thread
-            f?.cancel(true)
-            t?.interrupt()
-            // Reading files only adds to the search index, so a pause takes effect at once even if
-            // the worker is inside a slow step (a download, a big photo). Whatever it was doing is
-            // discarded by generation; the single index thread keeps writers in order. File moves
-            // and deletes (other lanes) still wait until they are safely finished.
-            clearedBeforeStart = (t == null) || lane == TaskLane.INDEX
-            if (clearedBeforeStart) {
-                state.generation++
-                state.busy = false
-                state.future = null
-                state.message = ""
-                state.ai = false
-                cleanup = state.onCleanup
-                state.onCleanup = null
-            }
-        }
-        cleanup?.invoke()
-        if (updateUi && clearedBeforeStart) {
-            setStatus(if (lane == TaskLane.INDEX) WorkStatus.PAUSED else "Stopped")
-            refreshWork()
-            if (page in taskGatedPages || (page == "Groups" && lane == TaskLane.ANALYSIS)) render(false)
-        }
-    }
-
-    private fun stopAll() {
-        cancelAutomaticIndex()
-        browseGeneration++
-        censusGeneration++
-        cancelSearch()
-        browseJob?.cancel(true)
-        loadingPath = null
-        censusJob?.cancel(true)
-        activeDriveClient?.cancel()
-        TaskLane.entries.forEach { cancelLane(it, updateUi = false) }
-        searching = false
-        analyzing = false
-        refreshWork()
-    }
-
-    private fun stopWork() {
-        // Hitting Stop or Pause on any task must keep background auto-indexing paused so it never auto-restarts right behind the user's Stop tap.
-        setAutomaticIndexPaused(true)
-        val activeLane = prioritizedActiveLane()
-        when {
-            activeLane != null -> {
-                cancelAutomaticIndex()
-                if (activeLane == TaskLane.MUTATION) activeDriveClient?.cancel()
-                cancelLane(activeLane)
-            }
-            searching || contentSearching -> {
-                cancelAutomaticIndex()
-                cancelSearch()
-                searchDetail = "Search stopped · ${localHits.size} matches kept"
-                setStatus(searchDetail)
-                if (page == "Search") render(false)
-            }
-        }
-        refreshWork()
-    }
-
-    internal fun refreshWork() {
-        if (!::statusStrip.isInitialized) return
-        val driveRunning = DriveTransferService.isRunning()
-        val activeLane = prioritizedActiveLane()
-        val activeState = activeLane?.let(::laneState)
-        val hasStoppable = activeState != null || searching || contentSearching || analyzing || (!driveRunning && automaticIndexJob != null)
-        val hideIdleIndexCompletion = !hasStoppable && page != "Home" && statusMessage.startsWith(WorkStatus.FINISHED)
-        val discovering = activeState == null && !searching && !contentSearching && analyzing
-        val autoReading = activeState == null && !searching && !contentSearching && !analyzing &&
-            !driveRunning && automaticIndexJob != null
-        val work: WorkStatus.Line = when {
-            activeState != null && activeState.message.isNotBlank() ->
-                if (activeLane == TaskLane.INDEX && activeState.deviceSearch)
-                    WorkStatus.localProgress(activeState.message)
-                else WorkStatus.Line(activeState.message)
-            activeState != null -> WorkStatus.Line("Working…")
-            searching || contentSearching -> WorkStatus.Line(searchDetail.ifBlank { "Searching…" })
-            discovering -> WorkStatus.Line(WorkStatus.FINDING,
-                if (automaticIndexPaused) "On device · Text search paused"
-                else "Automatic · On device · No Claude")
-            autoReading -> WorkStatus.localProgress(automaticIndexProgress)
-            !driveRunning && findingPaused && granted() -> WorkStatus.Line("Paused finding your files",
-                statusMessage.substringAfter("Paused finding your files: ", "Resume to check for changes"))
-            !driveRunning && page == "Home" && granted() &&
-                (automaticIndexPaused || indexPauseReason != null) &&
-                (statusMessage.isBlank() || statusMessage == WorkStatus.PAUSED || statusMessage.startsWith(WorkStatus.FINISHED)) ->
-                WorkStatus.Line(WorkStatus.PAUSED, indexPauseReason ?: "Saved results are still available")
-            !driveRunning && !hideIdleIndexCompletion && statusMessage.isNotBlank() -> WorkStatus.Line(statusMessage)
-            else -> WorkStatus.Line("")
-        }
-        val line = work.text
-        // A paused search setup offers Resume right where the pause is reported.
-        val offerResume = !hasStoppable && !driveRunning && (findingPaused || line.startsWith(WorkStatus.PAUSED)) && granted()
-        cancel.visibility = if (hasStoppable || offerResume) View.VISIBLE else View.GONE
-        cancel.text = when {
-            offerResume -> WorkStatus.RESUME
-            activeState != null -> "Stop"
-            searching || contentSearching -> "Stop"
-            else -> "Pause"
-        }
-        val headline = when {
-            discovering && checkingChanges -> WorkStatus.CHECKING
-            discovering -> catalogSummary?.let { "${WorkStatus.FINDING} · ${WorkStatus.count(it.count)}" } ?: WorkStatus.FINDING + "…"
-            else -> work.headline.substringBefore('\n')
-        }
-        if (status.text.toString() != headline) status.text = headline
-        val detail = work.detail.ifBlank { work.headline.substringAfter('\n', "") }
-        if (statusDetail.text.toString() != detail) statusDetail.text = detail
-        statusDetail.visibility = if (detail.isBlank()) View.GONE else View.VISIBLE
-        status.maxLines = 1 // one line always; the Activity sheet (tap) has the full text
-        status.setTextColor(if (hasStoppable) UiKit.INK else UiKit.MUTED)
-        status.setTypeface(null, if (hasStoppable) Typeface.BOLD else Typeface.NORMAL)
-        val percent = work.percent
-        if (percent != null) statusProgress.progress = percent
-        statusSpinner.visibility = if (hasStoppable && percent == null) View.VISIBLE else View.GONE
-        val showAi = activeState?.ai == true || (!hasStoppable && statusUsesAi && work.headline == statusMessage)
-        statusIcon.visibility = if (showAi && line.isNotBlank()) View.VISIBLE else View.GONE
-        // The Search inside files page shows indexing progress and its own Pause in its header;
-        // repeating both in the strip above it read as two separate jobs.
-        val indexOnly = !driveRunning && !searching && !contentSearching && !analyzing &&
-            ((activeLane == TaskLane.INDEX && activeState?.deviceSearch == true) || (activeState == null && automaticIndexJob != null))
-        updateGroupsLive()
-        val indexPageShowsIt = page == "Index" && (indexOnly || offerResume)
-        if (indexPageShowsIt && ::content.isInitialized) {
-            content.findViewWithTag<TextView>(IndexUi.PROGRESS_TAG)?.text = work.text
-        }
-        val stripVis = if (!indexPageShowsIt && (line.isNotBlank() || hasStoppable)) View.VISIBLE else View.GONE
-        statusProgress.visibility = if (!indexPageShowsIt && hasStoppable && percent != null) View.VISIBLE else View.GONE
-        statusStrip.visibility = stripVis
-        statusDivider.visibility = stripVis
-        updateActivitySheet?.invoke()
-        refreshClaude()
-    }
-
     internal var claudeTaskStartedAt: Long? = null
 
-    private fun pauseFinding() {
-        if (!analyzing) return
-        censusGeneration++
-        censusJob?.cancel(true)
-        analyzing = false
-        findingPaused = true
-        setStatus("Paused finding your files")
-        if (page == "Home") refreshHome() else if (page == "Index") render(false)
-    }
-
-    internal fun resumeFinding() {
-        if (!findingPaused || analyzing) return
-        if (statusMessage.startsWith("Paused finding")) setStatus("")
-        val mode = findingModePending
-        findingPaused = false
-        scan(mode)
-    }
-
-    private data class ActivityJob(
+    internal data class ActivityJob(
         val title: String,
         val detail: String,
         val actionLabel: String?,
         val action: (() -> Unit)?
     )
-
-    private fun activityJobs(): List<ActivityJob> {
-        val findingDetail = when {
-            analyzing && checkingChanges -> "Checking for changes" + (catalogSummary?.let {
-                if (it.pending > 0) " · " + WorkStatus.count(it.pending) + " folders left" else " · " + WorkStatus.count(it.count) + " files saved"
-            } ?: "")
-            analyzing -> catalogSummary?.let { summary ->
-                WorkStatus.count(summary.count) + " files listed · " + WorkStatus.count(summary.pending) + " folders pending"
-            } ?: "Checking names, sizes and dates"
-            findingPaused -> "Paused finding your files"
-            else -> catalogSummary?.let { summary ->
-                WorkStatus.count(summary.count) + " files found" +
-                    (if (summary.skipped > 0) " · ${summary.skipped} skipped" else "")
-            } ?: "Waiting for file access"
-        }
-        val findingLabel = when {
-            analyzing -> "Pause"
-            findingPaused -> "Resume"
-            else -> null
-        }
-        val findingAction: (() -> Unit)? = when {
-            analyzing -> { { pauseFinding() } }
-            findingPaused -> { { resumeFinding() } }
-            else -> null
-        }
-        val indexing = (laneBusy(TaskLane.INDEX) && laneState(TaskLane.INDEX).deviceSearch) || automaticIndexJob != null
-        val indexPaused = !indexing && (automaticIndexPaused || indexPauseReason != null)
-        val searchable = indexOverview?.indexedFiles
-        val indexDetail = when {
-            indexing -> {
-                val raw = automaticIndexProgress.ifBlank { laneState(TaskLane.INDEX).message }
-                WorkStatus.activityDetail(raw)
-            }
-            indexPaused -> "Paused" + (indexPauseReason?.let { " · $it" } ?: "")
-            findingPaused && !catalogComplete() -> "Waiting for file discovery to resume"
-            analyzing && !catalogComplete() -> "Starts automatically after the file scan"
-            automaticIndexNeeded -> "Queued · starts when the app is free"
-            indexOverviewError != null -> "Search details unavailable"
-            searchable != null -> "${WorkStatus.count(searchable.toLong())} files with searchable text"
-            else -> "No results reported yet"
-        }
-        val indexLabel = when {
-            indexing -> "Pause"
-            indexPaused && !analyzing && !findingPaused && !laneBusy(TaskLane.INDEX) -> "Resume"
-            else -> null
-        }
-        val indexAction: (() -> Unit)? = when {
-            indexing -> { { pauseDeviceIndexing() } }
-            indexPaused -> { { indexPauseReason = null; indexBatch() } }
-            else -> null
-        }
-        return listOfNotNull(
-            activeTaskJob(),
-            ActivityJob("Finding your files", findingDetail, findingLabel, findingAction),
-            ActivityJob("Making files searchable", indexDetail, indexLabel, indexAction),
-            // The strip shows one line; an idle message (an error, a notice) is readable in full here.
-            statusMessage.takeIf { it.isNotBlank() && it != lastResult?.first }?.let { ActivityJob("Message", it, null, null) },
-            lastResult?.let { (text, at) ->
-                ActivityJob("Last result", text + " · " + android.text.format.DateFormat.getTimeFormat(this).format(java.util.Date(at)), null, null)
-            }
-        )
-    }
-
-    /** The task the status strip is showing (e.g. Claude refining a plan), so tapping the strip shows it first. */
-    private fun activeTaskJob(): ActivityJob? {
-        val lane = prioritizedActiveLane() ?: return null
-        val state = laneState(lane)
-        if (lane == TaskLane.INDEX && state.deviceSearch) return null // has its own row below
-        val title = when {
-            state.ai -> "Claude (paid)"
-            lane == TaskLane.MUTATION -> "Changing files"
-            else -> "Working on this phone"
-        }
-        val detail = state.message.lineSequence().firstOrNull { it.isNotBlank() }?.trim() ?: "Working…"
-        return ActivityJob(title, detail, "Stop") { stopWork() }
-    }
-
-    internal fun showActivitySheet(snapshot: Boolean = false): AlertDialog {
-        val sheet = UiKit.vertical(this).apply { setPadding(dp(16), dp(4), dp(16), dp(8)) }
-        val paidRunning = prioritizedActiveLane()?.let { laneState(it).ai } == true
-        sheet.addView(
-            if (paidRunning) UiKit.label(this, "Claude is paid · the rest runs on this phone for free", UiKit.TEXT_BODY, UiKit.ACCENT, bold = true)
-            else UiKit.label(this, "On device · Free", UiKit.TEXT_BODY, UiKit.SUCCESS, bold = true)
-        )
-        val rows = UiKit.vertical(this)
-        sheet.addView(rows)
-        sheet.addView(UiKit.label(this, WorkStatus.ACTIVITY_FOOTNOTE, UiKit.TEXT_META, UiKit.MUTED).apply {
-            setPadding(0, dp(8), 0, 0)
-        })
-        var dialog: AlertDialog? = null
-        var previous = emptyList<Pair<String, String?>>()
-        val update: () -> Unit = {
-            val jobs = activityJobs()
-            val actions = jobs.map { it.title to it.actionLabel }
-            if (actions != previous) {
-                previous = actions
-                rows.removeAllViews()
-                jobs.forEach { job -> rows.addView(activityJobRow(job) { dialog?.dismiss() }) }
-            } else {
-                jobs.forEach { job ->
-                    rows.findViewWithTag<TextView>(job.title)?.let { if (it.text != job.detail) it.text = job.detail }
-                }
-            }
-        }
-        update()
-        val built = UiKit.dialogBuilder(this)
-            .setTitle("Activity")
-            .setNeutralButton("Search details") { _, _ -> switch("Index") }
-            .setView(ScrollView(this).apply { addView(sheet) })
-            .setPositiveButton("Close", null)
-            .create()
-        dialog = built
-        if (snapshot) {
-            // Drawn off-screen for the "every screen" set: never shown, never live-updated.
-            built.create()
-            return UiKit.styleDialog(this, built, track = false)
-        }
-        updateActivitySheet = update
-        built.setOnDismissListener { if (updateActivitySheet === update) updateActivitySheet = null }
-        built.show()
-        return UiKit.styleDialog(this, built)
-    }
-
-    private fun activityJobRow(job: ActivityJob, onDone: () -> Unit): LinearLayout {
-        val row = UiKit.horizontal(this).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(UiKit.CONTROL)
-            setPadding(0, dp(8), 0, dp(8))
-        }
-        val text = UiKit.vertical(this)
-        text.addView(UiKit.label(this, job.title, UiKit.TEXT_BODY, UiKit.INK, bold = true))
-        text.addView(UiKit.label(this, job.detail, UiKit.TEXT_META, UiKit.MUTED).apply { tag = job.title; maxLines = 6 })
-        row.addView(text, LinearLayout.LayoutParams(0, -2, 1f))
-        if (job.actionLabel != null && job.action != null) {
-            row.addView(
-                UiKit.button(this, job.actionLabel, primary = false, raised = true) {
-                    job.action.invoke()
-                    onDone()
-                },
-                LinearLayout.LayoutParams(-2, dp(UiKit.CONTROL)).apply { marginStart = dp(8) }
-            )
-        }
-        return row
-    }
-
-    private fun openSearchField() {
-        searchOpen = true
-        searchOpenPage = page
-        searchBar.visibility = View.VISIBLE
-        searchToggle.visibility = View.GONE
-        query.requestFocus()
-        (getSystemService(INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager)
-            ?.showSoftInput(query, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
-    }
-
-    /**
-     * [snapshot]: drawing a screen for the "every screen" set (see [captureSetStep]). It leaves scroll
-     * positions, the crash-report screen and screen-picture timing alone; everything else is as usual.
-     */
-    internal fun render(resetScroll: Boolean = true, snapshot: Boolean = false) {
-        if (!snapshot) {
-            scheduleScreenPicture()
-            CrashReport.operation = page + if (page == "Search") " / ${searchSort.name}" else ""
-        }
-        title.text = openedGroup?.name ?: when (page) {
-            "Files" -> "Files"
-            "Search" -> "Search"
-            "Groups" -> "Claude groups"
-            "Largest" -> "Largest files"
-            "Copies" -> "Duplicate files"
-            "Cleanup" -> "Cleanup"
-            "Drive" -> "Transfers"
-            "Index" -> "Search inside files"
-            "Goals" -> "Goal planner"
-            else -> "Storage"
-        }
-        // List pages that already filter one set of files give that room to the list instead.
-        val pageHasSearch = openedGroup == null && page !in setOf("Drive", "Index", "Goals", "Largest", "Copies", "Cleanup")
-        if (searchOpenPage != page) { searchOpen = false; searchOpenPage = page }
-        // Typed words belong to the page they were typed on. Leaving it clears the box, so an old search
-        // word doesn't sit on Storage or become what Claude groups organizes.
-        // Drawing other pages for the "every screen" set is not leaving this one.
-        if (!snapshot) {
-            if (renderedPage != null && renderedPage != page && page != "Search" && query.text.isNotEmpty()) {
-                query.text.clear()
-                draftQuery = ""
-            }
-            renderedPage = page
-        }
-        val inlineSearch = UiKit.headerFitsSearch(this)
-        val showField = pageHasSearch && (inlineSearch || searchOpen || page == "Search" || query.text.isNotEmpty())
-        searchBar.visibility = if (showField) View.VISIBLE else View.GONE
-        searchToggle.visibility = if (pageHasSearch && !showField) View.VISIBLE else View.GONE
-        query.hint = when {
-            page == "Files" && folder.isNotEmpty() -> "Search ${folder.substringAfterLast('/')}"
-            page == "Groups" -> "Describe files to organize"
-            else -> "Search all files"
-        }
-        tabs.forEach { (name, b) ->
-            val active = when (name) {
-                "Files" -> page in setOf("Files", "Search")
-                "Drive" -> page == "Drive"
-                else -> page !in setOf("Files", "Search", "Drive")
-            }
-            val indicator = if (active) android.graphics.drawable.LayerDrawable(
-                arrayOf(android.graphics.drawable.ColorDrawable(UiKit.ACCENT))
-            ).apply {
-                setLayerHeight(0, dp(2))
-                setLayerGravity(0, Gravity.TOP)
-            } else null
-            b.background = RippleDrawable(
-                ColorStateList.valueOf(0x24ffffff), indicator, UiKit.round(this, Color.WHITE, 0)
-            )
-            b.setTextColor(if (active) UiKit.ACCENT else UiKit.MUTED)
-            b.setTypeface(null, if (active) Typeface.BOLD else Typeface.NORMAL)
-            b.isSelected = active
-        }
-        updateSelectionBar()
-        refreshLiveDriveBanner()
-        refreshWork()
-
-        val showList = openedGroup != null || page in setOf("Files", "Search", "Largest")
-        if (!resetScroll && !snapshot) {
-            if (!showList && pendingScrollY == 0 && scroll.scrollY > 0) {
-                pendingScrollY = scroll.scrollY
-            } else if (showList && pendingListFirst < 0 && listEntries.isNotEmpty()) {
-                captureListScroll()
-            }
-        }
-        scroll.visibility = if (showList) View.GONE else View.VISIBLE
-        listPanel.visibility = if (showList) View.VISIBLE else View.GONE
-        // Two columns only on tablet widths; the Fold inner screen gets one column of table rows.
-        val wideList = showList && !gridMode && twoColumnList()
-        fileList.visibility = if (gridMode || wideList) View.GONE else View.VISIBLE
-        fileGrid.visibility = if (gridMode) View.VISIBLE else View.GONE
-        if (::fileColumns.isInitialized) fileColumns.visibility = if (wideList) View.VISIBLE else View.GONE
-        backButton.visibility = if (openedGroup != null || page !in setOf("Home", "Files") || (folder.isNotEmpty() && page == "Files")) View.VISIBLE else View.GONE
-        if (::overflowButton.isInitialized) {
-            overflowButton.visibility = if (page == "Files" && openedGroup == null) View.VISIBLE else View.GONE
-        }
-
-        listFooterBar.removeAllViews()
-        listFooterBar.visibility = View.GONE
-        content = if (showList) listControls else normalContent
-        listEntries = emptyList()
-        liveDriveCard = null
-        homeLive = null
-        content.removeAllViews()
-
-        if (!granted() && page != "Home") {
-            content.addView(
-                UiKit.emptyCard(
-                    this,
-                    R.drawable.ic_storage_outline,
-                    "File access required",
-                    "Allow all-files access in Android Settings to view and manage your files.",
-                    ctaLabel = "Allow file access",
-                    onCta = { allowed() }
-                )
-            )
-        } else if (openedGroup != null) {
-            groupsPage()
-        } else {
-            when (page) {
-                "Files" -> browse()
-                "Search" -> searchPage()
-                "Groups" -> groupsPage()
-                "Largest" -> largestPage()
-                "Copies" -> copiesPage()
-                "Cleanup" -> cleanupPage()
-                "Drive" -> drivePage()
-                "Index" -> indexPage()
-                "Goals" -> goalsPage()
-                else -> home()
-            }
-        }
-        publishFileEntries()
-
-        if (snapshot) return
-        if (resetScroll) {
-            pendingListFirst = -1
-            pendingScrollY = 0
-            if (showList) activeFileView().setSelection(0) else scroll.post { scroll.scrollTo(0, 0) }
-        } else if (showList && pendingListFirst >= 0 && listEntries.isNotEmpty()) {
-            val first = pendingListFirst
-            val offset = pendingListOffset
-            val active = activeFileView()
-            val position = first.coerceIn(0, listEntries.lastIndex)
-            fun restoreSelection() {
-                if (listEntries.isNotEmpty() && active === activeFileView()) {
-                    if (active is ListView) active.setSelectionFromTop(position, offset) else active.setSelection(position)
-                }
-            }
-            // Apply before any later rebuild can recapture the old top row.
-            restoreSelection()
-            pendingListFirst = -1
-            active.post { restoreSelection() }
-        } else if (!showList && pendingScrollY > 0) {
-            val y = pendingScrollY
-            scroll.post {
-                val child = scroll.getChildAt(0)
-                if (child != null) {
-                    val maxScroll = (child.height - scroll.height).coerceAtLeast(0)
-                    pendingScrollY = 0
-                    if (maxScroll > 0) scroll.scrollTo(0, y.coerceAtMost(maxScroll))
-                }
-            }
-        }
-    }
-
-    internal fun row(vararg actions: Pair<String, () -> Unit>, primary: Boolean = false) {
-        val bar = UiKit.horizontal(this)
-        actions.forEachIndexed { i, (name, action) ->
-            val b = UiKit.button(this, name, primary = primary && i == 0, action = action)
-            bar.addView(
-                b,
-                LinearLayout.LayoutParams(0, dp(UiKit.CONTROL), 1f).apply { if (i > 0) marginStart = dp(8) }
-            )
-        }
-        content.addView(bar, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
-    }
-
-    internal fun card(): LinearLayout = UiKit.card(this).also {
-        content.addView(it, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
-    }
-
-    /** Returns the description line, if there is one, so a page can update it in place. */
-    internal fun section(name: String, description: String? = null, target: LinearLayout = content): TextView? {
-        target.addView(UiKit.label(this, name, 14.5f, UiKit.INK, bold = true).apply {
-            setPadding(dp(2), dp(8), 0, dp(4))
-        })
-        if (description.isNullOrBlank()) return null
-        val line = UiKit.label(this, description, 12f, UiKit.MUTED).apply {
-            setPadding(dp(2), 0, 0, dp(8))
-        }
-        target.addView(line)
-        return line
-    }
 
     /** What Storage shows that the file scan and text search change, kept so their updates change these views instead of the page. */
     internal class HomeLive(
@@ -1737,13 +1144,6 @@ class RecoveryActivity : Activity() {
 
     /** Name medium weight, like a desktop file list; bold everywhere read as a toy. */
     internal val rowNameFace: Typeface by lazy { Typeface.create("sans-serif-medium", Typeface.NORMAL) }
-
-    internal fun counted(n: Long, singular: String): String {
-        val word = if (n == 1L) singular else "${singular}s"
-        return "${WorkStatus.count(n)} $word"
-    }
-
-    internal fun counted(n: Int, singular: String): String = counted(n.toLong(), singular)
 
     /**
      * How a file scan starts. Launch only checks for changes: listing all ~18k folders of a big phone again
@@ -1819,138 +1219,6 @@ class RecoveryActivity : Activity() {
     // Local file management & ordinary Android sharing
     // -------------------------------------------------------------------------
 
-    internal fun ui(action: () -> Unit) {
-        runOnUiThread { if (!tearingDown && !isDestroyed && !isFinishing) action() }
-    }
-
-    internal fun update(message: String) {
-        ui { setStatus(message, statusUsesAi) }
-    }
-
-    internal fun runLaneTask(
-        lane: TaskLane,
-        initialMessage: String = "Working…",
-        ai: Boolean = false,
-        onFinish: (() -> Unit)? = null,
-        action: (progress: (String) -> Unit) -> Unit
-    ) {
-        runLaneTaskWithNext(lane, initialMessage, ai, onFinish) { progress ->
-            action(progress)
-            null
-        }
-    }
-
-    internal fun runLaneTaskWithNext(
-        lane: TaskLane,
-        initialMessage: String = "Working…",
-        ai: Boolean = false,
-        onFinish: (() -> Unit)? = null,
-        deviceSearch: Boolean = false,
-        action: (progress: (String) -> Unit) -> (() -> Unit)?
-    ) {
-        val state = laneState(lane)
-        if (state.busy) return
-        if (lane == TaskLane.INDEX) cancelAutomaticIndex()
-        val taskGen: Long
-        synchronized(state) {
-            if (state.busy) return
-            taskGen = ++state.generation
-            state.busy = true
-            state.cancelled = false
-            state.thread = null
-            state.future = null
-            state.message = initialMessage
-            state.ai = ai
-            state.deviceSearch = deviceSearch
-            state.onCleanup = onFinish
-        }
-        refreshWork()
-        if (page in taskGatedPages || (page == "Groups" && lane == TaskLane.ANALYSIS)) render(false)
-        synchronized(state) {
-            if (state.generation != taskGen || state.cancelled) return
-            state.future = laneExecutor(lane).submit {
-                val canStart = synchronized(state) {
-                    if (state.cancelled || state.generation != taskGen) {
-                        false
-                    } else {
-                        state.thread = Thread.currentThread()
-                        true
-                    }
-                }
-                if (!canStart) return@submit
-                var continuation: (() -> Unit)? = null
-                var wasInterrupted = false
-                val progress: (String) -> Unit = { msg ->
-                    ui {
-                        if (state.busy && state.generation == taskGen && !state.cancelled) {
-                            state.message = msg
-                            refreshWork()
-                        }
-                    }
-                }
-                try {
-                    continuation = action(progress)
-                } catch (_: InterruptedException) {
-                    wasInterrupted = true
-                    ui {
-                        if (state.generation == taskGen) {
-                            setAutomaticIndexPaused(true)
-                            setStatus(if (lane == TaskLane.INDEX) WorkStatus.PAUSED else "Stopped")
-                        }
-                    }
-                } catch (e: Throwable) {
-                    val msg = if (e is OutOfMemoryError) {
-                        "Stopped: too many files to do this at once. Pick a smaller folder."
-                    } else {
-                        e.message ?: e.javaClass.simpleName
-                    }
-                    ui {
-                        if (state.generation == taskGen) {
-                            setStatus(msg)
-                        }
-                    }
-                } finally {
-                    val cancelled = synchronized(state) {
-                        if (state.thread === Thread.currentThread()) state.thread = null
-                        state.cancelled || wasInterrupted || state.generation != taskGen
-                    }
-                    Thread.interrupted()
-                    val next = if (cancelled) null else continuation
-                    ui {
-                        var cleanup: (() -> Unit)? = null
-                        val stillOwner = synchronized(state) {
-                            if (state.generation != taskGen) {
-                                false
-                            } else {
-                                state.busy = false
-                                state.future = null
-                                state.message = ""
-                                state.ai = false
-                                cleanup = state.onCleanup
-                                state.onCleanup = null
-                                true
-                            }
-                        }
-                        if (!stillOwner) return@ui
-                        cleanup?.invoke()
-                        if (cancelled && !wasInterrupted) {
-                            if (lane == TaskLane.INDEX) setAutomaticIndexPaused(true)
-                            setStatus(if (lane == TaskLane.INDEX) WorkStatus.PAUSED else "Stopped")
-                        }
-                        refreshWork()
-                        next?.invoke()
-                        if (page in taskGatedPages || (page == "Groups" && lane == TaskLane.ANALYSIS)) {
-                            render(false)
-                        }
-                        if (!cancelled && !automaticIndexPaused && automaticIndexNeeded) {
-                            scheduleAutomaticIndex()
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     @Deprecated("Use platform back dispatch")
     override fun onBackPressed() {
         if (openedGroup != null) {
@@ -1987,7 +1255,7 @@ class RecoveryActivity : Activity() {
         tearingDown = true
         DriveTransferService.removeListener(driveTransferListener)
         ClaudeMeter.removeListener(claudeMeterListener)
-        if (::claudePill.isInitialized) claudePill.stop()
+        if (isClaudePillInitializedForUi()) claudePill.stop()
         resultHandler.removeCallbacks(claudeTicker)
         phoneStatusHandler.removeCallbacks(phoneStatusTick)
         phoneStatusHandler.removeCallbacks(screenPictureRun)
@@ -2022,6 +1290,10 @@ class RecoveryActivity : Activity() {
     internal fun isKeysInitializedForUi() = ::keys.isInitialized
 
     internal fun isLiveDriveBannerInitializedForUi() = ::liveDriveBanner.isInitialized
+
+    internal fun isContentInitializedForUi() = ::content.isInitialized
+    internal fun isOverflowButtonInitializedForUi() = ::overflowButton.isInitialized
+    internal fun isStatusStripInitializedForUi() = ::statusStrip.isInitialized
 
     companion object {
         /** Behind a drawn dialog, like the dim behind a real one. */

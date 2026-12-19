@@ -333,8 +333,7 @@ class LocalScreenshots {
             s.tap("Select folder Archive_2007")
             s.shot("files-busy-selected")
             // Same state as Cory's Dec 17 phone screenshot: a finished-result line under the header.
-            RecoveryActivity::class.java.getDeclaredMethod("setStatus", String::class.java, Boolean::class.javaPrimitiveType)
-                .apply { isAccessible = true }.invoke(s.activity, "Deleted 12 of 12 folders (40 nested files) · 2.10 GB", false)
+            s.activity.setStatus("Deleted 12 of 12 folders (40 nested files) · 2.10 GB", false)
             s.shot("files-busy-selected-result")
             s.tap("Clear selection")
             s.tap("Back")
