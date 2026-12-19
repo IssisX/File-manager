@@ -5,6 +5,7 @@ import android.app.AlertDialog
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.net.Uri
+import android.view.Gravity
 import android.widget.CheckBox
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -29,7 +30,8 @@ object SettingsUi {
         autoReadOn: Boolean = true,
         onAutoReadChanged: (Boolean) -> Unit = {},
         onScreenPicturesOn: () -> Unit = {},
-        onScreenPicturesOff: () -> Unit = {}
+        onScreenPicturesOff: () -> Unit = {},
+        onOpenClaudeCosts: () -> Unit = {}
     ): AlertDialog {
         val outer = UiKit.vertical(activity).apply {
             setPadding(UiKit.dp(activity, 14), 0, UiKit.dp(activity, 14), UiKit.dp(activity, 6))
@@ -160,16 +162,36 @@ object SettingsUi {
 
         // 3. Optional paid Claude AI organization & goal planning
         val aiCard = addSection()
-        aiCard.addView(UiKit.label(activity, "Claude AI (optional · paid API)", 15f, UiKit.INK, bold = true))
+        aiCard.addView(UiKit.label(activity, "Claude (optional · paid)", 15f, UiKit.INK, bold = true))
         aiCard.addView(
             UiKit.label(
                 activity,
-                if (keys.configured()) "A Claude key is saved on this phone. You pick the model and approve each cost in the Goal planner."
-                else "Plans on this phone are free. Add a key only if you want paid Claude. You pick the model in the Goal planner.",
+                if (keys.configured()) "A Claude key is saved on this phone. Claude runs only for Goal plan refining and Claude groups, after you approve the cost."
+                else "Everything else is free on this phone. Add a key only if you want Claude for Goal plan refining or Claude groups.",
                 12f,
                 UiKit.MUTED
-            ).apply { setPadding(0, UiKit.dp(activity, 3), 0, UiKit.dp(activity, 10)) }
+            ).apply { setPadding(0, UiKit.dp(activity, 3), 0, UiKit.dp(activity, 6)) }
         )
+        // What Claude has cost, one tap from the full list.
+        val spent = ClaudeMeter.totals()
+        val spendRow = UiKit.horizontal(activity).apply { gravity = Gravity.CENTER_VERTICAL }
+        spendRow.addView(
+            UiKit.label(
+                activity,
+                "Spent: ${ClaudeMeter.money(spent.monthUsd)} this month · ${ClaudeMeter.money(spent.allUsd)} all time",
+                12.5f,
+                UiKit.INK
+            ),
+            LinearLayout.LayoutParams(0, -2, 1f)
+        )
+        spendRow.addView(
+            UiKit.button(activity, "See costs", primary = false, raised = true) {
+                dialogRef[0]?.dismiss()
+                onOpenClaudeCosts()
+            },
+            LinearLayout.LayoutParams(-2, UiKit.dp(activity, UiKit.CONTROL)).apply { marginStart = UiKit.dp(activity, 8) }
+        )
+        aiCard.addView(spendRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UiKit.dp(activity, 4) })
         // The Haiku/Sonnet/Opus choice and prices live only in the Goal planner, next to the run they price.
         val input = UiKit.styledInput(
             activity,

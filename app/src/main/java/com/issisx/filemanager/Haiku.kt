@@ -288,9 +288,20 @@ object Haiku {
     fun execute(plan: Plan, key: String, transport: Transport = HttpsTransport): Result {
         require(key.isNotBlank()) { "Enter an Anthropic API key" }
         val start = System.nanoTime()
-        val (status, body) = transport.post(ENDPOINT, key, plan.payload)
+        val (reply, runId) = ClaudeMeter.track(ClaudeMeter.Feature.GROUPS, plan.model, UiKit.plural(plan.candidates.size, "file")) {
+            transport.post(ENDPOINT, key, plan.payload)
+        }
+        val (status, body) = reply
         require(status == 200) { formatHttpError(status, body) }
-        return parse(plan, body).copy(elapsedMs = (System.nanoTime() - start) / 1_000_000)
+        return usableOrNote(runId) { parse(plan, body) }.copy(elapsedMs = (System.nanoTime() - start) / 1_000_000)
+    }
+
+    /** A paid reply that can't be used stays charged in the ledger, with a note saying so. */
+    private inline fun <T> usableOrNote(runId: Long, parse: () -> T): T = try {
+        parse()
+    } catch (e: Exception) {
+        ClaudeMeter.annotate(runId, "Charged, but the reply couldn't be used")
+        throw e
     }
 
     // -------------------------------------------------------------------------
@@ -540,13 +551,17 @@ Rules:
     fun executeGoalPlan(
         request: GoalPlanRequest,
         key: String,
-        transport: Transport = HttpsTransport
+        transport: Transport = HttpsTransport,
+        label: String = UiKit.plural(request.candidates.size, "file")
     ): GoalPlanResponse {
         require(key.isNotBlank()) { "Add your Anthropic API key in Settings" }
         val start = System.nanoTime()
-        val (status, body) = transport.post(ENDPOINT, key, request.payload)
+        val (reply, runId) = ClaudeMeter.track(ClaudeMeter.Feature.GOAL_PLAN, request.model, label) {
+            transport.post(ENDPOINT, key, request.payload)
+        }
+        val (status, body) = reply
         require(status == 200) { formatHttpError(status, body) }
-        return parseGoalPlan(request, body).copy(elapsedMs = (System.nanoTime() - start) / 1_000_000)
+        return usableOrNote(runId) { parseGoalPlan(request, body) }.copy(elapsedMs = (System.nanoTime() - start) / 1_000_000)
     }
 
     private fun extractTextBlocks(response: JSONObject): String {

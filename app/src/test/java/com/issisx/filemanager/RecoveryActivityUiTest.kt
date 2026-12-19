@@ -93,6 +93,7 @@ class RecoveryActivityUiTest {
 
     @After
     fun tearDown() {
+        ClaudeMeter.resetForTest()
         DriveTransferService.resetForTest()
         FileCatalog.resetForTest()
         val ctx = ApplicationProvider.getApplicationContext<Context>()
@@ -850,6 +851,164 @@ class RecoveryActivityUiTest {
         } finally {
             release.countDown()
             ApiKeyStore.keyOverrideForTest = null
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w420dp-h800dp-xhdpi")
+    fun claudeLightShowsOnOffOnEveryScreenAndTheSheetListsWhatEachRequestCost() {
+        ApiKeyStore.keyOverrideForTest = "sk-ant-test"
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        try {
+            val activity = controller.get()
+            val decor = activity.window.decorView
+            val home = waitForText(activity, decor, 840, 1600) { it.contains("Claude groups") }
+            assertTrue("Off at launch, on Storage: $home", home.contains("Claude off"))
+            assertFalse(home.contains("Claude on"))
+
+            // A paid run: on from approval until the reply is back, on whatever page is open.
+            activity.haikuTransportForTest = object : Haiku.Transport {
+                override fun post(url: String, apiKey: String, payload: String): Pair<Int, String> {
+                    entered.countDown()
+                    release.await(10, TimeUnit.SECONDS)
+                    val n = org.json.JSONObject(org.json.JSONObject(payload).getJSONArray("messages").getJSONObject(0).getString("content"))
+                        .getJSONArray("files").length()
+                    val inner = org.json.JSONObject().put("groups", org.json.JSONArray().put(
+                        org.json.JSONObject().put("title", "Everything").put("reason", "All files.").put("refs", org.json.JSONArray((1..n).toList()))
+                    )).toString()
+                    return 200 to org.json.JSONObject().put("stop_reason", "end_turn")
+                        .put("content", org.json.JSONArray().put(org.json.JSONObject().put("type", "text").put("text", inner)))
+                        .put("usage", org.json.JSONObject().put("input_tokens", 50_000).put("output_tokens", 4_000)).toString()
+                }
+            }
+            clickRow(decor, "Claude groups")
+            waitForText(activity, decor, 840, 1600) { it.contains("Organize with Haiku") }
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Organize with Haiku" }.performClick()
+            val approval = run {
+                val deadline = System.currentTimeMillis() + 5_000L
+                var d: AlertDialog? = null
+                while (System.currentTimeMillis() < deadline) {
+                    Shadows.shadowOf(activity.mainLooper).idle()
+                    d = ShadowAlertDialog.getLatestAlertDialog()
+                    if (d != null && d.isShowing && Shadows.shadowOf(d).title.toString() == "Organize with Haiku") break
+                    Thread.sleep(25)
+                }
+                d!!
+            }
+            val approvalTexts = visibleTexts(approval.window!!.decorView)
+            assertTrue("Approval shows what Claude already cost: $approvalTexts",
+                approvalTexts.any { it.contains("Spent on Claude so far: $0.00 today · $0.00 this month.") })
+            approval.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+            var started = false
+            val startDeadline = System.currentTimeMillis() + 5_000L
+            while (!started && System.currentTimeMillis() < startDeadline) {
+                Shadows.shadowOf(activity.mainLooper).idle()
+                started = entered.await(25, TimeUnit.MILLISECONDS)
+            }
+            assertTrue("Claude request started", started)
+            val on = waitForText(activity, decor, 840, 1600) { it.contains("Claude on") }
+            assertTrue("On while Claude answers: $on", on.contains("Claude on") && !on.contains("Claude off"))
+            // Another page: still on.
+            activity.openPageForTest("Files")
+            val onFiles = waitForText(activity, decor, 840, 1600) { it.contains("Claude on") }
+            assertTrue("Still on in Files: $onFiles", onFiles.contains("Claude on"))
+
+            // The sheet while it runs: says so, with Stop.
+            val liveSheet = activity.showClaudeSheet()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            val liveTexts = visibleTexts(liveSheet.window!!.decorView)
+            assertTrue("Sheet says it's on: $liveTexts", liveTexts.contains("Claude is on"))
+            assertTrue("Sheet names what runs: $liveTexts", liveTexts.any { it.startsWith("Claude groups · Haiku · ") && it.contains("\nWaiting for Claude's answer · ") })
+            assertTrue("Sheet can stop it: $liveTexts", liveTexts.contains("Stop"))
+            assertTrue("The request in progress is listed: $liveTexts", liveTexts.any { it.startsWith("3 files\nNow · waiting for the answer") })
+            assertFalse("Not 'none yet' while one runs: $liveTexts", liveTexts.any { it.startsWith("None yet") })
+            assertTrue("Sheet says what is free: $liveTexts", liveTexts.any { it.startsWith("Finding files, every search") })
+            liveSheet.dismiss()
+
+            release.countDown()
+            val off = waitForText(activity, decor, 840, 1600) { it.contains("Claude off") }
+            assertTrue("Off once the reply is back: $off", off.contains("Claude off") && !off.contains("Claude on"))
+
+            // The sheet after: the request and its cost from Anthropic's token counts.
+            val sheet = activity.showClaudeSheet()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            val texts = visibleTexts(sheet.window!!.decorView)
+            val usd = Haiku.actualUsd(Haiku.ClaudeModel.HAIKU, 50_000, 4_000)
+            assertEquals(0.007, usd, 1e-9)
+            assertTrue("Off with nothing charging: $texts", texts.contains("Claude is off") && texts.any { it.startsWith("Nothing is being sent or charged") })
+            assertTrue("Today's total: $texts", texts.count { it == "$0.0070" } >= 4) // today, month, all time, the row
+            assertTrue("Row names the feature and model: $texts", texts.contains("Claude groups · Haiku"))
+            assertTrue("Row shows Anthropic's token counts: $texts", texts.any { it.contains("50,000 in / 4,000 out tokens") })
+            assertTrue("Says when counting started: $texts", texts.any { it.startsWith("Counted since ") })
+            assertFalse("No Stop when off: $texts", texts.contains("Stop"))
+            sheet.dismiss()
+
+            // A refused request is listed as not charged and adds nothing.
+            activity.haikuTransportForTest = object : Haiku.Transport {
+                override fun post(url: String, apiKey: String, payload: String): Pair<Int, String> =
+                    401 to "{\"error\":{\"message\":\"invalid x-api-key\"}}"
+            }
+            activity.openPageForTest("Groups")
+            waitForText(activity, decor, 840, 1600) { it.contains("Organize with Haiku") }
+            collectViews(decor).filterIsInstance<Button>().first { it.text == "Organize with Haiku" }.performClick()
+            val second = run {
+                val deadline = System.currentTimeMillis() + 5_000L
+                var d: AlertDialog? = null
+                while (System.currentTimeMillis() < deadline) {
+                    Shadows.shadowOf(activity.mainLooper).idle()
+                    d = ShadowAlertDialog.getLatestAlertDialog()
+                    if (d != null && d !== approval && d.isShowing && Shadows.shadowOf(d).title.toString() == "Organize with Haiku") break
+                    Thread.sleep(25)
+                }
+                d!!
+            }
+            second.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+            waitForText(activity, decor, 840, 1600) { it.contains("Claude didn't finish") }
+            val after = activity.showClaudeSheet()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            val afterTexts = visibleTexts(after.window!!.decorView)
+            assertTrue("Refused request listed as not charged: $afterTexts", afterTexts.any { it.contains("Error 401 · key rejected · not charged") })
+            assertTrue("Total unchanged: $afterTexts", afterTexts.count { it == "$0.0070" } >= 3)
+            after.dismiss()
+        } finally {
+            release.countDown()
+            ApiKeyStore.keyOverrideForTest = null
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w320dp-h700dp-xhdpi")
+    fun claudeSheetWithNoKeySaysNotSetUp() {
+        val controller = Robolectric.buildActivity(RecoveryActivity::class.java).create().also { it.get().automaticIndexDownloadModelForTest = false }.start().resume()
+        try {
+            val activity = controller.get()
+            val decor = activity.window.decorView
+            val home = waitForText(activity, decor, 640, 1400) { it.contains("Claude groups") }
+            assertTrue("The cover screen's short form: $home", home.contains("off"))
+            val pill = collectViews(decor).filterIsInstance<TextView>().first { it.text == "off" }.parent as View
+            assertEquals("Claude is off. Nothing is being charged. Tap for Claude costs.", pill.contentDescription)
+            val sheet = activity.showClaudeSheet()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            val texts = visibleTexts(sheet.window!!.decorView)
+            assertTrue("No key: $texts", texts.any { it.startsWith("Not set up: no Claude key is saved") })
+            assertTrue("Offers the way to set it up: $texts", texts.contains("Add a Claude key in Settings"))
+            assertTrue("Empty list says so: $texts", texts.any { it.startsWith("None yet.") })
+            assertTrue("Zero totals: $texts", texts.count { it == "$0.00" } == 3)
+            sheet.dismiss()
+            // Settings shows the same totals, one tap from the sheet.
+            collectViews(decor).first { it.contentDescription == "Settings" }.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            val settings = ShadowAlertDialog.getLatestAlertDialog()
+            val st = visibleTexts(settings.window!!.decorView)
+            assertTrue("Settings spend line: $st", st.contains("Spent: $0.00 this month · $0.00 all time"))
+            collectViews(settings.window!!.decorView).filterIsInstance<Button>().first { it.text == "See costs" }.performClick()
+            Shadows.shadowOf(activity.mainLooper).idle()
+            assertEquals("Claude costs", Shadows.shadowOf(ShadowAlertDialog.getLatestAlertDialog()).title.toString())
+        } finally {
             controller.pause().stop().destroy()
         }
     }
