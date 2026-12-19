@@ -80,7 +80,9 @@ object PhoneStatus {
         val checkRelisted: Int? = null,
         /** The last folder listing in this run of the app: folders listed and time taken. */
         val listedFolders: Long? = null,
-        val listedMs: Long? = null
+        val listedMs: Long? = null,
+        /** [ClaudeMeter.statusLine]: on/off and dollar totals, numbers and fixed words only. */
+        val claudeSpend: String? = null
     )
 
     private val SAFE_WORD = Regex("[^A-Za-z0-9 ._-]")
@@ -196,6 +198,7 @@ object PhoneStatus {
         lines += "Drive transfer running: ${yesNo(f.driveTransferRunning)}"
         lines += "Screen pictures: " + (f.screenPicturesWords ?: if (f.screenPicturesOn) "on" else "off")
         lines += "Goal plans: ${f.goalPlans}, Claude batches done ${f.claudeBatchesDone}, Claude key saved ${yesNo(f.claudeKeySaved)}"
+        f.claudeSpend?.let { lines += it }
         lines += "Last crash: " + if (f.lastCrashTypes.isEmpty()) "none saved" else {
             f.lastCrashTypes.joinToString(" caused by ") + (f.lastCrashAtMillis?.let { " at ${day(it)}" } ?: "")
         }

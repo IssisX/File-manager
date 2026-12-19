@@ -315,6 +315,11 @@ class LocalScreenshots {
             Thread.sleep(1500)
             s.waitFor("startup scan", 30) { s.texts().none { it.startsWith("Scanning") } }
             s.shot("storage")
+            // The Claude light's sheet before any key or use.
+            s.tap(ClaudeUi.OFF_DESCRIPTION)
+            s.waitText("Claude costs")
+            s.shot("claude-costs-nokey")
+            s.tap("Close")
             s.scrollMain(1f)
             s.shot("storage-lower")
             s.scrollMain(0f)
@@ -450,6 +455,10 @@ class LocalScreenshots {
                 s.waitFor("Claude request") { entered.count == 0L }
                 s.waitFor("Claude status") { s.texts().any { it.startsWith("Claude batch 1") } }
                 s.shot("goals-claude-running")
+                s.tap(ClaudeUi.ON_DESCRIPTION)
+                s.waitText("Claude is on")
+                s.shot("claude-costs-live")
+                s.tap("Close")
                 s.tap("Activity")
                 s.waitText("Claude (paid)")
                 s.shot("activity-claude")
@@ -458,6 +467,10 @@ class LocalScreenshots {
                 release.countDown()
                 s.waitFor("Claude done", 30) { s.texts().any { it.startsWith("Consolidated") } }
                 s.shot("goals-claude-done")
+                s.tap(ClaudeUi.OFF_DESCRIPTION)
+                s.waitText("Claude costs")
+                s.shot("claude-costs")
+                s.tap("Close")
                 s.tap("‹ All plans")
             } catch (e: Throwable) {
                 println("CLAUDE FLOW SKIPPED: ${e.message}"); s.shot("goals-claude-failed")
@@ -526,6 +539,17 @@ class LocalScreenshots {
                     release.countDown()
                     s.waitText("Large media to offload", 30)
                     s.shot("groups-result")
+                    // A refused request and one that got no reply, as the list shows them.
+                    ClaudeMeter.track(ClaudeMeter.Feature.GROUPS, Haiku.ClaudeModel.SONNET, "40 files") { 401 to "{}" }
+                    runCatching {
+                        ClaudeMeter.track(ClaudeMeter.Feature.GOAL_PLAN, Haiku.ClaudeModel.HAIKU, "batch 4 · 40 files") {
+                            throw java.net.SocketTimeoutException("read")
+                        }
+                    }
+                    s.tap(ClaudeUi.OFF_DESCRIPTION)
+                    s.waitText("Claude costs")
+                    s.shot("claude-costs-mixed")
+                    s.tap("Close")
                 } catch (e: Throwable) {
                     println("GROUPS FLOW SKIPPED: ${e.message}"); s.shot("groups-flow-failed")
                 } finally {

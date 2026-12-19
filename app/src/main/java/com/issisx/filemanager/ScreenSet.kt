@@ -38,7 +38,8 @@ object ScreenSet {
         Step(9, "Search inside files", "Index"),
         Step(10, "Transfers", "Drive"),
         Step(11, "Activity", null),
-        Step(12, "Settings", null)
+        Step(12, "Settings", null),
+        Step(13, ClaudeUi.SHEET_WORD, null)
     )
 
     /** A screen size to draw at: the app window in pixels and dp. */
