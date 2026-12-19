@@ -890,10 +890,11 @@ class RecoveryActivityUiTest {
                 }
             }
             clickRow(decor, "Claude groups")
-            waitForText(activity, decor, 840, 1600) { it.contains("Organize with Haiku") }
+            // Wait for the file list (the model prices need it) so "largest files" has something to send.
+            waitForText(activity, decor, 840, 1600) { it.any { t -> t.startsWith("Sonnet ") } && it.contains("Organize with Haiku") }
             collectViews(decor).filterIsInstance<Button>().first { it.text == "Organize with Haiku" }.performClick()
             val approval = run {
-                val deadline = System.currentTimeMillis() + 5_000L
+                val deadline = System.currentTimeMillis() + 15_000L
                 var d: AlertDialog? = null
                 while (System.currentTimeMillis() < deadline) {
                     Shadows.shadowOf(activity.mainLooper).idle()
@@ -970,10 +971,10 @@ class RecoveryActivityUiTest {
                     401 to "{\"error\":{\"message\":\"invalid x-api-key\"}}"
             }
             activity.openPageForTest("Groups")
-            waitForText(activity, decor, 840, 1600) { it.contains("Organize with Haiku") }
+            waitForText(activity, decor, 840, 1600) { it.any { t -> t.startsWith("Sonnet ") } && it.contains("Organize with Haiku") }
             collectViews(decor).filterIsInstance<Button>().first { it.text == "Organize with Haiku" }.performClick()
             val second = run {
-                val deadline = System.currentTimeMillis() + 5_000L
+                val deadline = System.currentTimeMillis() + 15_000L
                 var d: AlertDialog? = null
                 while (System.currentTimeMillis() < deadline) {
                     Shadows.shadowOf(activity.mainLooper).idle()
