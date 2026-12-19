@@ -540,7 +540,10 @@ class RobotWalk:
                   required=False, settle_busy=False)
         self.quiet_tap("Close")
         self.step("files-root", lambda: d.tap("Files"), "DCIM", timeout=120)
-        self.step("files-download", lambda: d.tap("Download", scroll=True), "Photos_backup.zip",
+        # Names that sort to the top of Download, so they are on screen without scrolling.
+        self.step("files-download", lambda: d.tap("Download", scroll=True),
+                  lambda labels: any(x in ("Game-Assets-Pack", "Android_Studio_Backup.tar", "download_00000.bin")
+                                     for x in labels),
                   timeout=120, fling=True)
         self.step("files-camera-grid", lambda: (d.tap("Files"), d.shell("input", "keyevent", "KEYCODE_BACK"),
                                                 d.tap("DCIM", scroll=True), d.tap("Camera", scroll=True),
@@ -712,8 +715,19 @@ def robot(device, out, profile="both"):
                     and s["epoch_start"] - 0.5 <= x[0] <= s["epoch_end"] + 0.5]
             s["skipped_frames"] = sum(x[1] for x in mine)
             s["longest_frame_ms"] = max((x[2] for x in mine), default=0)
-        crash = [l for l in log.splitlines() if "FATAL EXCEPTION" in l or "ANR in " + PKG in l
-                 or ("AndroidRuntime" in l and PKG in l) or "OutOfMemoryError" in l]
+        # Only this app's crashes count; another emulator process crashing is not our failure.
+        lines = log.splitlines()
+        app_pids = {w.pid for w in walks if w.pid}
+        crash = []
+        for i, l in enumerate(lines):
+            if "FATAL EXCEPTION" in l and any(f"Process: {PKG}," in x for x in lines[i + 1:i + 4]):
+                crash.extend(lines[i:i + 4])
+            elif "ANR in " + PKG in l:
+                crash.append(l)
+            elif "OutOfMemoryError" in l:
+                m = re.match(r"\s*\d+\.\d+\s+(\d+)\s", l)
+                if m and m.group(1) in app_pids:
+                    crash.append(l)
         report["crash_lines"] = crash[:40]
         report["steps"] = steps
         findings = []
