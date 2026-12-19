@@ -353,33 +353,54 @@ class FileCatalog(context:Context,private val databaseName:String="file_catalog.
             buildList{while(c.moveToNext())add(item(c.getString(0),c.getLong(1),c.getLong(2)))}
         }
     }
+    /**
+     * Every catalog row in scope, read in short pages. One cursor over ~245k rows is slow on a phone: each
+     * time Android refills its 2 MB cursor window it runs the query again from the first row and steps past
+     * everything already read, so the reads grow with the square of the row count. Pages that each fit one
+     * window, continued from the last key, read every row once.
+     */
     fun snapshot(scope:Recovery.SearchScope=Recovery.SearchScope()):Recovery.Snapshot {
         active()
         val start=System.nanoTime()
+        val db=readableDatabase
         val items=ArrayList<Recovery.Item>()
-        val args=ArrayList<String>(2)
-        val sql=buildString {
-            append("SELECT path,bytes,modified FROM files")
-            if(!scope.recursive) {
-                append(" WHERE parent=?")
-                args.add(scope.folder)
-            } else if(scope.folder.isNotEmpty()) {
-                append(" WHERE path>=? AND path<?")
-                args.add(scope.folder+"/")
-                args.add(scope.folder+"0")
-            }
+        // A folder and everything under it is a range of the path index, so it pages by path; the whole
+        // catalog and a single folder (parent index) page by rowid. Each keeps the order it had before.
+        val byPath=scope.recursive&&scope.folder.isNotEmpty()
+        val sql=when {
+            byPath->"SELECT path,bytes,modified,rowid FROM files WHERE path>? AND path<? ORDER BY path LIMIT $SNAPSHOT_PAGE"
+            !scope.recursive->"SELECT path,bytes,modified,rowid FROM files WHERE parent=? AND rowid>? ORDER BY rowid LIMIT $SNAPSHOT_PAGE"
+            else->"SELECT path,bytes,modified,rowid FROM files WHERE rowid>? ORDER BY rowid LIMIT $SNAPSHOT_PAGE"
         }
-        readableDatabase.rawQuery(sql,args.toTypedArray()).use{c->
-            var visited=0L
-            while(c.moveToNext()){
-                if(visited++%256L==0L&&Thread.currentThread().isInterrupted)throw InterruptedException()
-                val p=c.getString(0)
-                if(scope.includes(p))items.add(item(p,c.getLong(1),c.getLong(2)))
+        var lastPath=scope.folder+"/"
+        var lastRow=0L
+        var visited=0L
+        while(true) {
+            val args=when {
+                byPath->arrayOf(lastPath,scope.folder+"0")
+                !scope.recursive->arrayOf(scope.folder,lastRow.toString())
+                else->arrayOf(lastRow.toString())
             }
+            var rows=0
+            db.rawQuery(sql,args).use{c->
+                while(c.moveToNext()){
+                    if(visited++%256L==0L&&Thread.currentThread().isInterrupted)throw InterruptedException()
+                    rows++
+                    val p=c.getString(0)
+                    lastPath=p
+                    lastRow=c.getLong(3)
+                    if(scope.includes(p))items.add(item(p,c.getLong(1),c.getLong(2)))
+                }
+            }
+            if(rows<SNAPSHOT_PAGE)break
         }
-        return Recovery.Snapshot(base,items,summary().skipped,(System.nanoTime()-start)/1_000_000)
+        // Only the skipped-folder count is needed; summary() would also total every file row.
+        val skipped=scalar(db,"SELECT coalesce(sum(skipped),0) FROM dirs")
+        return Recovery.Snapshot(base,items,skipped,(System.nanoTime()-start)/1_000_000)
     }
     companion object {
+        /** Rows per snapshot page: well inside one 2 MB cursor window even for long paths. */
+        internal const val SNAPSHOT_PAGE=4000
         @Volatile private var instance:FileCatalog?=null
         fun get(context:Context):FileCatalog=instance ?: synchronized(this){instance ?: FileCatalog(context).also{instance=it}}
         internal fun resetForTest() { synchronized(this) { instance?.close(); instance = null } }
