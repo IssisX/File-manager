@@ -41,6 +41,7 @@ class DriveOffload(
         private const val STATUS_PROP = "fm_kind"
         private const val STATUS_VALUE = "phone_status"
         private const val SCREEN_VALUE_PREFIX = "screen_picture_"
+        private const val SCREEN_SET_VALUE = "screen_set"
         private const val FOLDER_MIME = "application/vnd.google-apps.folder"
         /** Up to 20,000 folders are read for name search before it says the search was partial. */
         private const val MAX_FOLDER_INDEX_PAGES = 20
@@ -911,6 +912,122 @@ class DriveOffload(
             beforeSend = stillAllowed
         )
         return if (r.code == 409) fileId else id(ok(r).getString("id")).also { require(it == fileId) { "Unexpected Drive file ID" } }
+    }
+
+    data class ScreenSetResult(val sent: Int, val unchanged: Int, val skippedShared: Int, val trashed: Int)
+
+    /**
+     * Saves an "every screen" set ([ScreenSet]) into the phone status folder: each picture replaces the
+     * app-made file of the same name in place, a picture whose bytes match [unchangedNames] and already
+     * exists is not sent again, and set files of the same [sizes] that this set no longer has (a screen
+     * got shorter) are moved to the trash. Never sends into a shared folder; a shared file is left alone.
+     * [allowed] is checked right before every request that carries a picture, retries included.
+     */
+    fun writeScreenSet(
+        pictures: List<Pair<String, ByteArray>>,
+        sizes: Set<String>,
+        unchangedNames: Set<String> = emptySet(),
+        allowed: () -> Boolean = { true }
+    ): ScreenSetResult {
+        pictures.forEach { (name, bytes) ->
+            require(ScreenSet.isSafeName(name) && ScreenSet.sizeOf(name) in sizes) { "Picture name failed the privacy check" }
+            require(bytes.isNotEmpty()) { "Empty picture" }
+        }
+        val stillAllowed = { if (!allowed()) throw ScreenPicturesOffException() }
+        stillAllowed()
+        val folderId = ensureFolder(PhoneStatus.FOLDER_NAME, STATUS_FOLDER_KEY, null)
+        val folder = ok(requestWithRetry("$API/files/${id(folderId)}?fields=id,shared"))
+        if (!folder.has("shared") || folder.optBoolean("shared", true)) throw SharedDestinationException()
+
+        // Every app-made set file in the folder (a few dozen at most).
+        data class Existing(val id: String, val name: String, val shared: Boolean)
+        val existing = ArrayList<Existing>()
+        val q = "trashed=false and '${id(folderId)}' in parents and " +
+            "appProperties has { key='$STATUS_PROP' and value='$SCREEN_SET_VALUE' }"
+        var pageToken: String? = null
+        val seenTokens = HashSet<String>()
+        do {
+            val token = pageToken?.let { "&pageToken=${URLEncoder.encode(it, "UTF-8")}" } ?: ""
+            val page = ok(requestWithRetry(
+                "$API/files?q=${URLEncoder.encode(q, "UTF-8")}&spaces=drive&fields=nextPageToken,files(id,name,shared)&pageSize=100$token"
+            ))
+            val files = page.optJSONArray("files")
+            for (i in 0 until (files?.length() ?: 0)) {
+                val f = files!!.getJSONObject(i)
+                existing += Existing(id(f.getString("id")), f.optString("name"), !f.has("shared") || f.optBoolean("shared", true))
+            }
+            pageToken = page.optString("nextPageToken").takeIf { it.isNotBlank() && seenTokens.add(it) }
+        } while (pageToken != null)
+        val byName = existing.groupBy { it.name }
+
+        var sent = 0
+        var unchanged = 0
+        var skippedShared = 0
+        for ((name, bytes) in pictures) {
+            val same = byName[name].orEmpty()
+            if (same.any { it.shared }) {
+                skippedShared++
+                continue
+            }
+            val target = same.firstOrNull()
+            if (target != null && name in unchangedNames) {
+                unchanged++
+                continue
+            }
+            if (target != null) {
+                // HttpURLConnection has no PATCH; Google APIs accept POST with a method override.
+                val r = requestWithRetry(
+                    url = "$UPLOAD/${target.id}?uploadType=media&fields=id",
+                    method = "POST",
+                    headers = mapOf("X-HTTP-Method-Override" to "PATCH", "Content-Type" to "image/jpeg"),
+                    body = bytes,
+                    acceptCodes = setOf(404),
+                    beforeSend = stillAllowed
+                )
+                if (r.code != 404) {
+                    require(id(ok(r).getString("id")) == target.id) { "Unexpected Drive file ID" }
+                    sent++
+                    continue
+                }
+            }
+            val fileId = newId()
+            val boundary = "fm_set_${fileId.takeLast(12)}"
+            val meta = JSONObject()
+                .put("id", fileId)
+                .put("name", name)
+                .put("mimeType", "image/jpeg")
+                .put("parents", JSONArray().put(folderId))
+                .put("appProperties", JSONObject().put(STATUS_PROP, SCREEN_SET_VALUE))
+            val r = requestWithRetry(
+                url = "$UPLOAD?uploadType=multipart&fields=id",
+                method = "POST",
+                headers = mapOf("Content-Type" to "multipart/related; boundary=$boundary"),
+                body = multipart(boundary, meta, "image/jpeg", bytes),
+                acceptCodes = setOf(409),
+                beforeSend = stillAllowed
+            )
+            if (r.code != 409) require(id(ok(r).getString("id")) == fileId) { "Unexpected Drive file ID" }
+            sent++
+        }
+
+        // Pictures of these sizes the new set no longer has: to the trash (restorable), never a shared one.
+        val keep = pictures.mapTo(HashSet()) { it.first }
+        var trashed = 0
+        for (old in existing) {
+            if (old.name in keep || old.shared || ScreenSet.sizeOf(old.name) !in sizes) continue
+            val r = requestWithRetry(
+                url = "$API/files/${old.id}?fields=id",
+                method = "POST",
+                headers = mapOf("X-HTTP-Method-Override" to "PATCH", "Content-Type" to "application/json; charset=UTF-8"),
+                body = JSONObject().put("trashed", true).toString().toByteArray(Charsets.UTF_8),
+                acceptCodes = setOf(404)
+            )
+            if (r.code != 404) {
+                ok(r)
+                trashed++
+            }
+        }
+        return ScreenSetResult(sent, unchanged, skippedShared, trashed)
     }
 
     /** The status folder or a picture slot is shared with someone; screen pictures are not sent there. */

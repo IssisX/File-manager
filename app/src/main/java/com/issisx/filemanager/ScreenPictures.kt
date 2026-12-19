@@ -92,7 +92,7 @@ object ScreenPictures {
             problem != null && saved > 0 -> "Last saved ${time.format(Date(saved))} · latest try: $problem"
             problem != null -> "Not saved yet · $problem"
             saved > 0 -> "Last saved ${time.format(Date(saved))}"
-            else -> "On · the next screen you open is saved"
+            else -> "saved as you use the app"
         }
     }
 

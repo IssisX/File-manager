@@ -241,6 +241,7 @@ class RecoveryActivity : Activity() {
         override fun run() {
             writePhoneStatus()
             scheduleScreenPicture()
+            startScreenSet(force = false)
             if (inForeground) phoneStatusHandler.postDelayed(this, PhoneStatus.INTERVAL_MS)
         }
     }
@@ -259,6 +260,47 @@ class RecoveryActivity : Activity() {
     /** Tests: receives (slot, Drive file name, JPEG bytes) instead of Drive. */
     internal var screenPictureSinkForTest: ((Int, String, ByteArray) -> Unit)? = null
     internal fun submitPhoneStatusBarrierForTest(action: () -> Unit): java.util.concurrent.Future<*> = phoneStatusExecutor.submit(action)
+    // "Every screen" set (see ScreenSet): each screen drawn off-screen while the phone is idle, both sizes.
+    private var lastTouchAt = 0L
+    private var screenSetRun: ScreenSetRun? = null
+    private val screenSetStart = Runnable { startScreenSet(force = false) }
+    private val screenSetStep = Runnable { runScreenSetStep() }
+    /** Tests: receives the finished set (name, JPEG) instead of Drive. */
+    internal var screenSetSinkForTest: ((List<Pair<String, ByteArray>>) -> Unit)? = null
+    /** Tests: whether the phone counts as idle (a Robolectric window has no focus or touch history). */
+    internal var screenSetIdleForTest: Boolean? = null
+    internal fun startScreenSetForTest() = startScreenSet(force = true)
+    internal fun screenSetStepsDoneForTest(): Int = screenSetRun?.next ?: 0
+
+    private class ScreenSetRun(val build: Long, val sizes: List<ScreenSet.Size>, val startedAt: Long) {
+        var next = 0
+        var longestMs = 0L
+        var failedSteps = 0
+        /** Stopped before every screen was drawn (app left, switched off): nothing of it is sent. */
+        @Volatile var cancelled = false
+        /** Every screen drawn; saving to Drive is under way and finishes even if the app is left. */
+        var finished = false
+        val pictures: MutableList<Pair<String, ByteArray>> = java.util.Collections.synchronizedList(ArrayList())
+        val total: Int get() = sizes.size * ScreenSet.STEPS.size
+    }
+
+    /** What a drawn screen changes and must put back exactly. */
+    private class SavedScreen(
+        val page: String,
+        val openedGroup: ReviewGroup?,
+        val groupParent: ReviewGroup?,
+        val sortMenuOpen: Boolean,
+        val folderSortMenuOpen: Boolean,
+        val searchOpen: Boolean,
+        val searchOpenPage: String,
+        val pendingScrollY: Int,
+        val pendingListFirst: Int,
+        val pendingListOffset: Int,
+        val scrollY: Int,
+        val showList: Boolean,
+        val listFirst: Int,
+        val listTop: Int
+    )
     private val driveTransferListener: (DriveTransferService.ProgressState) -> Unit = { st -> onDriveServiceState(st) }
 
     // Catalog, search, index & cleanup state
@@ -941,6 +983,7 @@ class RecoveryActivity : Activity() {
         phoneStatusHandler.removeCallbacks(screenPictureRun)
         screenPictureScheduled = false
         if (UiKit.onDialogStyled === screenPictureDialogListener) UiKit.onDialogStyled = null
+        cancelScreenSet() // a set only draws while the app is open; the next open starts a new one
         writePhoneStatus() // what the app was doing when it was left
         super.onStop()
     }
@@ -1011,7 +1054,8 @@ class RecoveryActivity : Activity() {
                 lastCrashFrames = PhoneStatus.crashFrames(crash),
                 lastCrashBuild = PhoneStatus.crashBuild(crash),
                 lastCrashDuring = PhoneStatus.crashScreen(crash),
-                screenPicturesOn = ScreenPictures.enabled(this)
+                screenPicturesOn = ScreenPictures.enabled(this),
+                screenPicturesWords = ScreenSet.statusWords(this)
             )
         )
     }
@@ -1220,6 +1264,258 @@ class RecoveryActivity : Activity() {
         }
     }
 
+    // --- "Every screen" set -------------------------------------------------------------------------
+
+    private fun appBuild(): Long = try {
+        packageManager.getPackageInfo(packageName, 0).longVersionCode
+    } catch (_: Exception) {
+        0L
+    }
+
+    /** Starts a set when one is due (new build, switched on, or [ScreenSet.INTERVAL_MS] since the last). */
+    private fun startScreenSet(force: Boolean) {
+        if (screenSetRun != null || !inForeground || !uiReady || isFinishing || !granted()) return
+        val build = appBuild()
+        val now = System.currentTimeMillis()
+        if (!ScreenSet.due(this, build, now, force)) return
+        val decor = window?.decorView ?: return
+        if (decor.width <= 0 || decor.height <= 0) return
+        ScreenSet.recordStart(this, build, now)
+        screenSetRun = ScreenSetRun(build, ScreenSet.sizes(this, decor.width, decor.height), android.os.SystemClock.uptimeMillis())
+        // Ask every screen's data to load (as opening it would), then draw once it has had time to arrive.
+        if (largestItems.isEmpty()) refreshCatalogView()
+        loadLocalReceipts(reconcile = false)
+        refreshIndexOverview()
+        reloadGoalPlans()
+        if (listingPath != folder && loadingPath != folder) loadDirectory(folder)
+        phoneStatusHandler.removeCallbacks(screenSetStep)
+        phoneStatusHandler.postDelayed(screenSetStep, ScreenSet.PRIME_MS)
+    }
+
+    private fun cancelScreenSet() {
+        phoneStatusHandler.removeCallbacks(screenSetStart)
+        phoneStatusHandler.removeCallbacks(screenSetStep)
+        val run = screenSetRun ?: return
+        if (run.finished) return // already drawn; the save checks the switch before every picture it sends
+        run.cancelled = true
+        screenSetRun = null
+    }
+
+    /** Only while nobody is using the phone: no touch for a moment, no dialog, no keyboard, window in front. */
+    private fun screenSetIdle(): Boolean {
+        screenSetIdleForTest?.let { return it }
+        if (!hasWindowFocus() || UiKit.topDialog() != null) return false
+        if (window?.decorView?.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == true) return false
+        return android.os.SystemClock.uptimeMillis() - lastTouchAt >= ScreenSet.IDLE_MS
+    }
+
+    private fun runScreenSetStep() {
+        val run = screenSetRun ?: return
+        if (!ScreenPictures.enabled(this) || !inForeground || isFinishing) {
+            cancelScreenSet()
+            return
+        }
+        if (android.os.SystemClock.uptimeMillis() - run.startedAt > ScreenSet.RUN_TIMEOUT_MS) {
+            cancelScreenSet()
+            ScreenSet.recordResult(this, System.currentTimeMillis(), 0, emptyList(), "Not finished: the app was in use", run.longestMs)
+            return
+        }
+        if (!screenSetIdle()) {
+            phoneStatusHandler.postDelayed(screenSetStep, 1_000L)
+            return
+        }
+        val step = ScreenSet.STEPS[run.next % ScreenSet.STEPS.size]
+        val size = run.sizes[run.next / ScreenSet.STEPS.size]
+        val started = android.os.SystemClock.uptimeMillis()
+        val parts = try {
+            captureSetStep(step, size)
+        } catch (_: Throwable) {
+            null
+        }
+        run.longestMs = maxOf(run.longestMs, android.os.SystemClock.uptimeMillis() - started)
+        run.next++
+        if (parts.isNullOrEmpty()) run.failedSteps++ else encodeSetParts(run, size, step, parts)
+        if (run.next < run.total) phoneStatusHandler.postDelayed(screenSetStep, ScreenSet.STEP_GAP_MS)
+        else finishScreenSet(run)
+    }
+
+    /**
+     * Draws one screen at [size], top to bottom, into screen-sized pictures, then puts the real screen
+     * back exactly as it was. All of it happens inside this one main-thread step, so no frame of the
+     * drawn screen ever reaches the display.
+     */
+    private fun captureSetStep(step: ScreenSet.Step, size: ScreenSet.Size): List<android.graphics.Bitmap> {
+        val decor = window.decorView
+        val realW = decor.width
+        val realH = decor.height
+        val list = activeFileView()
+        val showList = listPanel.visibility == View.VISIBLE
+        val saved = SavedScreen(
+            page, openedGroup, groupParent, sortMenuOpen, folderSortMenuOpen, searchOpen, searchOpenPage,
+            pendingScrollY, pendingListFirst, pendingListOffset, scroll.scrollY, showList,
+            list.firstVisiblePosition, list.getChildAt(0)?.top ?: 0
+        )
+        val scale = ScreenSet.scaleFor(size.widthPx)
+        // The search box moves between rows at the other size, which drops focus: give it back after.
+        val focused = currentFocus
+        try {
+            return ScreenSet.withScreenSize(resources, size.widthDp, size.heightDp) {
+                applyResponsiveMetrics()
+                val pageName = step.page
+                if (pageName != null) drawSetPage(pageName, size, decor, scale)
+                else drawSetDialog(if (step.word == "Settings") preferences(snapshot = true) else showActivitySheet(snapshot = true), size, scale)
+            }
+        } finally {
+            applyResponsiveMetrics()
+            restoreScreen(saved, decor, realW, realH, rerender = step.page != null)
+            if (focused != null && focused.isAttachedToWindow && !focused.isFocused) focused.requestFocus()
+        }
+    }
+
+    private fun drawSetPage(pageName: String, size: ScreenSet.Size, decor: View, scale: Float): List<android.graphics.Bitmap> {
+        page = pageName
+        openedGroup = null
+        groupParent = null
+        sortMenuOpen = false
+        folderSortMenuOpen = false
+        render(resetScroll = false, snapshot = true)
+        val showList = listPanel.visibility == View.VISIBLE
+        if (showList) activeFileView().setSelection(0) else scroll.scrollTo(0, 0)
+        ScreenSet.layoutExactly(decor, size.widthPx, size.heightPx)
+        var total = size.heightPx
+        if (showList) {
+            // A list of thousands has no bottom to reach: its first screens, with the bar below it.
+            val lv = activeFileView()
+            val n = lv.adapter?.count ?: 0
+            if (n > 0 && lv.lastVisiblePosition < n - 1) total = size.heightPx * ScreenSet.LIST_SCREENS
+        } else {
+            val child = scroll.getChildAt(0)
+            if (child != null) total = size.heightPx + maxOf(0, child.measuredHeight - scroll.height)
+        }
+        total = minOf(total, size.heightPx * ScreenSet.MAX_PARTS)
+        if (total != size.heightPx) ScreenSet.layoutExactly(decor, size.widthPx, total)
+        return ScreenSet.drawParts(decor, size.widthPx, total, size.heightPx, scale)
+    }
+
+    /** A dialog built but never shown: drawn full length on the dimmed backdrop a real one has. */
+    private fun drawSetDialog(dialog: AlertDialog, size: ScreenSet.Size, scale: Float): List<android.graphics.Bitmap> {
+        val d = dialog.window?.decorView ?: return emptyList()
+        val margin = dp(16)
+        val width = if (UiKit.isWideScreen(this)) dp(minOf(560, size.widthDp - 48)) else size.widthPx - 2 * margin
+        d.measure(
+            View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        )
+        d.layout(0, 0, d.measuredWidth, d.measuredHeight)
+        // Never shown, so tick boxes are still mid-animation from unticked: finish them so the picture is true.
+        d.jumpDrawablesToCurrentState()
+        val dh = d.measuredHeight
+        val fits = dh + 2 * margin <= size.heightPx
+        val total = if (fits) size.heightPx else dh + 2 * margin
+        val top = if (fits) (size.heightPx - dh) / 2 else margin
+        return ScreenSet.drawParts(d, size.widthPx, total, size.heightPx, scale, SET_BACKDROP, (size.widthPx - width) / 2, top)
+    }
+
+    private fun restoreScreen(saved: SavedScreen, decor: View, width: Int, height: Int, rerender: Boolean) {
+        page = saved.page
+        openedGroup = saved.openedGroup
+        groupParent = saved.groupParent
+        sortMenuOpen = saved.sortMenuOpen
+        folderSortMenuOpen = saved.folderSortMenuOpen
+        searchOpen = saved.searchOpen
+        searchOpenPage = saved.searchOpenPage
+        if (rerender) render(resetScroll = false, snapshot = true)
+        pendingScrollY = saved.pendingScrollY
+        pendingListFirst = saved.pendingListFirst
+        pendingListOffset = saved.pendingListOffset
+        if (width <= 0 || height <= 0) return
+        ScreenSet.layoutExactly(decor, width, height)
+        if (saved.showList) {
+            val lv = activeFileView()
+            if (lv is ListView) lv.setSelectionFromTop(saved.listFirst, saved.listTop) else lv.setSelection(saved.listFirst)
+            ScreenSet.layoutExactly(decor, width, height)
+        } else {
+            scroll.scrollTo(0, saved.scrollY)
+        }
+        decor.requestLayout()
+        decor.invalidate()
+    }
+
+    /** JPEGs are made on the status thread, off the main thread; the bitmaps are freed as they go. */
+    private fun encodeSetParts(run: ScreenSetRun, size: ScreenSet.Size, step: ScreenSet.Step, parts: List<android.graphics.Bitmap>) {
+        try {
+            phoneStatusExecutor.execute {
+                try {
+                    if (run.cancelled || !ScreenPictures.enabled(applicationContext)) return@execute
+                    parts.forEachIndexed { i, bmp ->
+                        val jpeg = java.io.ByteArrayOutputStream().use { out ->
+                            bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, ScreenPictures.JPEG_QUALITY, out)
+                            out.toByteArray()
+                        }
+                        run.pictures += ScreenSet.fileName(size.word, step, i + 1, parts.size) to jpeg
+                    }
+                } finally {
+                    parts.forEach { it.recycle() }
+                }
+            }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            parts.forEach { it.recycle() }
+        }
+    }
+
+    private fun finishScreenSet(run: ScreenSetRun) {
+        run.finished = true
+        val ctx = applicationContext
+        val sink = screenSetSinkForTest
+        val tokenSource = phoneStatusTokenForTest
+        val clientFactory = phoneStatusClientForTest
+        val journal = offloadJournal
+        val sizes = run.sizes.map { it.word }
+        try {
+            // Queued after every picture's JPEG on the same thread, so the set is complete here.
+            phoneStatusExecutor.execute {
+                val at = System.currentTimeMillis()
+                try {
+                    if (!ScreenPictures.enabled(ctx)) return@execute
+                    val pictures = synchronized(run.pictures) { run.pictures.toList() }
+                    if (pictures.isEmpty()) {
+                        ScreenSet.recordResult(ctx, at, 0, sizes, "No screen could be drawn", run.longestMs)
+                        return@execute
+                    }
+                    val hashes = pictures.associate { (name, bytes) -> name to ScreenSet.hash(bytes) }
+                    if (sink != null) {
+                        sink(pictures)
+                    } else {
+                        val token = if (tokenSource != null) tokenSource() else refreshDriveTokenSync()
+                        if (token.isNullOrBlank()) {
+                            ScreenSet.recordResult(ctx, at, 0, sizes, "Connect Google Drive in Transfers first", run.longestMs)
+                            return@execute
+                        }
+                        val client = clientFactory?.invoke(token)
+                            ?: DriveOffload(token, journal, tokenRefresher = { refreshDriveTokenSync() })
+                        val before = ScreenSet.savedHashes(ctx)
+                        val unchanged = hashes.filter { (name, h) -> before[name] == h }.keys
+                        client.writeScreenSet(pictures, sizes.toSet(), unchanged) { ScreenPictures.enabled(ctx) }
+                    }
+                    ScreenSet.saveHashes(ctx, hashes)
+                    ScreenSet.recordResult(ctx, at, pictures.size, sizes, null, run.longestMs)
+                } catch (_: DriveOffload.ScreenPicturesOffException) {
+                    // Switched off mid-save: nothing more was sent.
+                } catch (_: DriveOffload.SharedDestinationException) {
+                    ScreenSet.recordResult(ctx, at, 0, sizes, "Not sent: the Drive folder is shared", run.longestMs)
+                } catch (e: DriveOffload.DriveException) {
+                    ScreenSet.recordResult(ctx, at, 0, sizes, "Drive error (${e.kind.name.lowercase(Locale.US)})", run.longestMs)
+                } catch (t: Throwable) {
+                    ScreenSet.recordResult(ctx, at, 0, sizes, "Could not save (${t.javaClass.simpleName})", run.longestMs)
+                } finally {
+                    ui { if (screenSetRun === run) screenSetRun = null }
+                }
+            }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            screenSetRun = null
+        }
+    }
+
     private fun dp(value: Int) = UiKit.dp(this, value)
     private fun bytes(n: Long) = UiKit.formatBytes(this, n)
     private fun granted() = Environment.isExternalStorageManager()
@@ -1277,10 +1573,17 @@ class RecoveryActivity : Activity() {
         super.onSaveInstanceState(outState)
     }
 
+    override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
+        lastTouchAt = android.os.SystemClock.uptimeMillis()
+        return super.dispatchTouchEvent(ev)
+    }
+
     override fun onResume() {
         super.onResume()
         inForeground = true
         UiKit.onDialogStyled = screenPictureDialogListener
+        phoneStatusHandler.removeCallbacks(screenSetStart)
+        phoneStatusHandler.postDelayed(screenSetStart, ScreenSet.START_DELAY_MS)
         if (!::content.isInitialized) return
         if (!granted()) {
             if (analyzing) resumeScan = true
@@ -1628,7 +1931,7 @@ class RecoveryActivity : Activity() {
         return ActivityJob(title, detail, "Stop") { stopWork() }
     }
 
-    private fun showActivitySheet() {
+    private fun showActivitySheet(snapshot: Boolean = false): AlertDialog {
         val sheet = UiKit.vertical(this).apply { setPadding(dp(16), dp(4), dp(16), dp(8)) }
         val paidRunning = prioritizedActiveLane()?.let { laneState(it).ai } == true
         sheet.addView(
@@ -1656,16 +1959,22 @@ class RecoveryActivity : Activity() {
             }
         }
         update()
-        dialog = UiKit.dialogBuilder(this)
+        val built = UiKit.dialogBuilder(this)
             .setTitle("Activity")
             .setNeutralButton("Search details") { _, _ -> switch("Index") }
             .setView(ScrollView(this).apply { addView(sheet) })
             .setPositiveButton("Close", null)
             .create()
+        dialog = built
+        if (snapshot) {
+            // Drawn off-screen for the "every screen" set: never shown, never live-updated.
+            built.create()
+            return UiKit.styleDialog(this, built, track = false)
+        }
         updateActivitySheet = update
-        dialog.setOnDismissListener { if (updateActivitySheet === update) updateActivitySheet = null }
-        dialog.show()
-        UiKit.styleDialog(this, dialog)
+        built.setOnDismissListener { if (updateActivitySheet === update) updateActivitySheet = null }
+        built.show()
+        return UiKit.styleDialog(this, built)
     }
 
     private fun activityJobRow(job: ActivityJob, onDone: () -> Unit): LinearLayout {
@@ -1802,9 +2111,15 @@ class RecoveryActivity : Activity() {
             ?.showSoftInput(query, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
     }
 
-    private fun render(resetScroll: Boolean = true) {
-        scheduleScreenPicture()
-        CrashReport.operation = page + if (page == "Search") " / ${searchSort.name}" else ""
+    /**
+     * [snapshot]: drawing a screen for the "every screen" set (see [captureSetStep]). It leaves scroll
+     * positions, the crash-report screen and screen-picture timing alone; everything else is as usual.
+     */
+    private fun render(resetScroll: Boolean = true, snapshot: Boolean = false) {
+        if (!snapshot) {
+            scheduleScreenPicture()
+            CrashReport.operation = page + if (page == "Search") " / ${searchSort.name}" else ""
+        }
         title.text = openedGroup?.name ?: when (page) {
             "Files" -> "Files"
             "Search" -> "Search"
@@ -1853,7 +2168,7 @@ class RecoveryActivity : Activity() {
         refreshWork()
 
         val showList = openedGroup != null || page in setOf("Files", "Search", "Largest")
-        if (!resetScroll) {
+        if (!resetScroll && !snapshot) {
             if (!showList && pendingScrollY == 0 && scroll.scrollY > 0) {
                 pendingScrollY = scroll.scrollY
             } else if (showList && pendingListFirst < 0 && listEntries.isNotEmpty()) {
@@ -1908,6 +2223,7 @@ class RecoveryActivity : Activity() {
         }
         publishFileEntries()
 
+        if (snapshot) return
         if (resetScroll) {
             pendingListFirst = -1
             pendingScrollY = 0
@@ -4857,9 +5173,10 @@ class RecoveryActivity : Activity() {
         UiKit.styleDialog(this, d)
     }
 
-    private fun preferences() {
+    private fun preferences(snapshot: Boolean = false): AlertDialog =
         SettingsUi.show(
             activity = this,
+            snapshot = snapshot,
             keys = keys,
             isBusy = { isIndexingActive() },
             onStatus = { setStatus(it) },
@@ -4877,13 +5194,15 @@ class RecoveryActivity : Activity() {
                 render(false)
             },
             onScreenPicturesOn = {
-                // First picture right away (once it settles), so Settings shows whether saving works.
+                // First picture right away (once it settles), so Settings shows whether saving works,
+                // and a full set of every screen once the phone is left alone for a moment.
                 lastScreenPictureKey = null
                 lastScreenPictureAt = 0L
                 scheduleScreenPicture()
-            }
+                startScreenSet(force = true)
+            },
+            onScreenPicturesOff = { cancelScreenSet() }
         )
-    }
 
     private fun selectListed() {
         val shownEntries = visibleEntries()
@@ -6896,6 +7215,7 @@ class RecoveryActivity : Activity() {
         DriveTransferService.removeListener(driveTransferListener)
         phoneStatusHandler.removeCallbacks(phoneStatusTick)
         phoneStatusHandler.removeCallbacks(screenPictureRun)
+        cancelScreenSet()
         if (UiKit.onDialogStyled === screenPictureDialogListener) UiKit.onDialogStyled = null
         resultHandler.removeCallbacks(clearResult)
         resultHandler.removeCallbacks(groupsTicker)
@@ -6920,6 +7240,9 @@ class RecoveryActivity : Activity() {
     }
 
     companion object {
+        /** Behind a drawn dialog, like the dim behind a real one. */
+        private const val SET_BACKDROP = 0xFF07080A.toInt()
+
         /** The home tile totals this many of the biggest files, whatever the Largest page has loaded. */
         private const val LARGEST_HOME_COUNT = 160
         const val RESCAN_LABEL = "Rescan storage"
