@@ -35,6 +35,17 @@ object ClaudeMeter {
     enum class Outcome { CHARGED, NOT_CHARGED, UNKNOWN, PENDING }
 
     const val CLOSED_BEFORE_REPLY = "App closed before the reply · Anthropic may have charged it"
+    const val NOT_SAVED = "Not saved on this phone (storage full?) · shown until the app closes"
+
+    /** The cost record couldn't be saved before sending, so the request was not sent. */
+    class NotSentException : IllegalStateException(
+        "Couldn't save the cost record on this phone (storage may be full), so nothing was sent to Claude. Free some space and try again."
+    )
+
+    /** Test hook: writes named here ("pending", "finish") fail as a full disk would. */
+    @Volatile internal var failWritesForTest: Set<String> = emptySet()
+    /** Finished requests whose saved row couldn't be updated: shown from memory so a charge never goes missing. */
+    private val unsaved = CopyOnWriteArrayList<Run>()
 
     data class Live(
         val id: Long,
@@ -106,6 +117,7 @@ object ClaudeMeter {
         now: () -> Long = System::currentTimeMillis,
         send: () -> Pair<Int, String>
     ): Pair<Pair<Int, String>, Long> {
+        // No durable record, no request: a charge must never happen without a trace.
         val (entry, id) = begin(feature, model, label, now())
         var result: Pair<Int, String>? = null
         var error: Throwable? = null
@@ -115,7 +127,13 @@ object ClaudeMeter {
             error = e
         }
         val run = runFor(entry, now(), result, error)
-        try { finish(id, run) } catch (_: Throwable) {}
+        try {
+            finish(id, run)
+        } catch (_: Throwable) {
+            // The pending row stays as it is (it becomes "unknown" on the next launch); until then the
+            // real outcome is shown from memory.
+            unsaved.add(run.copy(id = id, note = listOf(run.note, NOT_SAVED).filter { it.isNotBlank() }.joinToString(" · ")))
+        }
         live.remove(entry)
         changed()
         if (error != null) throw error
@@ -126,17 +144,21 @@ object ClaudeMeter {
     internal fun begin(feature: Feature, model: Haiku.ClaudeModel, label: String, startedAt: Long): Pair<Live, Long> {
         val entry = Live(nextLiveId.getAndIncrement(), feature, model, label.take(80), startedAt)
         val pending = Run(0L, startedAt, startedAt, feature, model, entry.label, 0, 0, null, Outcome.PENDING, "")
-        val id = try { save(pending) } catch (_: Throwable) { -1L }
+        val id = try {
+            if ("pending" in failWritesForTest) throw android.database.sqlite.SQLiteFullException("test")
+            save(pending)
+        } catch (_: Throwable) { -1L }
+        if (id <= 0) throw NotSentException()
         live.add(entry)
         changed()
         return entry to id
     }
 
     private fun finish(id: Long, run: Run) {
+        if ("finish" in failWritesForTest) throw android.database.sqlite.SQLiteFullException("test")
         val s = store
         when {
-            id <= 0 -> save(run)
-            s != null -> s.replace(id, run)
+            s != null -> check(s.replace(id, run) == 1) { "Cost record not updated" }
             else -> memoryRuns.replaceAll { if (it.id == id) run.copy(id = id) else it }
         }
     }
@@ -184,6 +206,7 @@ object ClaudeMeter {
         val s = store
         if (s != null) runCatching { s.annotate(id, note.take(120)) }
         else memoryRuns.replaceAll { if (it.id == id) it.copy(note = note.take(120)) else it }
+        unsaved.replaceAll { if (it.id == id) it.copy(note = note.take(120) + " · " + NOT_SAVED) else it }
         changed()
     }
 
@@ -196,14 +219,23 @@ object ClaudeMeter {
     }
 
     /** Finished requests, newest first. One still out is in [liveNow] instead. */
-    fun recent(limit: Int = 50): List<Run> =
-        store?.let { runCatching { it.recent(limit) }.getOrNull() }
-            ?: memoryRuns.filter { it.outcome != Outcome.PENDING }.sortedByDescending { it.startedAtMillis }.take(limit)
+    fun recent(limit: Int = 50): List<Run> {
+        val saved = store?.let { runCatching { it.recent(limit) }.getOrNull() }
+            ?: memoryRuns.filter { it.outcome != Outcome.PENDING }
+        return withUnsaved(saved).sortedWith(compareByDescending<Run> { it.startedAtMillis }.thenByDescending { it.id }).take(limit)
+    }
 
     fun totals(now: Long = System.currentTimeMillis()): Totals {
         val s = store
         val runs = if (s != null) runCatching { s.all() }.getOrDefault(emptyList()) else memoryRuns.toList()
-        return totalsOf(runs.filter { it.outcome != Outcome.PENDING }, now, s?.sinceMillis())
+        return totalsOf(withUnsaved(runs.filter { it.outcome != Outcome.PENDING }), now, s?.sinceMillis())
+    }
+
+    /** Saved runs plus the ones only held in memory (their saved row is still the pending one, so no double count). */
+    private fun withUnsaved(saved: List<Run>): List<Run> {
+        if (unsaved.isEmpty()) return saved
+        val ids = unsaved.map { it.id }.toSet()
+        return saved.filter { it.id !in ids } + unsaved
     }
 
     internal fun totalsOf(runs: List<Run>, now: Long, since: Long?): Totals {
@@ -255,6 +287,8 @@ object ClaudeMeter {
     internal fun resetForTest() {
         live.clear()
         memoryRuns.clear()
+        unsaved.clear()
+        failWritesForTest = emptySet()
         store?.clear()
         store = null
         listeners.clear()
@@ -311,7 +345,7 @@ object ClaudeMeter {
             put("note", r.note)
         })
 
-        @Synchronized fun replace(id: Long, r: Run) {
+        @Synchronized fun replace(id: Long, r: Run): Int =
             writableDatabase.update("runs", ContentValues().apply {
                 put("ended_at", r.endedAtMillis)
                 put("input_tokens", r.inputTokens)
@@ -320,7 +354,6 @@ object ClaudeMeter {
                 put("outcome", r.outcome.name)
                 put("note", r.note)
             }, "id=?", arrayOf(id.toString()))
-        }
 
         @Synchronized fun annotate(id: Long, note: String) {
             writableDatabase.update("runs", ContentValues().apply { put("note", note) }, "id=?", arrayOf(id.toString()))

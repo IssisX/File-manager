@@ -145,6 +145,40 @@ class ClaudeMeterTest {
     }
 
     @Test
+    fun nothingIsSentWhenTheCostRecordCantBeSaved() {
+        ClaudeMeter.failWritesForTest = setOf("pending")
+        var sent = false
+        val plan = Haiku.prepare("taxes", listOf(Haiku.Candidate("Documents/a.pdf", "", 10L)), Haiku.ClaudeModel.HAIKU)
+        try {
+            Haiku.execute(plan, "sk-ant-test", object : Haiku.Transport {
+                override fun post(url: String, apiKey: String, payload: String): Pair<Int, String> { sent = true; return reply(1, 1) }
+            })
+            fail("Refused before sending")
+        } catch (e: ClaudeMeter.NotSentException) {
+            assertTrue(e.message!!.contains("nothing was sent to Claude"))
+        }
+        assertFalse("Never sent", sent)
+        assertFalse(ClaudeMeter.working())
+        assertTrue(ClaudeMeter.recent().isEmpty())
+        assertEquals(0, ClaudeMeter.totals().runs)
+    }
+
+    @Test
+    fun aChargeWhoseRecordCantBeUpdatedStillShowsAtOnce() {
+        ClaudeMeter.failWritesForTest = setOf("finish")
+        ClaudeMeter.track(ClaudeMeter.Feature.GROUPS, Haiku.ClaudeModel.HAIKU, "12 files") { reply(50_000, 4_000) }
+        assertFalse(ClaudeMeter.working())
+        val run = ClaudeMeter.recent().single()
+        assertEquals(ClaudeMeter.Outcome.CHARGED, run.outcome)
+        assertEquals(0.007, run.usd!!, 1e-12)
+        assertEquals(ClaudeMeter.NOT_SAVED, run.note)
+        val t = ClaudeMeter.totals()
+        assertEquals("Counted once", 1, t.runs)
+        assertEquals(0.007, t.allUsd, 1e-12)
+        assertEquals(0.007, t.todayUsd, 1e-12)
+    }
+
+    @Test
     fun aPaidReplyThatCantBeUsedStaysChargedWithANote() {
         val plan = Haiku.prepare("taxes", listOf(Haiku.Candidate("Documents/a.pdf", "", 10L)), Haiku.ClaudeModel.HAIKU)
         val incomplete = object : Haiku.Transport {

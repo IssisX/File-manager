@@ -5015,7 +5015,7 @@ class RecoveryActivity : Activity() {
                         }
                         throw e
                     } catch (e: Throwable) {
-                        ui { groupsFailed(e, sent) }
+                        ui { groupsFailed(e, sent && e !is ClaudeMeter.NotSentException) }
                         throw e
                     }
                 }
