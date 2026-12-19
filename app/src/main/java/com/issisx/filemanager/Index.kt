@@ -486,6 +486,7 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
         }
         stored.clear()
         val total=files.size
+        android.util.Log.i("FmIndex","ready ms="+(System.nanoTime()-started)/1_000_000+" readable=$total statted=$total reused=$reused todo="+todo.size)
         progress("Checking file $reused of $total · already searchable")
         val workers=(Runtime.getRuntime().availableProcessors()/2).coerceIn(1,3)
         val recognizers=java.util.concurrent.ConcurrentLinkedQueue<com.google.mlkit.vision.text.TextRecognizer>()
@@ -496,8 +497,13 @@ class Index(private val context: Context) : SQLiteOpenHelper(context, "intellige
         var reportedEmbedding=false; var limited=false
         val pending=ArrayList<Pair<ReadResult,List<Triple<String,String,ByteArray?>>>>()
         var lastFlush=System.nanoTime(); var lastLog=lastFlush
+        var firstSaved=false
         fun flush() {
             if(pending.isEmpty()) return
+            if(!firstSaved) {
+                firstSaved=true
+                android.util.Log.i("FmIndex","first saved ms="+(System.nanoTime()-started)/1_000_000+" files="+pending.size)
+            }
             db.beginTransactionNonExclusive()
             try {
                 for((r,chunks) in pending) {

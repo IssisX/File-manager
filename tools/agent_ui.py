@@ -447,6 +447,154 @@ def scan_rate(device, out):
         print("SCAN_RATE_REPORT_BEGIN\n" + json.dumps(report, indent=1) + "\nSCAN_RATE_REPORT_END", flush=True)
 
 
+def build_index_fixture(folder):
+    """The scan-rate shape (about 246k files in about 19k folders), but 3 of the 13 files in each leaf
+    folder are short notes the text search reads: about 54k readable files. Generic words only."""
+    lines = ["set -e"]
+    readable = 0
+    for t in range(SCAN_TOP):
+        for m in range(SCAN_MID):
+            base = f"{SCAN_ROOT}/top_{t:02d}/mid_{m:02d}"
+            leaves = [f"{base}/leaf_{x:02d}" for x in range(SCAN_LEAF)]
+            names = " ".join(f"f_{k:02d}.dat" for k in range(3, SCAN_PER_LEAF))
+            steps = []
+            for x, d in enumerate(leaves):
+                notes = " && ".join(
+                    f"echo 'Notes {t} {m} {x} {k}: budget review, quarter planning, travel receipts and the "
+                    f"launch schedule for team {t * 1000 + m * 15 + x}.' > n_{k:02d}.txt" for k in range(3))
+                steps.append(f"cd {d} && touch {names} && {notes}")
+                readable += 3
+            lines.append("mkdir -p " + " ".join(leaves) + " && " + " && ".join(steps))
+    flat = f"{SCAN_ROOT}/flat"
+    for start in range(0, SCAN_FLAT, 500):
+        lines.append(f"mkdir -p {flat} && cd {flat} && touch "
+                     + " ".join(f"img_{k:05d}.jpg" for k in range(start, min(SCAN_FLAT, start + 500))))
+    files = SCAN_TOP * SCAN_MID * SCAN_LEAF * SCAN_PER_LEAF + SCAN_FLAT
+    (Path(folder) / "index-seed.sh").write_text("\n".join(lines) + "\n")
+    return files, readable
+
+
+def index_reopen(device, out):
+    """Does text search build on what it saved? Lets it read for a while at phone scale, leaves the app,
+    then reopens it twice (warm, then cold) and records how long each reopen takes before it reads a new
+    file, how many files it re-checked on disk first, and what the status strip said meanwhile.
+    Emulator numbers, not a phone."""
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    report = {"commit": run("git", "rev-parse", "HEAD").decode().strip(),
+              "note": "Emulator on a shared CI machine: compare runs with each other, not with a phone."}
+    t0 = time.monotonic()
+    with tempfile.TemporaryDirectory() as folder:
+        files, readable = build_index_fixture(folder)
+        device.adb("push", str(Path(folder) / "index-seed.sh"), "/data/local/tmp/fm-index-seed.sh")
+        device.shell("sh", "/data/local/tmp/fm-index-seed.sh", timeout=3600)
+    report.update(seed_seconds=round(time.monotonic() - t0), files_seeded=files, readable_seeded=readable)
+    print("INDEX_REOPEN_SEEDED", json.dumps(report), flush=True)
+    device.adb("install", "-r", str(APK), timeout=120)
+    device.shell("svc", "power", "stayon", "true")
+    device.profile("cover")
+
+    def fields(line):
+        return {k: v for k, v in re.findall(r"(\w+)=(\S+)", line)}
+
+    def log_lines(tag):
+        log = device.adb("logcat", "-d", "-s", tag + ":I", timeout=60).decode(errors="replace")
+        return [l.split(tag, 1)[1].lstrip(" :") for l in log.splitlines() if tag in l]
+
+    def strip_texts():
+        try:
+            root = ET.fromstring(device.dump())
+        except Exception as e:
+            return [repr(e)]
+        keep = ("searchable", "Getting ready", "checked", "Text search", "Making files")
+        return [n.get("text") for n in root.iter("node") if n.get("text") and any(k in n.get("text") for k in keep)]
+
+    def searchable_count():
+        db = out / "intelligence.db"
+        for suffix in ("", "-wal"):
+            try:
+                data = device.adb("exec-out", "run-as", PKG, "cat", "databases/intelligence.db" + suffix, timeout=120)
+            except subprocess.SubprocessError:
+                data = b""
+            Path(str(db) + suffix).write_bytes(data)
+        Path(str(db) + "-shm").unlink(missing_ok=True)
+        import sqlite3
+        try:
+            con = sqlite3.connect(str(db))
+            n = con.execute("SELECT count(*) FROM files WHERE state IN ('indexed','partial')").fetchone()[0]
+            con.close()
+            return n
+        except Exception as e:
+            return repr(e)
+
+    def leave():
+        device.shell("input", "keyevent", "KEYCODE_HOME")
+        time.sleep(6)
+
+    def reopen(label, cold):
+        if cold:
+            device.shell("am", "force-stop", PKG)
+        device.adb("logcat", "-c")
+        start = time.monotonic()
+        device.launch()
+        result = {"run": label, "searchable_before": report["searchable"][-1]["count"]}
+        seen, samples = {}, []
+        while time.monotonic() - start < 150:
+            t = round(time.monotonic() - start, 1)
+            if t < 75:
+                texts = strip_texts()
+                if texts and (not samples or samples[-1]["texts"] != texts):
+                    samples.append({"t": t, "texts": texts})
+            for line in log_lines("FmIndex"):
+                for key in ("ready ", "first saved "):
+                    if line.startswith(key) and key not in seen:
+                        seen[key] = {"seen_at_s": t, **fields(line)}
+            if "first saved " in seen and t >= 60:
+                break
+            time.sleep(2)
+        result["ready"] = seen.get("ready ")
+        result["first_saved"] = seen.get("first saved ")
+        result["strip"] = samples
+        result["index_log"] = log_lines("FmIndex")[:12]
+        result["scan_log"] = [l for l in log_lines("FmScan") if not l.startswith("progress")][:6]
+        leave()
+        result["searchable_after"] = searchable_count()
+        report["searchable"].append({"after": label, "count": result["searchable_after"]})
+        print("INDEX_REOPEN_RUN", json.dumps(result), flush=True)
+        report.setdefault("reopens", []).append(result)
+
+    report["searchable"] = []
+    try:
+        device.shell("am", "force-stop", PKG)
+        device.adb("logcat", "-c")
+        start = time.monotonic()
+        device.launch()
+        first = {"run": "first launch"}
+        while time.monotonic() - start < 25 * 60:
+            time.sleep(5)
+            index = log_lines("FmIndex")
+            if any(l.startswith("first saved ") for l in index):
+                first["first_saved_at_s"] = round(time.monotonic() - start)
+                break
+        first["scan_log"] = [l for l in log_lines("FmScan") if not l.startswith("progress")][:6]
+        # Let it read for a while, as a person would before leaving the app.
+        time.sleep(150)
+        first["strip_before_leaving"] = strip_texts()
+        first["index_log"] = log_lines("FmIndex")[:12]
+        leave()
+        report["searchable"].append({"after": "first launch", "count": searchable_count()})
+        print("INDEX_REOPEN_RUN", json.dumps(first), flush=True)
+        report["first"] = first
+        reopen("warm reopen (back to the app)", cold=False)
+        reopen("cold reopen (app was closed)", cold=True)
+    finally:
+        log = device.adb("logcat", "-d", timeout=180).decode(errors="replace")
+        (out / "logcat.txt").write_text(log[-2_000_000:])
+        report["crash_lines"] = [l for l in log.splitlines() if "FATAL EXCEPTION" in l or "ANR in " + PKG in l][:20]
+        (out / "indexreopen-report.json").write_text(json.dumps(report, indent=2))
+        print("INDEX_REOPEN_REPORT_BEGIN\n" + json.dumps(report, indent=1) + "\nINDEX_REOPEN_REPORT_END", flush=True)
+
+
 ROBOT_FILES = 200_000
 # Loading rows a page shows while its own content is still coming. A step is "settled" once none is visible.
 BUSY_MARKERS = ("Opening folder", "Calculating folder sizes", "Finding largest files", "Searching files",
@@ -933,6 +1081,8 @@ def suite(device, out, profile, screen="all"):
         return robot(device, out, profile)
     if screen == "scanrate":
         return scan_rate(device, out)
+    if screen == "indexreopen":
+        return index_reopen(device, out)
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     device.adb("install", "-r", str(APK), timeout=120)
@@ -1094,7 +1244,7 @@ def main():
     screens = commands.add_parser("suite", help="capture standard screens on fixture data")
     screens.add_argument("--output", type=Path, default=Path("ui-evidence"))
     screens.add_argument("--profile", choices=["both", *PROFILES], default="both")
-    screens.add_argument("--screen", choices=["all", "indexrate", "robot", "scanrate", *SCREENS], default="all")
+    screens.add_argument("--screen", choices=["all", "indexrate", "indexreopen", "robot", "scanrate", *SCREENS], default="all")
     args = parser.parse_args()
     device = Device(args.serial)
     if args.command == "prepare":

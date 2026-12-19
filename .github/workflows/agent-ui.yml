@@ -10,7 +10,7 @@ on:
       screen:
         description: Screen to capture
         type: choice
-        options: [all, robot, scanrate, indexrate, storage, files, files-grid, largest, goals, groups, settings, index]
+        options: [all, robot, scanrate, indexrate, indexreopen, storage, files, files-grid, largest, goals, groups, settings, index]
         default: all
   push:
     branches-ignore: [main]
@@ -57,7 +57,7 @@ jobs:
             fi
           fi
           case "$screen" in
-            all|robot|scanrate|indexrate|storage|files|files-grid|largest|goals|groups|settings|index)
+            all|robot|scanrate|indexrate|indexreopen|storage|files|files-grid|largest|goals|groups|settings|index)
               printf 'screen=%s\n' "$screen" >> "$GITHUB_OUTPUT" ;;
             *) echo 'Unknown preview screen; see README.' >&2; exit 1 ;;
           esac
