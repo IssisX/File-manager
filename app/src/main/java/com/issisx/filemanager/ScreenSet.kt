@@ -60,6 +60,8 @@ object ScreenSet {
     const val IDLE_MS = 3_000L
     /** Give up on a run the user keeps interrupting; the next open starts again. */
     const val RUN_TIMEOUT_MS = 10 * 60_000L
+    /** A set left halfway carries on at the next open within this time; after that a new one starts. */
+    const val RESUME_WITHIN_MS = 30 * 60_000L
 
     private const val PREFS = "screen_set"
     private const val PREFIX = "Every screen"
