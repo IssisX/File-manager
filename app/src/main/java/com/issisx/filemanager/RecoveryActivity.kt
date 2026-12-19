@@ -2683,7 +2683,8 @@ class RecoveryActivity : Activity() {
         holder.nameLabel.text = path.substringAfterLast('/')
         holder.countLabel.text = when {
             total != null -> counted(total.count, "file")
-            analyzing -> "Calculating size…"
+            // The table column is 88dp: the long words were cut to "Calculating si…" on the inner screen.
+            analyzing -> if (holder.table) "Counting…" else "Calculating size…"
             else -> "Size unknown"
         }
         if (total != null && total.count > 0) {
